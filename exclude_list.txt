@@ -1,0 +1,139 @@
+*/projects/suno.ai
+*/projects/minimax
+*/projects/blender/LCD-Clock/videos
+*/projects/blender/disco-scene/render
+*/*.blend?
+*/projects/blender/home/renders/*.exr
+*/projects/blender/home/renders/Panorama/Bathroom.1?.png
+*/projects/blender/home/renders/Panorama/Bathroom.2?.png
+*/projects/blender/home/renders/Bathroom
+*/projects/pkgbuilds/*/src
+*/projects/pkgbuilds/*/pkg
+*/projects/pkgbuilds/*/*.tar.xz
+*/projects/pkgbuilds/*/*.tar.gz
+*/projects/pkgbuilds/*/*.bundle
+*/projects/pkgbuilds/*/*.bundle.tar
+*/projects/pkgbuilds/blender-git/blender
+*/projects/pkgbuilds/blender-git/blender-addons*
+*/projects/pkgbuilds/blender-git/blender-dev-tools
+*/projects/pkgbuilds/blender-git/blender-translations
+*/projects/pkgbuilds/audacity-git/audacity
+*/.config/session
+*/.config/go/telemetry
+*/.config/skypeforlinux/Cache
+*/.config/skypeforlinux/Code Cache
+*/.config/skypeforlinux/GPUCache
+*/.config/skypeforlinux/IndexedDB
+*/.config/skypeforlinux/logs
+*/.config/skypeforlinux/Session Storage
+*/.config/skypeforlinux/webrtc_event_logs
+*/.config/blender/*/extensions/.cache
+*/.config/obs-studio/logs
+*/.config/Code/Cache
+*/.config/Code/Code Cache
+*/.config/Code/CachedData
+*/.config/Code/fileWatcher
+*/.config/Code/blob_storage
+*/.config/Code/logs
+*/.config/Code/DawnCache
+*/.config/Code/DawnWebGPUCache
+*/.config/Code/DawnGraphiteCache
+*/.config/Code/Backups
+*/.config/Code/CachedExtensionVSIXs
+*/.config/Code/Shared Dictionary
+*/.config/Code/WebStorage
+*/.config/Code/exthost Crash Reports
+*/.config/Code/GPUCache
+*/.config/Code/watcherServiceParcelSharedProcess
+*/.config/Code/Session Storage
+*/.config/Code/VideoDecodeStats
+*/.config/Code/CachedProfilesData
+*/.config/Code/Crashpad
+*/.config/Code/Crash Reports
+*/.config/Code/Local Storage
+*/.config/Code/Service Worker/CacheStorage
+*/.config/Code/Service Worker/ScriptCache
+*/.config/pocketnet/IndexedDB
+*/.config/pocketnet/Cache
+*/.config/pocketnet/Code Cache
+*/.config/pocketnet/CachedData
+*/.config/pocketnet/fileWatcher
+*/.config/pocketnet/blob_storage
+*/.config/pocketnet/logs
+*/.config/pocketnet/DawnCache
+*/.config/pocketnet/DawnWebGPUCache
+*/.config/pocketnet/DawnGraphiteCache
+*/.config/pocketnet/Backups
+*/.config/pocketnet/CachedExtensionVSIXs
+*/.config/pocketnet/Shared Dictionary
+*/.config/pocketnet/WebStorage
+*/.config/pocketnet/exthost Crash Reports
+*/.config/pocketnet/GPUCache
+*/.config/pocketnet/watcherServiceParcelSharedProcess
+*/.config/pocketnet/Session Storage
+*/.config/pocketnet/VideoDecodeStats
+*/.config/pocketnet/CachedProfilesData
+*/.config/pocketnet/Crashpad
+*/.config/pocketnet/Crash Reports
+*/.config/pocketnet/Local Storage
+*/.config/pocketnet/Service Worker/CacheStorage
+*/.config/pocketnet/Service Worker/ScriptCache
+*/.config/chromium/AutofillRegex
+*/.config/chromium/AutofillStates
+*/.config/chromium/CertificateRevocation
+*/.config/chromium/ClientSidePhishing
+*/.config/chromium/component_crx_cache
+*/.config/chromium/Crash
+*/.config/chromium/Crash Reports
+*/.config/chromium/Crowd
+*/.config/chromium/extensions_crx_cache
+*/.config/chromium/FileTypePolicies
+*/.config/chromium/FirstPartySetsPreloaded
+*/.config/chromium/Floc
+*/.config/chromium/GraphiteDawnCache
+*/.config/chromium/GrShaderCache
+*/.config/chromium/hyphen-data
+*/.config/chromium/MEIPreload
+*/.config/chromium/OnDeviceHeadSuggestModel
+*/.config/chromium/OptimizationHints
+*/.config/chromium/OriginTrials
+*/.config/chromium/PKIMetadata
+*/.config/chromium/PrivacySandboxAttestationsPreloaded
+*/.config/chromium/Safe
+*/.config/chromium/SafetyTips
+*/.config/chromium/segmentation_platform
+*/.config/chromium/ShaderCache
+*/.config/chromium/SSLErrorAssistant
+*/.config/chromium/Subresource
+*/.config/chromium/TpcdMetadata
+*/.config/chromium/TrustTokenKeyCommitments
+*/.config/chromium/Webstore
+*/.config/chromium/WidevineCdm
+*/.config/chromium/ZxcvbnData
+*/.config/chromium/Default/IndexedDB
+*/.config/chromium/Default/DawnCache
+*/.config/chromium/Default/DawnGraphiteCache
+*/.config/chromium/Default/DawnWebGPUCache
+*/.config/chromium/Default/GPUCache
+*/.config/chromium/Default/Service Worker/CacheStorage
+*/.config/chromium/Default/Service Worker/ScriptCache
+*/.mozilla/firefox/*.default/storage
+*/.mozilla/firefox/*.default/datareporting
+*/.mozilla/firefox/*.default/gmp*
+*/.mozilla/firefox/*.default/minidumps
+*/.mozilla/firefox/*.default/saved-telemetry-pings
+*/.mozilla/firefox/*.blender/storage
+*/.mozilla/firefox/*.blender/datareporting
+*/.mozilla/firefox/*.blender/gmp*
+*/.mozilla/firefox/*.blender/minidumps
+*/.mozilla/firefox/*.blender/saved-telemetry-pings
+*/.mozilla/firefox/*.developer/storage
+*/.mozilla/firefox/*.developer/datareporting
+*/.mozilla/firefox/*.developer/gmp*
+*/.mozilla/firefox/*.developer/minidumps
+*/.mozilla/firefox/*.developer/saved-telemetry-pings
+*/.mozilla/firefox/*.trader/storage
+*/.mozilla/firefox/*.trader/datareporting
+*/.mozilla/firefox/*.trader/gmp*
+*/.mozilla/firefox/*.trader/minidumps
+*/.mozilla/firefox/*.trader/saved-telemetry-pings
