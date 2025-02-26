@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 
-# TODO: Подумать над шифрованием LUKS:
-# Важно заметить, что вы можете шифровать не только разделы и диски, но и обычные файлы, создав в них файловую систему и подключив как loop устройство
-
 # set -e
 
 
@@ -30,8 +27,13 @@ DATETIME=$(date '+%Y.%m.%d-%H%M')
 MNOW=$(date +%Y.%m)
 
 ARCHIVES_DIR="/mnt/work/backups"
+
+BACKUP_DIR="/mnt/data1/@archive/backups"
+BACKUP_DIR_SYSTEM="${BACKUP_DIR}/${MNOW}/system"
+BACKUP_DIR_INCUS="${BACKUP_DIR}/${MNOW}/incus"
+
 SCRIPT_DIR=$(dirname $(realpath "$0"))
-BACKUP_LIST="${SCRIPT_DIR}/backup_list.txt"
+INCLUDE_LIST="${SCRIPT_DIR}/include_list.txt"
 EXCLUDE_LIST="${SCRIPT_DIR}/exclude_list.txt"
 export ZSTD_CLEVEL=10  # недокументированная в man-странице переменная окружения позволяет указать степень сжатия для TAR
 
@@ -53,9 +55,8 @@ function msg() {
 # mysqldump --triggers --routines --events --user=$MYSQL_USER --password=$MYSQL_PASSWD --databases digikam_thumbs > ~/backup/dumps/mysql_digikam_thumbs_$DATETIME.sql
 
 ################################################ Бэкап контейнеров #######################################################
-BACKUP_DIR="${ARCHIVES_DIR}/incus"
-mkdir -p "${BACKUP_DIR}"
-BACKUP_FILENAME="${BACKUP_DIR}/backup_incus_${DATETIME}.tar.zst"
+mkdir -p "${BACKUP_DIR_INCUS}"
+BACKUP_FILENAME="${BACKUP_DIR_INCUS}/backup_incus_${DATETIME}.tar.zst"
 
 if pacman -Q incus > /dev/null 2>&1; then
     # Выделяем место в /tmp (файловая система в ОЗУ), чтобы не насиловать SSD:
@@ -93,9 +94,8 @@ fi
 
 
 ################################################ Бэкап системных файлов #######################################################
-BACKUP_DIR="${ARCHIVES_DIR}/system/${MNOW}"
-mkdir -p "$BACKUP_DIR"
-BACKUP_FILENAME="${BACKUP_DIR}/backup_system_${DATETIME}.tar.zst.gpg"
+mkdir -p "$BACKUP_DIR_SYSTEM"
+BACKUP_FILENAME="${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}.tar.zst.gpg"
 
 HELPTEXT="
 # Все архивы в этом каталоге инкрементные и зашифрованы GPG с парольной фразой пользователя.
@@ -121,14 +121,14 @@ split -d -b 3800M ./archive.tar.zst archive.tar.zst.
 "
 
 # Создадим Help-файл:
-if [ ! -f "$BACKUP_DIR/help.txt" ]; then
-    echo "$HELPTEXT" > "$BACKUP_DIR/help.txt"
+if [ ! -f "$BACKUP_DIR_SYSTEM/help.txt" ]; then
+    echo "$HELPTEXT" > "$BACKUP_DIR_SYSTEM/help.txt"
 fi
 
 # Скопируем скрипт перепаковки архивов в один архив
-if [ ! -f "$BACKUP_DIR/repack_backup.sh" ]; then
-    cp repack_backup.sh "$BACKUP_DIR/repack_backup.sh"
-    chmod +x "$BACKUP_DIR/repack_backup.sh"
+if [ ! -f "$BACKUP_DIR_SYSTEM/repack_backup.sh" ]; then
+    cp repack_backup.sh "$BACKUP_DIR_SYSTEM/repack_backup.sh"
+    chmod +x "$BACKUP_DIR_SYSTEM/repack_backup.sh"
 fi
 
 # https://devpew.com/blog/linux-backups/
@@ -142,8 +142,8 @@ fi
 echo "$PASSWORD" | sudo --stdin --preserve-env -- tar \
     --verbose \
     --exclude-from="$EXCLUDE_LIST" \
-    --files-from="$BACKUP_LIST" \
+    --files-from="$INCLUDE_LIST" \
     --zstd \
     --create \
-    --listed-incremental="${BACKUP_DIR}/backup_system_${MNOW}.snar" | gpg --symmetric --passphrase="$PASSWORD" --batch --output="$BACKUP_FILENAME" && \
+    --listed-incremental="${BACKUP_DIR_SYSTEM}/backup_system_${MNOW}.snar" | gpg --symmetric --passphrase="$PASSWORD" --batch --output="$BACKUP_FILENAME" && \
 sync "$BACKUP_FILENAME"  # Synchronize cached writes to persistent storage (HDD)

@@ -50,7 +50,7 @@
 /etc/nanorc
 /etc/pulse
 /etc/tor
-/etc/torrc.d/
+/etc/torrc.d
 /etc/vmware
 /etc/vmware-installer
 /etc/sudoers
@@ -71,7 +71,8 @@
 /etc/sddm.conf
 /etc/resolv.conf
 /etc/resolvconf.conf
-/etc/udev/
+/etc/udev
+/etc/ipt2socks
 /var/lib/incus/database
 /lib/modules-load.d
 /usr/local/share
