@@ -3,30 +3,58 @@
 # set -e
 
 
-# Options for read - https://www.baeldung.com/linux/read-command:
-# -a array: stores the results of the word split operation in an array rather than separate variables
-# –e: use the Bash built-in Readline library to read the input line
-# -s: does not echo the input line to the standard output stream
-# –p prompt: print the prompt text before requesting the input from the standard input stream without a <newline> character
-# –i text: print the text as default input on the standard output stream (can only be used in combination with -e)
-# -d delim: specify the delimiter of the input line rather than using the <newline> character
-# –u fd: read the input line from a given file descriptor
-# –r: treat the <backslash> character as it is (cannot be used for escaping special characters)
-# -t timeout: attempt to read the input for a given period of seconds
-# –N: read exactly N characters from the input unless a timeout occurs or EOF is reached
-# $REPLY - это переменная куда read записывает ответ, если переменная не указана в командной строке
-# Получаем от пользователя пароль:
+function msg() {
+    echo "==> $1"
+}
 
-PASSWORD=$(read -t 30 -sp "Password for sudo & archive: "; echo $REPLY)
-# print new line:
-echo ""
-# Validate sudo password:
-sudo -klS &> /dev/null <<< $PASSWORD || (echo -e '\nWrong sudo password. Try again' && exit 1)
+function check_dependencies(){
+    for p in jq curl; do
+        pacman -Qi $p &> /dev/null || (echo "Package $p not installed. Please install package: sudo pacman -S $p" && exit 1)
+    done
+}
+
+function get_password() {
+    # Options for read - https://www.baeldung.com/linux/read-command:
+    # -a array: stores the results of the word split operation in an array rather than separate variables
+    # –e: use the Bash built-in Readline library to read the input line
+    # -s: does not echo the input line to the standard output stream
+    # –p prompt: print the prompt text before requesting the input from the standard input stream without a <newline> character
+    # –i text: print the text as default input on the standard output stream (can only be used in combination with -e)
+    # -d delim: specify the delimiter of the input line rather than using the <newline> character
+    # –u fd: read the input line from a given file descriptor
+    # –r: treat the <backslash> character as it is (cannot be used for escaping special characters)
+    # -t timeout: attempt to read the input for a given period of seconds
+    # –N: read exactly N characters from the input unless a timeout occurs or EOF is reached
+    # $REPLY - это переменная куда read записывает ответ, если переменная не указана в командной строке
+    # Получаем от пользователя пароль:
+
+    read -t 30 -sp "Password for sudo & archive: " PASSWORD
+    
+    # print new line:
+    echo ""
+
+    # Проверяем, был ли ввод (например, по таймауту)
+    if [ -z "$PASSWORD" ]; then
+        echo -e "\nPassword input failed (timeout or empty)"
+        exit 1
+    fi
+
+    # Validate sudo password:
+    if ! echo "$PASSWORD" | sudo -k -lS &> /dev/null; then
+        echo -e '\nWrong sudo password. Try again'
+        exit 1
+    fi
+}
+
+
+# Проверим зависимости этого скрипта на системные пакеты:
+check_dependencies
+# Получим от пользователя пароль для выполнения sudo
+get_password
+
 
 DATETIME=$(date '+%Y.%m.%d-%H%M')
 MNOW=$(date +%Y.%m)
-
-ARCHIVES_DIR="/mnt/work/backups"
 
 BACKUP_DIR="/mnt/data1/@archive/backups"
 BACKUP_DIR_SYSTEM="${BACKUP_DIR}/${MNOW}/system"
@@ -36,12 +64,6 @@ SCRIPT_DIR=$(dirname $(realpath "$0"))
 INCLUDE_LIST="${SCRIPT_DIR}/include_list.txt"
 EXCLUDE_LIST="${SCRIPT_DIR}/exclude_list.txt"
 export ZSTD_CLEVEL=10  # недокументированная в man-странице переменная окружения позволяет указать степень сжатия для TAR
-
-
-
-function msg() {
-    echo "==> $1"
-}
 
 
 # https://wiki.archlinux.org/index.php/MariaDB#Backup
@@ -98,20 +120,32 @@ mkdir -p "$BACKUP_DIR_SYSTEM"
 BACKUP_FILENAME="${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}.tar.zst.gpg"
 
 HELPTEXT="
-# Все архивы в этом каталоге инкрементные и зашифрованы GPG с парольной фразой пользователя.
-# Чтобы распаковать архив на нужную дату, нужно распаковать первый полный архив, а затем
-# последовательно распаковать инкрементные tar-архивы в этот же каталог до нужной даты.
-
-# Расшифровать архив:
-gpg --decrypt --batch --passphrase="MYPASS" archive.tar.zst.gpg > archive.tar.zst
 
 # Распаковать архив зашифрованный паролем в текущую директорию:
-gpg --decrypt --batch --passphrase="MYPASS" archive.tar.zst.gpg | tar -I zstd -xv
+gpg --decrypt --batch --passphrase=MYPASS archive.tar.zst.gpg | tar -I zstd -xv
 
-# ================ Дополнительно =========================
+# Расшифровать архив:
+gpg --decrypt --batch --passphrase=MYPASS archive.tar.zst.gpg > archive.tar.zst
 
-# Распаковать архив tar.zst:
-tar -I zstd -xvf archive.tar.zst
+# Распаковать zst-архив:
+tar -I zstd -xvf archive1.tar.zst
+# или:
+zstd -d archive1.tar.zst -o archive1.tar
+
+# Распаковать tar-архив (sudo здесь важно! Это позволит сохранить владельца файлов при распаковке!):
+mkdir archive1 && sudo tar --numeric-owner -xph -f archive1.tar -C ./archive1
+
+# Упаковка tar-архива с компрессией zstd уровнем 22 в 6 потоков:
+sudo tar --numeric-owner --xattrs --acls -c -C ./archive1 . | zstd -v --ultra -22 --threads=6 -o archive1.tar.zst
+
+# или тоже самое, но с шифрованием:
+sudo tar --numeric-owner --xattrs --acls -c -C ./archive1 . | zstd -v --ultra -22 --threads=6 --stdout | gpg --symmetric --cipher-algo AES256 --passphrase=MYPASS --batch --output=archive1.tar.zst.gpg
+
+
+# ================ Дополнительно ==================
+
+# Добавляет содержимое архива archive2 в archive1 (Внимание! Содержимое archive2 дописывается в конец архива archive1 и дубли не удаляются!):
+tar -Af archive1.tar archive2.tar
 
 # Если нужно извлечь только конкретные каталоги из архива:
 tar -xjGf levelX.tar --wildcards 'example/foo*' 'example/bar*'
@@ -127,7 +161,7 @@ fi
 
 # Скопируем скрипт перепаковки архивов в один архив
 if [ ! -f "$BACKUP_DIR_SYSTEM/repack_backup.sh" ]; then
-    cp repack_backup.sh "$BACKUP_DIR_SYSTEM/repack_backup.sh"
+    cp ${SCRIPT_DIR}/repack_backup.sh "$BACKUP_DIR_SYSTEM/repack_backup.sh"
     chmod +x "$BACKUP_DIR_SYSTEM/repack_backup.sh"
 fi
 
