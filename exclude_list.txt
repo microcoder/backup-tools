@@ -137,3 +137,5 @@
 */.mozilla/firefox/*.trader/gmp*
 */.mozilla/firefox/*.trader/minidumps
 */.mozilla/firefox/*.trader/saved-telemetry-pings
+*/.local/share/Trash
+*/.local/share/TelegramDesktop/tdata/user_data

@@ -23,6 +23,7 @@
 /home/dv/.local/share
 /home/dv/Desktop
 /home/dv/Documents
+/home/dv/Downloads
 /home/dv/projects
 /root/.bash_aliases
 /root/.bash_history
@@ -33,7 +34,7 @@
 /root/.profile
 /root/.nanorc
 /root/.config
-/boot/grub/grub.cfg
+/boot
 /etc/passwd
 /etc/group
 /etc/systemd
@@ -73,6 +74,7 @@
 /etc/resolvconf.conf
 /etc/udev
 /etc/ipt2socks
+/etc/byedpi.conf
 /var/lib/incus/database
 /lib/modules-load.d
 /usr/local/share
