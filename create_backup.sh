@@ -116,54 +116,21 @@ fi
 
 
 ################################################ Бэкап системных файлов #######################################################
+
 mkdir -p "$BACKUP_DIR_SYSTEM"
 BACKUP_FILENAME="${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}.tar.zst.gpg"
 
-HELPTEXT="
-
-# Распаковать архив зашифрованный паролем в текущую директорию:
-gpg --decrypt --batch --passphrase=MYPASS archive.tar.zst.gpg | tar -I zstd -xv
-
-# Расшифровать архив:
-gpg --decrypt --batch --passphrase=MYPASS archive.tar.zst.gpg > archive.tar.zst
-
-# Распаковать zst-архив:
-tar -I zstd -xvf archive1.tar.zst
-# или:
-zstd -d archive1.tar.zst -o archive1.tar
-
-# Распаковать tar-архив (sudo здесь важно! Это позволит сохранить владельца файлов при распаковке!):
-mkdir archive1 && sudo tar --numeric-owner -xph -f archive1.tar -C ./archive1
-
-# Упаковка tar-архива с компрессией zstd уровнем 22 в 6 потоков:
-sudo tar --numeric-owner --xattrs --acls -c -C ./archive1 . | zstd -v --ultra -22 --threads=6 -o archive1.tar.zst
-
-# или тоже самое, но с шифрованием:
-sudo tar --numeric-owner --xattrs --acls -c -C ./archive1 . | zstd -v --ultra -22 --threads=6 --stdout | gpg --symmetric --cipher-algo AES256 --passphrase=MYPASS --batch --output=archive1.tar.zst.gpg
-
-
-# ================ Дополнительно ==================
-
-# Добавляет содержимое архива archive2 в archive1 (Внимание! Содержимое archive2 дописывается в конец архива archive1 и дубли не удаляются!):
-tar -Af archive1.tar archive2.tar
-
-# Если нужно извлечь только конкретные каталоги из архива:
-tar -xjGf levelX.tar --wildcards 'example/foo*' 'example/bar*'
-
-# Разбить архив на части по 3800 Mb:
-split -d -b 3800M ./archive.tar.zst archive.tar.zst.
-"
-
-# Создадим Help-файл:
+# Копируем Help-файл:
 if [ ! -f "$BACKUP_DIR_SYSTEM/help.txt" ]; then
-    echo "$HELPTEXT" > "$BACKUP_DIR_SYSTEM/help.txt"
+    cp ${SCRIPT_DIR}/help.txt "$BACKUP_DIR_SYSTEM/help.txt"
 fi
 
-# Скопируем скрипт перепаковки архивов в один архив
+# Копируем скрипт перепаковки архивов в один архив
 if [ ! -f "$BACKUP_DIR_SYSTEM/repack_backup.sh" ]; then
     cp ${SCRIPT_DIR}/repack_backup.sh "$BACKUP_DIR_SYSTEM/repack_backup.sh"
     chmod +x "$BACKUP_DIR_SYSTEM/repack_backup.sh"
 fi
+
 
 # https://devpew.com/blog/linux-backups/
 # https://github.com/facebook/zstd/blob/dev/programs/README.md#restricted-usage-of-environment-variables
@@ -173,11 +140,18 @@ fi
 # --absolute-names
 # --file="$BACKUP_FILENAME"
 
-echo "$PASSWORD" | sudo --stdin --preserve-env -- tar \
+echo "$PASSWORD" \
+  | sudo --stdin --preserve-env -- tar \
+    --create \
     --verbose \
     --exclude-from="$EXCLUDE_LIST" \
     --files-from="$INCLUDE_LIST" \
-    --zstd \
-    --create \
-    --listed-incremental="${BACKUP_DIR_SYSTEM}/backup_system_${MNOW}.snar" | gpg --symmetric --passphrase="$PASSWORD" --batch --output="$BACKUP_FILENAME" && \
+    --listed-incremental="${BACKUP_DIR_SYSTEM}/backup_system_${MNOW}.snar" \
+  | zstd --threads=0 -19 \
+  | gpg --symmetric \
+        --cipher-algo=AES256 \
+        --compress-algo=none \
+        --passphrase="$PASSWORD" \
+        --batch \
+        --output="$BACKUP_FILENAME" && \
 sync "$BACKUP_FILENAME"  # Synchronize cached writes to persistent storage (HDD)
