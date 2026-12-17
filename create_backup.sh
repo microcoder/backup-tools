@@ -1,157 +1,993 @@
 #!/usr/bin/env bash
 
-# set -e
+set -Eeuo pipefail
+umask 077
 
+SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 
-function msg() {
-    echo "==> $1"
+# ---------------------------------------------------------------------------
+# Configuration (can be overridden through environment variables)
+# ---------------------------------------------------------------------------
+BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
+INCLUDE_LIST="${INCLUDE_LIST:-${SCRIPT_DIR}/include_list.txt}"
+EXCLUDE_LIST="${EXCLUDE_LIST:-${SCRIPT_DIR}/exclude_list.txt}"
+GPG_KEY_UID="${BACKUP_GPG_UID:-Backup Key <backup@localhost>}"
+GPG_KEY_FPR="${BACKUP_GPG_KEY:-}"
+ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
+ZSTD_INCUS_LEVEL="${ZSTD_INCUS_LEVEL:-10}"
+ZSTD_THREADS="${ZSTD_THREADS:-0}"
+BACKUP_MIN_FREE_MB="${BACKUP_MIN_FREE_MB:-1024}"
+BACKUP_SKIP_MOUNT_CHECK="${BACKUP_SKIP_MOUNT_CHECK:-0}"
+BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
+
+# Runtime options
+DRY_RUN=0
+FORCE_FULL=0
+ONLY=""
+RUN_SYSTEM=1
+RUN_INCUS=1
+
+# Runtime state
+PASSWORD=""
+DATETIME=""
+MNOW=""
+BACKUP_DIR_SYSTEM=""
+BACKUP_DIR_INCUS=""
+TEMP_PATHS=()
+PART_FILES=()
+SYSTEM_ARCHIVE_PATH=""
+SYSTEM_ARCHIVE_BYTES=0
+INCUS_FILES_CREATED=0
+INCUS_BYTES_CREATED=0
+LOCK_FILE=""
+LOCK_HELD=0
+
+# ---------------------------------------------------------------------------
+# Logging and cleanup
+# ---------------------------------------------------------------------------
+timestamp() {
+    date '+%Y-%m-%d %H:%M:%S'
 }
 
-function check_dependencies(){
-    for p in jq curl; do
-        pacman -Qi $p &> /dev/null || (echo "Package $p not installed. Please install package: sudo pacman -S $p" && exit 1)
+log_info() {
+    printf '[%s] [INFO] %s\n' "$(timestamp)" "$*"
+}
+
+log_warn() {
+    printf '[%s] [WARN] %s\n' "$(timestamp)" "$*" >&2
+}
+
+log_error() {
+    printf '[%s] [ERROR] %s\n' "$(timestamp)" "$*" >&2
+}
+
+die() {
+    log_error "$*"
+    exit 1
+}
+
+cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+
+    local p
+    if ((${#PART_FILES[@]})); then
+        for p in "${PART_FILES[@]}"; do
+            [[ -e "$p" ]] && rm -f -- "$p" 2>/dev/null || true
+        done
+    fi
+    if ((${#TEMP_PATHS[@]})); then
+        for p in "${TEMP_PATHS[@]}"; do
+            [[ -e "$p" ]] && rm -rf -- "$p" 2>/dev/null || true
+        done
+    fi
+    unset PASSWORD || true
+    # Remove the lock file only if this process acquired the lock.  The file
+    # is unlinked while the lock is still held, so a rejected concurrent
+    # instance can never delete another process's lock file.
+    if ((LOCK_HELD)) && [[ -n "$LOCK_FILE" ]]; then
+        rm -f -- "$LOCK_FILE" 2>/dev/null || true
+    fi
+    exit "$rc"
+}
+
+handle_signal() {
+    local name="$1"
+    local rc="$2"
+    log_warn "Interrupted by SIG${name}; cleaning up..."
+    exit "$rc"
+}
+
+trap cleanup EXIT
+trap 'handle_signal INT 130' INT
+trap 'handle_signal TERM 143' TERM
+trap 'handle_signal HUP 129' HUP
+
+usage() {
+    cat <<'EOF'
+Usage: create_backup.sh [OPTIONS]
+
+Create Incus and system backups in monthly subdirectories of BACKUP_DIR.
+
+Options:
+  -h, --help            Show this help and exit
+  --dry-run             Show the planned actions without changing files
+  --only system|incus   Back up only the selected part
+  --full                Force a full system backup and start a new chain
+                        (ignores the current .snar; old archives are kept)
+
+Environment:
+  BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
+  INCLUDE_LIST          Path to system include list
+  EXCLUDE_LIST          Path to system exclude list
+  BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
+  BACKUP_GPG_KEY        GPG key fingerprint override
+  INCUS_SOCKET          Optional Incus socket override for the incus CLI
+                        (incus also honors INCUS_DIR; the socket path, including
+                        unix.socket.user, is resolved by incus itself)
+  ZSTD_SYSTEM_LEVEL     zstd level for system archive (default: 19)
+  ZSTD_INCUS_LEVEL      zstd level for Incus archives (default: 10)
+  ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
+  BACKUP_MIN_FREE_MB    Minimum free space on target FS (default: 1024)
+  BACKUP_SKIP_MOUNT_CHECK=1  Disable mountpoint check (for tests)
+  BACKUP_SKIP_VERIFY=1  Skip decrypt verification of system archive
+EOF
+}
+
+parse_args() {
+    while (($#)); do
+        case "$1" in
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            --dry-run)
+                DRY_RUN=1
+                shift
+                ;;
+            --full)
+                FORCE_FULL=1
+                shift
+                ;;
+            --only)
+                [[ $# -ge 2 ]] || die "--only requires an argument: system or incus"
+                case "$2" in
+                    system|incus) ONLY="$2" ;;
+                    *) die "Invalid value for --only: $2 (expected system or incus)" ;;
+                esac
+                shift 2
+                ;;
+            --only=*)
+                case "${1#--only=}" in
+                    system|incus) ONLY="${1#--only=}" ;;
+                    *) die "Invalid value for --only: ${1#--only=} (expected system or incus)" ;;
+                esac
+                shift
+                ;;
+            *)
+                die "Unknown argument: $1 (use --help)"
+                ;;
+        esac
     done
+
+    if [[ "$ONLY" == "system" ]]; then
+        RUN_INCUS=0
+    elif [[ "$ONLY" == "incus" ]]; then
+        RUN_SYSTEM=0
+    fi
 }
 
-function get_password() {
-    # Options for read - https://www.baeldung.com/linux/read-command:
-    # -a array: stores the results of the word split operation in an array rather than separate variables
-    # –e: use the Bash built-in Readline library to read the input line
-    # -s: does not echo the input line to the standard output stream
-    # –p prompt: print the prompt text before requesting the input from the standard input stream without a <newline> character
-    # –i text: print the text as default input on the standard output stream (can only be used in combination with -e)
-    # -d delim: specify the delimiter of the input line rather than using the <newline> character
-    # –u fd: read the input line from a given file descriptor
-    # –r: treat the <backslash> character as it is (cannot be used for escaping special characters)
-    # -t timeout: attempt to read the input for a given period of seconds
-    # –N: read exactly N characters from the input unless a timeout occurs or EOF is reached
-    # $REPLY - это переменная куда read записывает ответ, если переменная не указана в командной строке
-    # Получаем от пользователя пароль:
+# ---------------------------------------------------------------------------
+# Preflight helpers
+# ---------------------------------------------------------------------------
+require_command() {
+    local cmd="$1"
+    local pkg="${2:-$1}"
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        die "Command '$cmd' is not installed. Please install package: sudo pacman -S $pkg"
+    fi
+}
 
-    read -t 30 -sp "Password for sudo & archive: " PASSWORD
-    
-    # print new line:
+check_dependencies() {
+    local cmd
+    for cmd in date realpath mktemp cp mv rm chmod mkdir sync stat sha256sum df dirname basename id; do
+        require_command "$cmd" coreutils
+    done
+    require_command awk gawk
+    require_command flock util-linux
+    require_command tar tar
+
+    if ((RUN_SYSTEM)); then
+        require_command sudo sudo
+        require_command zstd zstd
+        require_command gpg gnupg
+        require_command bash bash
+    fi
+
+    if ((RUN_INCUS)) && command -v incus >/dev/null 2>&1; then
+        require_command zstd zstd
+        require_command jq jq
+    fi
+}
+
+validate_files() {
+    if ((RUN_SYSTEM)); then
+        [[ -f "$INCLUDE_LIST" && -r "$INCLUDE_LIST" ]] || die "Include list not found or unreadable: $INCLUDE_LIST"
+        [[ -f "$EXCLUDE_LIST" && -r "$EXCLUDE_LIST" ]] || die "Exclude list not found or unreadable: $EXCLUDE_LIST"
+        [[ -f "${SCRIPT_DIR}/help.txt" && -r "${SCRIPT_DIR}/help.txt" ]] || die "Help file not found: ${SCRIPT_DIR}/help.txt"
+        [[ -f "${SCRIPT_DIR}/repack_backup.sh" && -r "${SCRIPT_DIR}/repack_backup.sh" ]] || die "Repack script not found: ${SCRIPT_DIR}/repack_backup.sh"
+    fi
+}
+
+existing_ancestor() {
+    local p="$1"
+    while [[ ! -e "$p" ]]; do
+        p="$(dirname "$p")"
+    done
+    printf '%s\n' "$p"
+}
+
+check_writable_dirs() {
+    if ((RUN_SYSTEM)) && [[ -e "$BACKUP_DIR_SYSTEM" && ! -w "$BACKUP_DIR_SYSTEM" ]]; then
+        die "No write permission for backup directory: $BACKUP_DIR_SYSTEM"
+    fi
+    if ((RUN_INCUS)) && [[ -e "$BACKUP_DIR_INCUS" && ! -w "$BACKUP_DIR_INCUS" ]]; then
+        die "No write permission for backup directory: $BACKUP_DIR_INCUS"
+    fi
+}
+
+check_system_chain_state() {
+    local snar_file="${BACKUP_DIR_SYSTEM}/backup_system_${MNOW}.snar"
+    local mpath="${BACKUP_DIR_SYSTEM}/manifest.txt"
+
+    if ((!RUN_SYSTEM)) || ((FORCE_FULL)); then
+        return 0
+    fi
+
+    if [[ -f "$snar_file" ]]; then
+        [[ -r "$snar_file" ]] || die "Snapshot file is not readable: $snar_file"
+        if [[ ! -f "$mpath" ]]; then
+            die "Manifest is missing for existing incremental chain: $mpath (use --full to start a new chain)"
+        fi
+        [[ -r "$mpath" ]] || die "Manifest is not readable: $mpath"
+    fi
+}
+
+check_mount_and_space() {
+    local existing
+    existing="$(existing_ancestor "$BACKUP_DIR")"
+
+    [[ -d "$existing" ]] || die "Cannot find directory for BACKUP_DIR: $BACKUP_DIR"
+    [[ -w "$existing" ]] || die "No write permission for BACKUP_DIR parent: $existing"
+
+    if [[ "$BACKUP_SKIP_MOUNT_CHECK" != "1" ]]; then
+        require_command findmnt util-linux
+        local mount_target
+        mount_target="$(findmnt -n -o TARGET -T "$existing" 2>/dev/null || true)"
+        if [[ -z "$mount_target" || "$mount_target" == "/" ]]; then
+            die "BACKUP_DIR '$BACKUP_DIR' is on the root filesystem (is the backup disk mounted?)"
+        fi
+    fi
+
+    local avail_kb min_kb
+    avail_kb="$(df -Pk -- "$existing" | awk 'NR==2 {print $4}')"
+    [[ "$avail_kb" =~ ^[0-9]+$ ]] || die "Cannot determine free space for: $existing"
+    if [[ "$BACKUP_MIN_FREE_MB" =~ ^[0-9]+$ ]] && ((BACKUP_MIN_FREE_MB > 0)); then
+        min_kb=$((BACKUP_MIN_FREE_MB * 1024))
+        if ((avail_kb < min_kb)); then
+            die "Not enough free space on $existing: ${avail_kb} KiB available, ${min_kb} KiB required"
+        fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# GPG key handling
+# ---------------------------------------------------------------------------
+gpg_key_usable() {
+    local ref="$1"
+    gpg --batch --with-colons --list-secret-keys "$ref" 2>/dev/null |
+        awk -F: '$1=="sec" || $1=="ssb" { if ($12 ~ /[eE]/) found=1 } END { exit(found ? 0 : 1) }'
+}
+
+gpg_encryption_fpr() {
+    local ref="$1"
+    gpg --batch --with-colons --list-secret-keys "$ref" 2>/dev/null |
+        awk -F: '
+            $1=="sec" || $1=="ssb" { enc = ($12 ~ /[eE]/); next }
+            $1=="fpr" && enc { print $10; exit }
+        '
+}
+
+resolve_gpg_key() {
+    local ref="${GPG_KEY_FPR:-$GPG_KEY_UID}"
+
+    if ! gpg_key_usable "$ref"; then
+        if ((DRY_RUN)); then
+            log_warn "GPG key not found or not encryption-capable: $ref (a real run would offer to create it)"
+            return 0
+        fi
+        log_warn "GPG key not found or has no encryption capability: $GPG_KEY_UID"
+        if [[ ! -t 0 ]]; then
+            die "GPG key '$GPG_KEY_UID' is missing; run the script interactively to create it"
+        fi
+        local answer=""
+        printf "Create GPG key '%s' now? [y/N]: " "$GPG_KEY_UID"
+        IFS= read -r answer || answer=""
+        if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+            die "GPG key '$GPG_KEY_UID' is required for the system backup"
+        fi
+        log_info "Generating GPG key: $GPG_KEY_UID (GnuPG may ask for a passphrase)"
+        gpg --quick-generate-key "$GPG_KEY_UID" rsa4096 encr 0 || die "Failed to create GPG key: $GPG_KEY_UID"
+        if ! gpg_key_usable "$GPG_KEY_UID"; then
+            die "GPG key was not created or is not usable: $GPG_KEY_UID"
+        fi
+        ref="$GPG_KEY_UID"
+    fi
+
+    GPG_KEY_FPR="$(gpg_encryption_fpr "$ref")"
+    [[ -n "$GPG_KEY_FPR" ]] || die "Cannot determine encryption key fingerprint for GPG key: $ref"
+    log_info "Using GPG key: ${ref} (${GPG_KEY_FPR})"
+}
+
+# ---------------------------------------------------------------------------
+# Password handling
+# ---------------------------------------------------------------------------
+get_sudo_password() {
+    PASSWORD=""
+    if ! IFS= read -rsp "Password for sudo: " -t 30 PASSWORD; then
+        echo ""
+        die "Password input failed (timeout, EOF or Ctrl+D)"
+    fi
     echo ""
+    [[ -n "$PASSWORD" ]] || die "Empty password is not allowed"
 
-    # Проверяем, был ли ввод (например, по таймауту)
-    if [ -z "$PASSWORD" ]; then
-        echo -e "\nPassword input failed (timeout or empty)"
-        exit 1
-    fi
-
-    # Validate sudo password:
-    if ! echo "$PASSWORD" | sudo -k -lS &> /dev/null; then
-        echo -e '\nWrong sudo password. Try again'
-        exit 1
+    # Drop any cached sudo credentials, validate the entered password and
+    # establish a fresh timestamp for later sudo calls.  The prompt is
+    # suppressed because the password is passed through stdin.
+    sudo -k >/dev/null 2>&1 || true
+    if ! printf '%s\n' "$PASSWORD" |
+        sudo --stdin --prompt='' --validate >/dev/null 2>&1; then
+        PASSWORD=""
+        die "Wrong sudo password"
     fi
 }
 
+# ---------------------------------------------------------------------------
+# System backup helpers
+# ---------------------------------------------------------------------------
+expand_include_list() {
+    local input="$1"
+    local output="$2"
+    local line match
+    local -a matches=()
 
-# Проверим зависимости этого скрипта на системные пакеты:
-check_dependencies
-# Получим от пользователя пароль для выполнения sudo
-get_password
+    : > "$output" || return 1
 
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
 
-DATETIME=$(date '+%Y.%m.%d-%H%M')
-MNOW=$(date +%Y.%m)
+        if [[ "$line" == *'*'* || "$line" == *'?'* || "$line" == *'['* ]]; then
+            matches=()
+            while IFS= read -r match; do
+                [[ -n "$match" ]] && matches+=("$match")
+            done < <(compgen -G "$line" || true)
 
-BACKUP_DIR="/mnt/data1/@archive/backups"
-BACKUP_DIR_SYSTEM="${BACKUP_DIR}/${MNOW}/system"
-BACKUP_DIR_INCUS="${BACKUP_DIR}/${MNOW}/incus"
+            if ((${#matches[@]} == 0)); then
+                log_warn "Include pattern matched nothing, skipping: $line"
+                continue
+            fi
+            for match in "${matches[@]}"; do
+                printf '%s\n' "$match" >> "$output" || return 1
+            done
+        else
+            if [[ -e "$line" || -L "$line" ]]; then
+                printf '%s\n' "$line" >> "$output" || return 1
+            else
+                log_warn "Include path not found, skipping: $line"
+            fi
+        fi
+    done < "$input"
+}
 
-SCRIPT_DIR=$(dirname $(realpath "$0"))
-INCLUDE_LIST="${SCRIPT_DIR}/include_list.txt"
-EXCLUDE_LIST="${SCRIPT_DIR}/exclude_list.txt"
-export ZSTD_CLEVEL=10  # недокументированная в man-странице переменная окружения позволяет указать степень сжатия для TAR
+copy_aux_files() {
+    local dir="$1"
+    local tmp
 
-
-# https://wiki.archlinux.org/index.php/MariaDB#Backup
-# !!!!!!!!!!!! Для MariaDB (Если БД в контейнере, то для контейнера это скорее всего бэкап не нужен):
-# MYSQL_USER="backupuser"
-# MYSQL_PASSWD="ASop[]90"
-# mysqldump --triggers --routines --events --user=$MYSQL_USER --password=$MYSQL_PASSWD --databases mysql > ~/backup/dumps/mysql_$DATETIME.sql
-# mysqldump --triggers --routines --events --user=$MYSQL_USER --password=$MYSQL_PASSWD --databases digikam_core > ~/backup/dumps/mysql_digikam_core_$DATETIME.sql
-# mysqldump --triggers --routines --events --user=$MYSQL_USER --password=$MYSQL_PASSWD --databases digikam_face > ~/backup/dumps/mysql_digikam_face_$DATETIME.sql
-# mysqldump --triggers --routines --events --user=$MYSQL_USER --password=$MYSQL_PASSWD --databases digikam_similarity > ~/backup/dumps/mysql_digikam_similarity_$DATETIME.sql
-# mysqldump --triggers --routines --events --user=$MYSQL_USER --password=$MYSQL_PASSWD --databases digikam_thumbs > ~/backup/dumps/mysql_digikam_thumbs_$DATETIME.sql
-
-################################################ Бэкап контейнеров #######################################################
-mkdir -p "${BACKUP_DIR_INCUS}"
-BACKUP_FILENAME="${BACKUP_DIR_INCUS}/backup_incus_${DATETIME}.tar.zst"
-
-if pacman -Q incus > /dev/null 2>&1; then
-    # Выделяем место в /tmp (файловая система в ОЗУ), чтобы не насиловать SSD:
-    TMP_DIR=$(mktemp -d -t backup-XXXXXXXXXX)
-    mkdir -p $TMP_DIR/containers
-    mkdir -p $TMP_DIR/profiles
-    mkdir -p $TMP_DIR/networks
-    cd $TMP_DIR
-
-    for CNAME in $(incus list --format=csv --columns=n)
-    do
-        msg "Create backup image container: ${CNAME}"
-        incus export ${CNAME} ./containers/${CNAME}_${DATETIME}.tar.gz --instance-only
-    done
-
-    # Incus API Documentation: https://linuxcontainers.org/incus/docs/main/rest-api-spec/#
-    for NAME in $(curl -s --unix-socket /var/lib/incus/unix.socket a/1.0/profiles | jq --raw-output '.metadata[]' | cut -f 4 -d '/')
-    do
-        curl -s --unix-socket /var/lib/incus/unix.socket a/1.0/profiles/$NAME | jq '.metadata' > ./profiles/$NAME.json
-    done
-
-    for NAME in $(curl -s --unix-socket /var/lib/incus/unix.socket a/1.0/networks | jq --raw-output '.metadata[]' | cut -f 4 -d '/')
-    do
-        curl -s --unix-socket /var/lib/incus/unix.socket a/1.0/networks/$NAME | jq '.metadata' > ./networks/$NAME.json
-    done
-
-    echo "$PASSWORD" | sudo --stdin --preserve-env -- tar --verbose --zstd --create --file="${BACKUP_FILENAME}" . && \
-    sync "${BACKUP_FILENAME}"  # Synchronize cached writes to persistent storage
-
-    # Лишний раз проверяем и удаляем временный каталог
-    if [ -d "$TMP_DIR" ] && [[ "$TMP_DIR" != "/" ]]; then
-        rm -rf "$TMP_DIR"
+    tmp="$(mktemp "${dir}/.help.txt.XXXXXX")" || return 1
+    PART_FILES+=("$tmp")
+    if cp -f -- "${SCRIPT_DIR}/help.txt" "$tmp" && chmod 644 -- "$tmp" && mv -f -- "$tmp" "${dir}/help.txt"; then
+        :
+    else
+        log_error "Failed to copy help.txt to $dir"
+        return 1
     fi
-fi
 
+    tmp="$(mktemp "${dir}/.repack_backup.sh.XXXXXX")" || return 1
+    PART_FILES+=("$tmp")
+    if cp -f -- "${SCRIPT_DIR}/repack_backup.sh" "$tmp" && chmod 755 -- "$tmp" && mv -f -- "$tmp" "${dir}/repack_backup.sh"; then
+        :
+    else
+        log_error "Failed to copy repack_backup.sh to $dir"
+        return 1
+    fi
+    return 0
+}
 
-################################################ Бэкап системных файлов #######################################################
+manifest_path() {
+    printf '%s/manifest.txt\n' "$1"
+}
 
-mkdir -p "$BACKUP_DIR_SYSTEM"
-BACKUP_FILENAME="${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}.tar.zst.gpg"
+manifest_line() {
+    local type="$1"
+    local filename="$2"
+    local created="$3"
+    local size="$4"
+    local sha="$5"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$type" "$filename" "$created" "$size" "$sha"
+}
 
-# Копируем Help-файл:
-if [ ! -f "$BACKUP_DIR_SYSTEM/help.txt" ]; then
-    cp ${SCRIPT_DIR}/help.txt "$BACKUP_DIR_SYSTEM/help.txt"
-fi
+update_manifest() {
+    local dir="$1"
+    local type="$2"
+    local filename="$3"
+    local full_path="$4"
+    local created="$5"
 
-# Копируем скрипт перепаковки архивов в один архив
-if [ ! -f "$BACKUP_DIR_SYSTEM/repack_backup.sh" ]; then
-    cp ${SCRIPT_DIR}/repack_backup.sh "$BACKUP_DIR_SYSTEM/repack_backup.sh"
-    chmod +x "$BACKUP_DIR_SYSTEM/repack_backup.sh"
-fi
+    local mpath
+    mpath="$(manifest_path "$dir")"
+    local header=$'# type\tfilename\tcreated\tsize_bytes\tsha256'
 
+    local size sha tmp
+    size="$(stat -c '%s' -- "$full_path")" || return 1
+    sha="$(sha256sum -- "$full_path" | awk '{print $1}')" || return 1
+    [[ -n "$sha" ]] || return 1
 
-# https://devpew.com/blog/linux-backups/
-# https://github.com/facebook/zstd/blob/dev/programs/README.md#restricted-usage-of-environment-variables
-# Опция --batch для gpg отключает запрос-диалог парольной фразы - https://unix.stackexchange.com/questions/60213/gpg-asks-for-password-even-with-passphrase
-# 
-# Ещё некоторые опции для TAR:
-# --absolute-names
-# --file="$BACKUP_FILENAME"
+    tmp="$(mktemp "${dir}/.manifest.XXXXXX")" || return 1
+    PART_FILES+=("$tmp")
 
-echo "$PASSWORD" \
-  | sudo --stdin --preserve-env -- tar \
-    --create \
-    --verbose \
-    --exclude-from="$EXCLUDE_LIST" \
-    --files-from="$INCLUDE_LIST" \
-    --listed-incremental="${BACKUP_DIR_SYSTEM}/backup_system_${MNOW}.snar" \
-  | zstd --threads=0 -19 \
-  | gpg --symmetric \
-        --cipher-algo=AES256 \
-        --compress-algo=none \
-        --passphrase="$PASSWORD" \
-        --batch \
-        --output="$BACKUP_FILENAME" && \
-sync "$BACKUP_FILENAME"  # Synchronize cached writes to persistent storage (HDD)
+    if [[ "$type" == "full" ]]; then
+        {
+            printf '%s\n' "$header"
+            manifest_line "$type" "$filename" "$created" "$size" "$sha"
+        } > "$tmp" || return 1
+    else
+        if [[ ! -f "$mpath" ]]; then
+            log_error "Manifest is missing for existing incremental chain: $mpath (use --full to start a new chain)"
+            return 1
+        fi
+        cp -f -- "$mpath" "$tmp" || return 1
+        manifest_line "$type" "$filename" "$created" "$size" "$sha" >> "$tmp" || return 1
+    fi
+
+    mv -f -- "$tmp" "$mpath" || return 1
+    return 0
+}
+
+backup_system() {
+    local system_dir="$BACKUP_DIR_SYSTEM"
+    local snar_file="${system_dir}/backup_system_${MNOW}.snar"
+    local work_dir="" include_expanded archive_type base_name
+    local final_archive part_archive tmp_snar
+    local -a ps=()
+
+    mkdir -p -- "$system_dir" || {
+        log_error "Cannot create system backup directory: $system_dir"
+        return 1
+    }
+
+    copy_aux_files "$system_dir" || return 1
+
+    work_dir="$(mktemp -d "${BACKUP_DIR}/.tmp-system-XXXXXX")" || {
+        log_error "Cannot create temporary directory under $BACKUP_DIR"
+        return 1
+    }
+    TEMP_PATHS+=("$work_dir")
+
+    include_expanded="${work_dir}/include.txt"
+    if ! expand_include_list "$INCLUDE_LIST" "$include_expanded"; then
+        log_error "Failed to prepare expanded include list"
+        return 1
+    fi
+    if [[ ! -s "$include_expanded" ]]; then
+        log_error "Include list is empty after filtering: $INCLUDE_LIST"
+        return 1
+    fi
+
+    if ((FORCE_FULL)) || [[ ! -f "$snar_file" ]]; then
+        archive_type="full"
+    else
+        archive_type="inc"
+        if [[ ! -f "${system_dir}/manifest.txt" ]]; then
+            log_error "Manifest is missing for existing incremental chain: ${system_dir}/manifest.txt (use --full to start a new chain)"
+            return 1
+        fi
+    fi
+
+    base_name="backup_system_${DATETIME}_${archive_type}.tar.zst.gpg"
+    final_archive="${system_dir}/${base_name}"
+    if [[ -e "$final_archive" ]]; then
+        log_error "Archive already exists: $final_archive"
+        return 1
+    fi
+
+    part_archive="${system_dir}/.${base_name}.part"
+    PART_FILES+=("$part_archive")
+    tmp_snar="${work_dir}/snapshot.snar"
+
+    if [[ "$archive_type" == "inc" ]]; then
+        cp -- "$snar_file" "$tmp_snar" || {
+            log_error "Cannot copy existing snapshot file: $snar_file"
+            return 1
+        }
+    fi
+
+    log_info "Creating ${archive_type} system backup: $final_archive"
+
+    # Run tar inside sudo; map tar exit code 1 (warnings) to 10 so it can be
+    # distinguished from sudo authentication failure (exit code 1).
+    printf '%s\n' "$PASSWORD" |
+        sudo --stdin --prompt='' -- bash -c '
+            tar --create \
+                --ignore-failed-read \
+                --exclude-from="$1" \
+                --files-from="$2" \
+                --listed-incremental="$3" \
+                --xattrs --xattrs-include="*" --acls --sparse \
+                -f -
+            rc=$?
+            if [ "$rc" -eq 1 ]; then
+                rc=10
+            fi
+            if [ -e "$3" ]; then
+                chown "$4:$5" -- "$3" 2>/dev/null || true
+                chmod 600 -- "$3" 2>/dev/null || true
+            fi
+            exit "$rc"
+        ' bash "$EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" |
+        zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
+        gpg --batch --yes --trust-model always \
+            --encrypt --recipient "$GPG_KEY_FPR" \
+            --compress-algo=none \
+            --output "$part_archive"
+    ps=("${PIPESTATUS[@]}")
+
+    local sudo_rc="${ps[1]:-1}"
+    local zstd_rc="${ps[2]:-1}"
+    local gpg_rc="${ps[3]:-1}"
+    local failed=0
+
+    if ((sudo_rc == 10)); then
+        log_warn "tar reported warnings (some files changed or disappeared during backup); continuing"
+        sudo_rc=0
+    fi
+    if ((sudo_rc != 0)); then
+        log_error "tar/sudo failed with status $sudo_rc"
+        failed=1
+    fi
+    if ((zstd_rc != 0)); then
+        log_error "zstd failed with status $zstd_rc"
+        failed=1
+    fi
+    if ((gpg_rc != 0)); then
+        log_error "gpg encryption failed with status $gpg_rc"
+        failed=1
+    fi
+
+    if ((failed)); then
+        rm -f -- "$part_archive" || true
+        log_error "System backup failed; archive was not saved and snapshot was not updated"
+        return 1
+    fi
+
+    if [[ "$BACKUP_SKIP_VERIFY" != "1" ]]; then
+        log_info "Verifying encrypted system archive (GnuPG may ask for the key passphrase)..."
+        gpg --quiet --decrypt "$part_archive" | zstd --test --quiet
+        local -a verify_ps=("${PIPESTATUS[@]}")
+        if ((${verify_ps[0]:-1} != 0 || ${verify_ps[1]:-1} != 0)); then
+            log_error "Archive verification failed (gpg=${verify_ps[0]:-1}, zstd=${verify_ps[1]:-1})"
+            rm -f -- "$part_archive" || true
+            return 1
+        fi
+    fi
+
+    if ! mv -f -- "$part_archive" "$final_archive"; then
+        log_error "Failed to move archive to final path: $final_archive"
+        return 1
+    fi
+    sync "$final_archive" 2>/dev/null || log_warn "sync failed for $final_archive"
+
+    if ! mv -f -- "$tmp_snar" "$snar_file"; then
+        log_error "Failed to update snapshot file: $snar_file"
+        return 1
+    fi
+    sync "$snar_file" 2>/dev/null || true
+
+    if ! update_manifest "$system_dir" "$archive_type" "$base_name" "$final_archive" "$DATETIME"; then
+        log_error "Failed to update manifest in $system_dir"
+        return 1
+    fi
+
+    SYSTEM_ARCHIVE_PATH="$final_archive"
+    SYSTEM_ARCHIVE_BYTES="$(stat -c '%s' -- "$final_archive" 2>/dev/null || echo 0)"
+    log_info "System backup created: $final_archive"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Incus backup helpers
+# ---------------------------------------------------------------------------
+create_incus_archive_from_dir() {
+    local work_dir="$1"
+    local subdir="$2"
+    local final_archive="$3"
+    local part_file
+
+    if [[ -e "$final_archive" ]]; then
+        log_error "Archive already exists: $final_archive"
+        return 1
+    fi
+
+    part_file="${BACKUP_DIR_INCUS}/.$(basename -- "$final_archive").part"
+    PART_FILES+=("$part_file")
+
+    if ! tar -C "$work_dir" --xattrs --acls -cf - "$subdir" |
+        zstd --threads="$ZSTD_THREADS" "-${ZSTD_INCUS_LEVEL}" > "$part_file"; then
+        log_error "Failed to create archive: $final_archive"
+        rm -f -- "$part_file" || true
+        return 1
+    fi
+
+    if ! zstd --test --quiet "$part_file"; then
+        log_error "Archive verification failed: $final_archive"
+        rm -f -- "$part_file" || true
+        return 1
+    fi
+
+    if ! mv -f -- "$part_file" "$final_archive"; then
+        log_error "Failed to move archive to final path: $final_archive"
+        return 1
+    fi
+    sync "$final_archive" 2>/dev/null || log_warn "sync failed for $final_archive"
+
+    local size
+    size="$(stat -c '%s' -- "$final_archive" 2>/dev/null || echo 0)"
+    INCUS_FILES_CREATED=$((INCUS_FILES_CREATED + 1))
+    INCUS_BYTES_CREATED=$((INCUS_BYTES_CREATED + size))
+    log_info "Created Incus archive: $final_archive"
+    return 0
+}
+
+backup_incus() {
+    if ! command -v incus >/dev/null 2>&1; then
+        log_info "Incus is not installed; skipping Incus backup"
+        return 0
+    fi
+
+    local incus_dir="$BACKUP_DIR_INCUS"
+    local containers_dir="${incus_dir}/containers"
+    local work_dir=""
+    local failures=0
+    local cname pname nname tmp_file final_file part_file size
+
+    if ! mkdir -p -- "$containers_dir"; then
+        log_error "Cannot create Incus backup directory: $containers_dir"
+        return 1
+    fi
+
+    work_dir="$(mktemp -d "${incus_dir}/.tmp-incus-XXXXXX")" || {
+        log_error "Cannot create temporary directory under $incus_dir"
+        return 1
+    }
+    TEMP_PATHS+=("$work_dir")
+    mkdir -p -- "${work_dir}/containers" "${work_dir}/profiles" "${work_dir}/networks" "${work_dir}/database" || {
+        log_error "Cannot create Incus temporary directories"
+        rm -rf -- "$work_dir" || true
+        return 1
+    }
+
+    # --- Instances ---------------------------------------------------------
+    local containers_list="${work_dir}/containers.list"
+    if ! incus list --format=csv --columns=n > "$containers_list"; then
+        log_error "Failed to get Incus instance list"
+        failures=$((failures + 1))
+    else
+        while IFS= read -r cname; do
+            [[ -z "$cname" ]] && continue
+            if [[ "$cname" == */* ]]; then
+                log_error "Skipping instance with invalid name: $cname"
+                failures=$((failures + 1))
+                continue
+            fi
+            tmp_file="${work_dir}/containers/${cname}_${DATETIME}.tar.gz"
+            final_file="${containers_dir}/${cname}_${DATETIME}.tar.gz"
+            log_info "Exporting Incus instance: $cname"
+            if ! incus export "$cname" "$tmp_file" --instance-only; then
+                log_error "Failed to export Incus instance: $cname"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+                continue
+            fi
+            if [[ ! -s "$tmp_file" ]]; then
+                log_error "Incus export produced empty file for: $cname"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+                continue
+            fi
+            if [[ -e "$final_file" ]]; then
+                log_error "Instance backup already exists: $final_file"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+                continue
+            fi
+            if ! mv -f -- "$tmp_file" "$final_file"; then
+                log_error "Failed to move instance export: $final_file"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+                continue
+            fi
+            sync "$final_file" 2>/dev/null || log_warn "sync failed for $final_file"
+            size="$(stat -c '%s' -- "$final_file" 2>/dev/null || echo 0)"
+            INCUS_FILES_CREATED=$((INCUS_FILES_CREATED + 1))
+            INCUS_BYTES_CREATED=$((INCUS_BYTES_CREATED + size))
+            log_info "Exported Incus instance: $final_file"
+        done < "$containers_list"
+    fi
+
+    # --- Profiles ----------------------------------------------------------
+    local profiles_list="${work_dir}/profiles.list"
+    if ! incus query /1.0/profiles |
+        jq -r '.[] | split("/") | last' > "$profiles_list"; then
+        log_error "Failed to get Incus profiles list"
+        failures=$((failures + 1))
+    else
+        while IFS= read -r pname; do
+            [[ -z "$pname" ]] && continue
+            tmp_file="${work_dir}/profiles/${pname}.json"
+            if ! incus query "/1.0/profiles/${pname}" > "$tmp_file"; then
+                log_error "Failed to fetch Incus profile: $pname"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+                continue
+            fi
+            if [[ ! -s "$tmp_file" ]]; then
+                log_error "Empty Incus profile response: $pname"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+            fi
+        done < "$profiles_list"
+
+        final_file="${incus_dir}/profiles_${DATETIME}.tar.zst"
+        create_incus_archive_from_dir "$work_dir" "profiles" "$final_file" || failures=$((failures + 1))
+    fi
+
+    # --- Networks ----------------------------------------------------------
+    local networks_list="${work_dir}/networks.list"
+    if ! incus query /1.0/networks |
+        jq -r '.[] | split("/") | last' > "$networks_list"; then
+        log_error "Failed to get Incus networks list"
+        failures=$((failures + 1))
+    else
+        while IFS= read -r nname; do
+            [[ -z "$nname" ]] && continue
+            tmp_file="${work_dir}/networks/${nname}.json"
+            if ! incus query "/1.0/networks/${nname}" > "$tmp_file"; then
+                log_error "Failed to fetch Incus network: $nname"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+                continue
+            fi
+            if [[ ! -s "$tmp_file" ]]; then
+                log_error "Empty Incus network response: $nname"
+                rm -f -- "$tmp_file" || true
+                failures=$((failures + 1))
+            fi
+        done < "$networks_list"
+
+        final_file="${incus_dir}/networks_${DATETIME}.tar.zst"
+        create_incus_archive_from_dir "$work_dir" "networks" "$final_file" || failures=$((failures + 1))
+    fi
+
+    # --- Incus databases ---------------------------------------------------
+    local db_global="${work_dir}/database/global.sql"
+    local db_local="${work_dir}/database/local.sql"
+    local db_ok=0
+
+    if incus admin sql global .dump > "$db_global"; then
+        if [[ -s "$db_global" ]]; then
+            db_ok=1
+        else
+            log_error "Incus global database dump is empty"
+            failures=$((failures + 1))
+            rm -f -- "$db_global" || true
+        fi
+    else
+        log_error "Failed to dump Incus global database"
+        failures=$((failures + 1))
+        rm -f -- "$db_global" || true
+    fi
+
+    if incus admin sql local .dump > "$db_local"; then
+        if [[ -s "$db_local" ]]; then
+            db_ok=1
+        else
+            log_error "Incus local database dump is empty"
+            failures=$((failures + 1))
+            rm -f -- "$db_local" || true
+        fi
+    else
+        log_error "Failed to dump Incus local database"
+        failures=$((failures + 1))
+        rm -f -- "$db_local" || true
+    fi
+
+    if ((db_ok)); then
+        final_file="${incus_dir}/database_${DATETIME}.tar.zst"
+        create_incus_archive_from_dir "$work_dir" "database" "$final_file" || failures=$((failures + 1))
+    else
+        log_error "No Incus database dumps available"
+    fi
+
+    rm -rf -- "$work_dir" 2>/dev/null || true
+
+    if ((failures > 0)); then
+        log_error "Incus backup completed with $failures error(s)"
+        return 1
+    fi
+    log_info "Incus backup completed successfully"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Dry run
+# ---------------------------------------------------------------------------
+print_dry_run() {
+    local snar_file="${BACKUP_DIR_SYSTEM}/backup_system_${MNOW}.snar"
+    local archive_type="full"
+
+    if [[ "$RUN_SYSTEM" == "1" ]] && ((!FORCE_FULL)) && [[ -f "$snar_file" ]]; then
+        archive_type="inc"
+    fi
+
+    log_info "Dry run: no files will be created or changed"
+    log_info "Backup root: $BACKUP_DIR"
+    log_info "Month directory: ${BACKUP_DIR}/${MNOW}"
+    if ((RUN_INCUS)); then
+        if command -v incus >/dev/null 2>&1; then
+            log_info "Incus: would create separate archives in ${BACKUP_DIR_INCUS}"
+        else
+            log_info "Incus: not installed, backup would be skipped"
+        fi
+    else
+        log_info "Incus: skipped (--only)"
+    fi
+    if ((RUN_SYSTEM)); then
+        log_info "System: would create ${archive_type} archive ${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}_${archive_type}.tar.zst.gpg"
+        log_info "System: would copy help.txt and repack_backup.sh to ${BACKUP_DIR_SYSTEM}"
+    else
+        log_info "System: skipped (--only)"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+main() {
+    SECONDS=0
+    parse_args "$@"
+
+    DATETIME="$(date '+%Y.%m.%d-%H%M%S')"
+    MNOW="${DATETIME:0:7}"
+    BACKUP_DIR_SYSTEM="${BACKUP_DIR}/${MNOW}/system"
+    BACKUP_DIR_INCUS="${BACKUP_DIR}/${MNOW}/incus"
+
+    validate_files
+    check_dependencies
+    check_mount_and_space
+    check_writable_dirs
+    check_system_chain_state
+
+    if ((DRY_RUN)); then
+        if ((RUN_SYSTEM)); then
+            resolve_gpg_key
+        fi
+        print_dry_run
+        return 0
+    fi
+
+    mkdir -p -- "$BACKUP_DIR" || die "Cannot create BACKUP_DIR: $BACKUP_DIR"
+
+    local lock_file="${BACKUP_DIR}/.backup.lock"
+    LOCK_FILE="$lock_file"
+    exec 9>"$lock_file" || die "Cannot open lock file: $lock_file"
+    if ! flock -n 9; then
+        die "Another backup process is already running (lock: $lock_file)"
+    fi
+    LOCK_HELD=1
+
+    if ((RUN_SYSTEM)); then
+        resolve_gpg_key
+    fi
+
+    if ((RUN_INCUS)) && [[ "$ONLY" == "incus" ]] && ! command -v incus >/dev/null 2>&1; then
+        die "incus is not installed, but --only incus was requested"
+    fi
+
+    if ((RUN_SYSTEM)); then
+        get_sudo_password
+    fi
+
+    local system_rc=0
+    local incus_rc=0
+    local system_ran=0
+    local incus_ran=0
+    local incus_available=0
+    if command -v incus >/dev/null 2>&1; then
+        incus_available=1
+    fi
+
+    if ((RUN_INCUS)) && ((incus_available)); then
+        incus_ran=1
+        set +e
+        backup_incus
+        incus_rc=$?
+        set -e
+        if ((incus_rc != 0)); then
+            if ((RUN_SYSTEM)); then
+                log_error "Incus backup failed; continuing with system backup"
+            else
+                log_error "Incus backup failed"
+            fi
+        fi
+    elif ((RUN_INCUS)); then
+        log_warn "Incus is not installed; Incus backup skipped"
+    fi
+
+    if ((RUN_SYSTEM)); then
+        system_ran=1
+        set +e
+        backup_system
+        system_rc=$?
+        set -e
+        if ((system_rc != 0)); then
+            log_error "System backup failed"
+        fi
+    fi
+
+    # Summary ---------------------------------------------------------------
+    log_info "Backup summary (${SECONDS}s):"
+    if ((RUN_INCUS)); then
+        if ((!incus_available)); then
+            log_info "  Incus:  skipped (not installed)"
+        elif ((incus_rc == 0)); then
+            log_info "  Incus:  OK (${INCUS_FILES_CREATED} file(s), ${INCUS_BYTES_CREATED} bytes) -> ${BACKUP_DIR_INCUS}"
+        else
+            log_error "  Incus:  FAILED (${INCUS_FILES_CREATED} file(s) created in ${BACKUP_DIR_INCUS})"
+        fi
+    else
+        log_info "  Incus:  skipped (--only)"
+    fi
+
+    if ((RUN_SYSTEM)); then
+        if ((system_rc == 0)); then
+            log_info "  System: OK (${SYSTEM_ARCHIVE_BYTES} bytes) -> ${SYSTEM_ARCHIVE_PATH}"
+        else
+            log_error "  System: FAILED"
+        fi
+    else
+        log_info "  System: skipped (--only)"
+    fi
+
+    if ((RUN_SYSTEM)) && ((system_rc != 0)); then
+        return 1
+    fi
+    if ((RUN_INCUS)) && ((incus_ran)) && ((incus_rc != 0)); then
+        if ((RUN_SYSTEM)) && ((system_ran)); then
+            return 2
+        fi
+        return 1
+    fi
+    return 0
+}
+
+main "$@"

@@ -1,0 +1,1464 @@
+#!/usr/bin/env bash
+#
+# Integration tests for create_backup.sh and repack_backup.sh.
+# All backup data is written to temporary directories; external commands that
+# would need real privileges or services (sudo, incus, jq) are replaced
+# with local stubs.  GnuPG and tar/zstd are real.
+#
+set -uo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+CREATE="$REPO_DIR/create_backup.sh"
+REPACK="$REPO_DIR/repack_backup.sh"
+
+GPG_UID='Backup Key <backup@localhost>'
+PASSWORD='testpass'
+BASE_PATH="$PATH"
+REAL_TAR="$(type -P tar)"
+
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/backup-tests.XXXXXX")" || exit 1
+MOCKS="$TEST_ROOT/mocks"
+SHARED_GNUPGHOME="$TEST_ROOT/gnupg"
+mkdir -p "$MOCKS" "$SHARED_GNUPGHOME"
+chmod 700 "$SHARED_GNUPGHOME"
+
+PASS=0
+FAIL=0
+FAILED_TESTS=()
+SKIPPED=0
+
+cleanup_all() {
+    if command -v gpgconf >/dev/null 2>&1; then
+        GNUPGHOME="$SHARED_GNUPGHOME" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "$TEST_ROOT" 2>/dev/null || true
+}
+trap cleanup_all EXIT
+
+# ---------------------------------------------------------------------------
+# Assertions
+# ---------------------------------------------------------------------------
+pass() {
+    PASS=$((PASS + 1))
+    printf 'PASS: %s\n' "$1"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    FAILED_TESTS+=("$1")
+    printf 'FAIL: %s\n' "$1"
+    if [[ -n "${2:-}" ]]; then
+        printf '      %s\n' "$2"
+    fi
+}
+
+skip() {
+    SKIPPED=$((SKIPPED + 1))
+    printf 'SKIP: %s\n' "$1"
+}
+
+assert_status() {
+    local expected="$1" actual="$2" msg="$3"
+    if [[ "$expected" == "$actual" ]]; then
+        pass "$msg"
+    else
+        fail "$msg" "expected exit status $expected, got $actual"
+    fi
+}
+
+assert_eq() {
+    local expected="$1" actual="$2" msg="$3"
+    if [[ "$expected" == "$actual" ]]; then
+        pass "$msg"
+    else
+        fail "$msg" "expected [$expected], got [${actual:0:200}]"
+    fi
+}
+
+assert_true() {
+    local msg="$1"
+    shift
+    if "$@"; then
+        pass "$msg"
+    else
+        fail "$msg"
+    fi
+}
+
+assert_file_exists() {
+    local path="$1" msg="$2"
+    if [[ -f "$path" ]]; then
+        pass "$msg"
+    else
+        fail "$msg" "file missing: $path"
+    fi
+}
+
+assert_file_missing() {
+    local path="$1" msg="$2"
+    if [[ ! -e "$path" ]]; then
+        pass "$msg"
+    else
+        fail "$msg" "file unexpectedly exists: $path"
+    fi
+}
+
+assert_contains() {
+    local file="$1" pattern="$2" msg="$3"
+    if grep -Fq -- "$pattern" "$file"; then
+        pass "$msg"
+    else
+        fail "$msg" "pattern '$pattern' not found in $file"
+        if [[ -f "$file" ]]; then
+            tail -n 15 "$file" | sed 's/^/        /'
+        fi
+    fi
+}
+
+assert_not_contains() {
+    local file="$1" pattern="$2" msg="$3"
+    if grep -Fq -- "$pattern" "$file"; then
+        fail "$msg" "pattern '$pattern' unexpectedly found in $file"
+    else
+        pass "$msg"
+    fi
+}
+
+assert_no_residue() {
+    local root="$1" msg="$2"
+    local found
+    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' -o -name '.help.txt.*' -o -name '.repack_backup.sh.*' \) -print -quit 2>/dev/null || true)"
+    if [[ -z "$found" ]]; then
+        pass "$msg"
+    else
+        fail "$msg" "temporary residue found: $found"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Mocks
+# ---------------------------------------------------------------------------
+cat > "$MOCKS/sudo" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_SUDO_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$FAKE_SUDO_LOG"
+fi
+
+mode_stdin=0
+mode_noninteractive=0
+mode_validate=0
+prompt_suppressed=0
+orig_args="$*"
+args=()
+
+while (($#)); do
+    a="$1"
+    shift
+    case "$a" in
+        --stdin|-S) mode_stdin=1 ;;
+        --non-interactive|-n) mode_noninteractive=1 ;;
+        --validate|-v) mode_validate=1 ;;
+        --prompt=*) prompt_suppressed=1 ;;
+        -p)
+            shift || true
+            prompt_suppressed=1
+            ;;
+        -k|-lS|--reset-timestamp) ;;
+        --preserve-env|-E) ;;
+        --)
+            args+=("$@")
+            break
+            ;;
+        *) args+=("$a") ;;
+    esac
+done
+
+if ((mode_validate)) || [[ " $orig_args " == *" -lS "* ]]; then
+    if ((!prompt_suppressed)); then
+        printf '[sudo] password for test: ' >&2
+    fi
+    IFS= read -r pw || pw=""
+    if [[ "$pw" == "${FAKE_SUDO_PASSWORD:-testpass}" ]]; then
+        [[ -n "${FAKE_SUDO_AUTH_FILE:-}" ]] && : > "$FAKE_SUDO_AUTH_FILE"
+        exit 0
+    fi
+    exit 1
+fi
+
+if ((mode_stdin)); then
+    if ((!prompt_suppressed)); then
+        printf '[sudo] password for test: ' >&2
+    fi
+    IFS= read -r pw || pw=""
+    if [[ "$pw" != "${FAKE_SUDO_PASSWORD:-testpass}" ]]; then
+        exit 1
+    fi
+fi
+
+if ((mode_noninteractive)); then
+    if [[ -n "${FAKE_SUDO_AUTH_FILE:-}" && ! -e "$FAKE_SUDO_AUTH_FILE" ]]; then
+        echo "sudo: a password is required" >&2
+        exit 1
+    fi
+fi
+
+if [[ -n "${FAKE_SUDO_HANG_MARKER:-}" && " ${args[*]} " == *" bash -c "* ]]; then
+    : > "$FAKE_SUDO_HANG_MARKER"
+    sleep "${FAKE_SUDO_HANG_SECONDS:-30}"
+fi
+
+if [[ "${FAKE_SUDO_FAIL_TAR:-0}" == "1" && " ${args[*]} " == *" bash -c "* ]]; then
+    exit 2
+fi
+
+if ((${#args[@]} == 0)); then
+    exit 0
+fi
+exec "${args[@]}"
+EOF
+
+cat > "$MOCKS/incus" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_INCUS_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$FAKE_INCUS_LOG"
+fi
+if [[ -n "${FAKE_INCUS_SOCKET_LOG:-}" ]]; then
+    printf '%s\n' "${INCUS_SOCKET:-}" >> "$FAKE_INCUS_SOCKET_LOG"
+fi
+if [[ -n "${FAKE_INCUS_HANG_MARKER:-}" && "$*" == *"${FAKE_INCUS_HANG_MATCH:-export}"* ]]; then
+    : > "$FAKE_INCUS_HANG_MARKER"
+    sleep "${FAKE_INCUS_HANG_SECONDS:-30}"
+fi
+fail=" ${FAKE_INCUS_FAIL:-} "
+
+case "${1:-}" in
+    list)
+        if [[ "$fail" == *" list "* ]]; then
+            echo "incus mock: list failed" >&2
+            exit 1
+        fi
+        printf 'ct-one\nct-two\n'
+        ;;
+    export)
+        name="${2:-}"
+        out="${3:-}"
+        if [[ "$fail" == *" export:$name "* ]]; then
+            printf 'partial-export' > "$out"
+            echo "incus mock: export failed for $name" >&2
+            exit 1
+        fi
+        printf 'fake-export-%s\n' "$name" > "$out"
+        ;;
+    query)
+        path="${2:-}"
+        case "$path" in
+            /1.0/profiles)
+                if [[ "$fail" == *" profiles-list "* ]]; then
+                    echo "incus mock: profiles query failed" >&2
+                    exit 1
+                fi
+                printf '[\n\t"/1.0/profiles/default",\n\t"/1.0/profiles/custom"\n]\n'
+                ;;
+            /1.0/profiles/*)
+                name="${path##*/}"
+                if [[ "$fail" == *" profiles:$name "* ]]; then
+                    echo "incus mock: profile query failed: $name" >&2
+                    exit 1
+                fi
+                printf '{\n\t"name": "%s"\n}\n' "$name"
+                ;;
+            /1.0/networks)
+                if [[ "$fail" == *" networks-list "* ]]; then
+                    echo "incus mock: networks query failed" >&2
+                    exit 1
+                fi
+                printf '[\n\t"/1.0/networks/incusbr0",\n\t"/1.0/networks/br1"\n]\n'
+                ;;
+            /1.0/networks/*)
+                name="${path##*/}"
+                if [[ "$fail" == *" networks:$name "* ]]; then
+                    echo "incus mock: network query failed: $name" >&2
+                    exit 1
+                fi
+                printf '{\n\t"name": "%s"\n}\n' "$name"
+                ;;
+            *)
+                echo "incus mock: unexpected query path: $path" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    admin)
+        if [[ "${2:-}" == "sql" && "${3:-}" == "global" && "${4:-}" == ".dump" ]]; then
+            if [[ "$fail" == *" sql-global "* ]]; then
+                printf 'partial-global'
+                exit 1
+            fi
+            echo "-- global sql dump"
+        elif [[ "${2:-}" == "sql" && "${3:-}" == "local" && "${4:-}" == ".dump" ]]; then
+            if [[ "$fail" == *" sql-local "* ]]; then
+                printf 'partial-local'
+                exit 1
+            fi
+            echo "-- local sql dump"
+        else
+            echo "incus mock: unexpected admin args: $*" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "incus mock: unexpected args: $*" >&2
+        exit 1
+        ;;
+esac
+EOF
+
+cat > "$MOCKS/jq" <<'PYEOF'
+#!/usr/bin/env python3
+import json
+import sys
+
+args = sys.argv[1:]
+text = sys.stdin.read()
+try:
+    data = json.loads(text)
+except Exception as exc:
+    sys.stderr.write(f"jq mock: parse error: {exc}\n")
+    sys.exit(5)
+
+raw = ("-r" in args) or ("--raw-output" in args)
+expr = args[-1] if args else ""
+
+if raw and "split" in expr:
+    items = data.get("metadata") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        sys.stderr.write("jq mock: expected a list\n")
+        sys.exit(5)
+    for item in items:
+        print(str(item).rstrip("/").split("/")[-1])
+elif expr == ".metadata":
+    if not isinstance(data, dict) or "metadata" not in data:
+        sys.stderr.write("jq mock: metadata missing\n")
+        sys.exit(5)
+    print(json.dumps(data["metadata"], ensure_ascii=False))
+else:
+    sys.stderr.write(f"jq mock: unsupported expression: {expr}\n")
+    sys.exit(5)
+PYEOF
+
+chmod +x "$MOCKS/sudo" "$MOCKS/incus" "$MOCKS/jq"
+
+# Generate one shared test key (empty passphrase to keep tests non-interactive).
+if ! GNUPGHOME="$SHARED_GNUPGHOME" gpg --batch --passphrase '' \
+    --quick-generate-key "$GPG_UID" rsa2048 encr 0 >/dev/null 2>&1; then
+    echo "Failed to generate test GPG key" >&2
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Per-test environment
+# ---------------------------------------------------------------------------
+T=""
+TEST_BACKUP_DIR=""
+TEST_SUDO_LOG=""
+TEST_SUDO_AUTH=""
+TEST_INCLUDE=""
+TEST_EXCLUDE=""
+
+init_case() {
+    local name="$1"
+    T="$TEST_ROOT/$name"
+    rm -rf -- "$T"
+    mkdir -p "$T/bin" "$T/data"
+    ln -s "$MOCKS/sudo" "$T/bin/sudo"
+    ln -s "$MOCKS/jq" "$T/bin/jq"
+
+    TEST_BACKUP_DIR="$T/backup"
+    TEST_SUDO_LOG="$T/sudo.log"
+    TEST_SUDO_AUTH="$T/sudo.auth"
+    TEST_INCLUDE="$T/include.txt"
+    TEST_EXCLUDE="$T/exclude.txt"
+    : > "$TEST_INCLUDE"
+    : > "$TEST_EXCLUDE"
+    : > "$TEST_SUDO_LOG"
+
+    export PATH="$T/bin:$BASE_PATH"
+    export GNUPGHOME="$SHARED_GNUPGHOME"
+    export BACKUP_DIR="$TEST_BACKUP_DIR"
+    export INCLUDE_LIST="$TEST_INCLUDE"
+    export EXCLUDE_LIST="$TEST_EXCLUDE"
+    export FAKE_SUDO_LOG="$TEST_SUDO_LOG"
+    export FAKE_SUDO_AUTH_FILE="$TEST_SUDO_AUTH"
+    export FAKE_SUDO_PASSWORD="$PASSWORD"
+    export BACKUP_SKIP_MOUNT_CHECK=1
+    export BACKUP_MIN_FREE_MB=0
+    export ZSTD_SYSTEM_LEVEL=1
+    export ZSTD_INCUS_LEVEL=1
+    export ZSTD_THREADS=1
+    unset BACKUP_SKIP_VERIFY FAKE_INCUS_FAIL FAKE_INCUS_LOG \
+        FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
+        FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
+        FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEY BACKUP_GPG_UID \
+        FAKE_TAR_FORCE_EXIT1 2>/dev/null || true
+    rm -f -- "$TEST_SUDO_AUTH"
+}
+
+use_incus() {
+    ln -s "$MOCKS/incus" "$T/bin/incus"
+}
+
+RUN_INPUT="$PASSWORD"
+
+run_create() {
+    local out="$1"
+    shift
+    printf '%s\n' "$RUN_INPUT" | "$CREATE" "$@" >"$out" 2>&1
+}
+
+run_repack() {
+    local out="$1"
+    shift
+    printf '%s\n' "$RUN_INPUT" | "$REPACK" "$@" >"$out" 2>&1
+}
+
+run_create_with_sigint() {
+    local out="$1" marker="$2" input="$3"
+    shift 3
+    python3 - "$CREATE" "$out" "$marker" "$input" "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+create, out_path, marker, input_path = sys.argv[1:5]
+with open(input_path, "rb") as inp, open(out_path, "wb") as out:
+    proc = subprocess.Popen(
+        [create, *sys.argv[5:]],
+        stdin=inp,
+        stdout=out,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )
+    deadline = time.time() + 10
+    while not os.path.exists(marker):
+        if proc.poll() is not None or time.time() > deadline:
+            break
+        time.sleep(0.05)
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGINT)
+    try:
+        rc = proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        print("TIMEOUT")
+    else:
+        print(rc)
+PY
+}
+
+extract_archive_to() {
+    local archive="$1" dest="$2"
+    mkdir -p "$dest"
+    gpg --quiet --decrypt "$archive" |
+        zstd -dc |
+        tar --listed-incremental=/dev/null --xattrs --acls -xpf - -C "$dest"
+}
+
+read_manifest_row() {
+    # Usage: read_manifest_row FILE LINE_NUMBER; sets ROW_TYPE etc.
+    local manifest="$1" wanted="$2"
+    ROW_TYPE="" ROW_FILE="" ROW_CREATED="" ROW_SIZE="" ROW_SHA=""
+    local a b c d e rest n=0
+    while IFS=$'\t' read -r a b c d e rest; do
+        [[ -z "${a:-}" || "$a" == \#* ]] && continue
+        n=$((n + 1))
+        if ((n == wanted)); then
+            ROW_TYPE="$a"
+            ROW_FILE="$b"
+            ROW_CREATED="$c"
+            ROW_SIZE="$d"
+            ROW_SHA="$e"
+            return 0
+        fi
+    done < "$manifest"
+    return 1
+}
+
+manifest_row_count() {
+    local manifest="$1"
+    awk -F '\t' '!/^#/ && NF { n++ } END { print n + 0 }' "$manifest"
+}
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+test_help_and_arguments() {
+    local out rc
+    init_case t_help
+    out="$T/out"
+
+    "$CREATE" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "create_backup.sh --help exits 0"
+    assert_contains "$out" "--dry-run" "create help documents --dry-run"
+    assert_contains "$out" "--only system|incus" "create help documents --only"
+    assert_contains "$out" "--full" "create help documents --full"
+    assert_contains "$out" "BACKUP_GPG_KEY" "create help documents BACKUP_GPG_KEY"
+
+    "$REPACK" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "repack_backup.sh --help exits 0"
+    assert_contains "$out" "Usage: repack_backup.sh" "repack help shows usage"
+    assert_contains "$out" "BACKUP_SKIP_VERIFY=1" "repack help documents verification override"
+
+    "$CREATE" --only >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create rejects --only without argument"
+    assert_contains "$out" "requires an argument" "create explains missing --only argument"
+
+    "$CREATE" --only bogus >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create rejects invalid --only value"
+    assert_contains "$out" "Invalid value for --only" "create explains invalid --only value"
+
+    "$CREATE" --unknown >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create rejects unknown option"
+
+    "$REPACK" --unknown >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "repack rejects unknown option"
+
+    "$REPACK" one two >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "repack rejects more than one directory argument"
+}
+
+test_dry_run() {
+    local out rc mnow snar
+    init_case t_dryrun
+    out="$T/out"
+
+    mkdir -m 700 "$T/empty-gnupg"
+    export GNUPGHOME="$T/empty-gnupg"
+    echo data > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+
+    RUN_INPUT=""
+    run_create "$out" --dry-run --only system
+    rc=$?
+    assert_status 0 "$rc" "dry-run succeeds with missing GPG key"
+    assert_contains "$out" "Dry run: no files will be created or changed" "dry-run reports no changes"
+    assert_contains "$out" "would create full archive" "dry-run plans full archive when no .snar"
+    assert_contains "$out" "GPG key not found" "dry-run warns about missing GPG key"
+    assert_true "dry-run does not create BACKUP_DIR" test ! -e "$TEST_BACKUP_DIR"
+    if GNUPGHOME="$T/empty-gnupg" gpg --batch --with-colons --list-secret-keys 2>/dev/null |
+        grep -q '^sec:'; then
+        fail "dry-run does not create a GPG key"
+    else
+        pass "dry-run does not create a GPG key"
+    fi
+
+    mnow="$(date +%Y.%m)"
+    mkdir -p "$TEST_BACKUP_DIR/$mnow/system"
+    snar="$TEST_BACKUP_DIR/$mnow/system/backup_system_${mnow}.snar"
+    : > "$snar"
+    : > "$TEST_BACKUP_DIR/$mnow/system/manifest.txt"
+
+    RUN_INPUT=""
+    run_create "$out" --dry-run --only system
+    rc=$?
+    assert_status 0 "$rc" "dry-run succeeds with existing incremental chain"
+    assert_contains "$out" "_inc.tar.zst.gpg" "dry-run plans incremental archive when .snar exists"
+    assert_true "dry-run leaves .snar untouched" test ! -s "$snar"
+    assert_eq "" "$(find "$TEST_BACKUP_DIR/$mnow/system" -maxdepth 1 -name 'backup_system_*.tar.zst.gpg' -print)" \
+        "dry-run does not create archives"
+
+    RUN_INPUT=""
+    run_create "$out" --dry-run --full --only system
+    rc=$?
+    assert_status 0 "$rc" "dry-run --full succeeds"
+    assert_contains "$out" "_full.tar.zst.gpg" "dry-run --full plans full archive"
+
+    export GNUPGHOME="$T/empty-gnupg"
+    export INCLUDE_LIST="$T/missing-include"
+    export EXCLUDE_LIST="$T/missing-exclude"
+    RUN_INPUT=""
+    run_create "$out" --dry-run --only incus
+    rc=$?
+    assert_status 0 "$rc" "dry-run --only incus does not require system include lists"
+    assert_contains "$out" "Incus: not installed" "dry-run --only incus reports missing Incus"
+}
+
+test_preflight_before_password() {
+    local out rc mnow
+    init_case t_preflight
+    out="$T/out"
+    echo data > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+
+    export INCLUDE_LIST="$T/nope"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "missing include list fails"
+    assert_contains "$out" "Include list not found" "missing include list error message"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "missing include list checked before sudo"
+    export INCLUDE_LIST="$TEST_INCLUDE"
+
+    mkdir -m 700 "$T/empty-gnupg"
+    export GNUPGHOME="$T/empty-gnupg"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "missing GPG key fails non-interactively"
+    assert_contains "$out" "GPG key" "missing GPG key error mentions GPG"
+    assert_not_contains "$out" "Password for sudo" "missing GPG key fails before sudo password prompt"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "missing GPG key checked before sudo"
+    export GNUPGHOME="$SHARED_GNUPGHOME"
+
+    export FAKE_SUDO_PASSWORD="correct-password"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="wrong-password"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "wrong sudo password fails"
+    assert_contains "$out" "Wrong sudo password" "wrong sudo password message"
+    assert_true "no backup files created after wrong password" test ! -d "$TEST_BACKUP_DIR/$(date +%Y.%m)"
+    export FAKE_SUDO_PASSWORD="$PASSWORD"
+
+    cat > "$T/bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+printf '/\n'
+EOF
+    chmod +x "$T/bin/findmnt"
+    export BACKUP_SKIP_MOUNT_CHECK=0
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "root filesystem mount is rejected"
+    assert_contains "$out" "root filesystem" "mount check error message"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "mount check happens before sudo"
+    rm -f -- "$T/bin/findmnt"
+    export BACKUP_SKIP_MOUNT_CHECK=1
+
+    export BACKUP_MIN_FREE_MB=999999999
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "insufficient free space fails"
+    assert_contains "$out" "Not enough free space" "free space error message"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "free space check happens before sudo"
+    export BACKUP_MIN_FREE_MB=0
+
+    mkdir -p "$TEST_BACKUP_DIR"
+    (
+        exec 9>"$TEST_BACKUP_DIR/.backup.lock"
+        flock -n 9 || exit 9
+        touch "$T/lock_held"
+        sleep 10
+    ) &
+    local lock_pid=$!
+    local i
+    for i in {1..50}; do
+        [[ -e "$T/lock_held" ]] && break
+        sleep 0.1
+    done
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    kill "$lock_pid" 2>/dev/null || true
+    wait "$lock_pid" 2>/dev/null || true
+    assert_status 1 "$rc" "second concurrent backup is rejected"
+    assert_contains "$out" "Another backup process is already running" "lock error message"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "lock check happens before sudo"
+
+    mnow="$(date +%Y.%m)"
+    mkdir -p "$TEST_BACKUP_DIR/$mnow/system"
+    : > "$TEST_BACKUP_DIR/$mnow/system/backup_system_${mnow}.snar"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "existing .snar without manifest is rejected"
+    assert_contains "$out" "Manifest is missing for existing incremental chain" \
+        "missing manifest error suggests --full"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "manifest chain check happens before sudo"
+    rm -f -- "$TEST_BACKUP_DIR/$mnow/system/backup_system_${mnow}.snar"
+
+    if [[ "$(id -u)" != "0" ]]; then
+        chmod 555 "$TEST_BACKUP_DIR/$mnow/system"
+        : > "$TEST_SUDO_LOG"
+        RUN_INPUT="$PASSWORD"
+        run_create "$out" --only system
+        rc=$?
+        chmod 755 "$TEST_BACKUP_DIR/$mnow/system"
+        assert_status 1 "$rc" "non-writable month directory is rejected"
+        assert_eq "" "$(cat "$TEST_SUDO_LOG")" "writability check happens before sudo"
+    else
+        skip "non-writable directory check skipped when running as root"
+    fi
+}
+
+test_system_full_inc_full() {
+    local out rc mnow system_dir D restore old_full old_inc new_full
+    local snar snar_sha_before
+    init_case t_system
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+
+    mkdir -p "$D/tree" "$D/wild"
+    printf 'keep-v1\n' > "$D/keep.txt"
+    printf 'stay\n' > "$D/tree/stay.txt"
+    printf 'remove-me\n' > "$D/tree/remove-me.txt"
+    printf 'excluded\n' > "$D/tree/excluded.me"
+    printf 'w1\n' > "$D/wild/w1.dat"
+    printf 'w2\n' > "$D/wild/w2.dat"
+
+    cat > "$TEST_INCLUDE" <<EOF
+$D/keep.txt
+$D/tree
+$D/wild/*.dat
+$D/not-there.txt
+$D/nomatch/*.missing
+EOF
+    printf '%s\n' '*/excluded.me' > "$TEST_EXCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "first system backup succeeds"
+    assert_contains "$out" "Creating full system backup" "first run creates full archive"
+    assert_contains "$out" "Include path not found, skipping: $D/not-there.txt" \
+        "missing literal include is reported as warning"
+    assert_contains "$out" "Include pattern matched nothing, skipping: $D/nomatch/*.missing" \
+        "unmatched wildcard include is reported as warning"
+    assert_contains "$out" "System: OK" "system summary reports success"
+    assert_not_contains "$out" "[sudo] password" "system backup does not show a repeated sudo prompt"
+    assert_contains "$TEST_SUDO_LOG" "--prompt=" "sudo calls suppress password prompts"
+
+    shopt -s nullglob
+    local fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
+    local incs=("$system_dir"/backup_system_*_inc.tar.zst.gpg)
+    shopt -u nullglob
+    assert_eq 1 "${#fulls[@]}" "one full archive created"
+    assert_eq 0 "${#incs[@]}" "no incremental archive on first run"
+    old_full="${fulls[0]:-}"
+    assert_file_exists "$old_full" "full archive file exists"
+    if [[ "$(basename -- "$old_full")" =~ ^backup_system_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}_full\.tar\.zst\.gpg$ ]]; then
+        pass "full archive name uses DATETIME with seconds"
+    else
+        fail "full archive name uses DATETIME with seconds" "got $(basename -- "$old_full")"
+    fi
+
+    snar="$system_dir/backup_system_${mnow}.snar"
+    assert_file_exists "$snar" ".snar file created"
+    assert_true "help.txt copied to system backup directory" cmp -s "$REPO_DIR/help.txt" "$system_dir/help.txt"
+    assert_true "repack_backup.sh copied to system backup directory" cmp -s "$REPO_DIR/repack_backup.sh" "$system_dir/repack_backup.sh"
+    assert_true "copied repack_backup.sh is executable" test -x "$system_dir/repack_backup.sh"
+
+    local manifest="$system_dir/manifest.txt"
+    assert_file_exists "$manifest" "manifest.txt created"
+    assert_eq $'# type\tfilename\tcreated\tsize_bytes\tsha256' "$(head -n1 "$manifest")" \
+        "manifest has TSV header comment"
+    assert_eq 1 "$(manifest_row_count "$manifest")" "manifest contains one full entry"
+    if read_manifest_row "$manifest" 1; then
+        assert_eq "full" "$ROW_TYPE" "manifest entry type is full"
+        assert_eq "$(basename -- "$old_full")" "$ROW_FILE" "manifest filename matches full archive"
+        assert_eq "$(stat -c '%s' -- "$old_full")" "$ROW_SIZE" "manifest size matches full archive"
+        assert_eq "$(sha256sum -- "$old_full" | awk '{print $1}')" "$ROW_SHA" \
+            "manifest sha256 matches full archive"
+    else
+        fail "manifest first row is readable"
+    fi
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "lock file removed after first backup"
+    assert_no_residue "$TEST_BACKUP_DIR" "no temporary residue after first backup"
+
+    if gpg --quiet --decrypt "$old_full" | zstd -dc | tar -tf - > "$T/full.list" 2>/dev/null; then
+        pass "full archive decrypts and unpacks"
+    else
+        fail "full archive decrypts and unpacks"
+    fi
+    assert_contains "$T/full.list" "${D#/}/keep.txt" "full archive contains literal include"
+    assert_contains "$T/full.list" "${D#/}/tree/stay.txt" "full archive contains directory tree"
+    assert_contains "$T/full.list" "${D#/}/wild/w1.dat" "full archive contains first wildcard match"
+    assert_contains "$T/full.list" "${D#/}/wild/w2.dat" "full archive contains second wildcard match"
+    assert_not_contains "$T/full.list" "excluded.me" "full archive respects exclude list"
+    assert_not_contains "$T/full.list" "not-there.txt" "missing include is not present in archive"
+
+    # Second run: incremental changes and refresh of auxiliary files.
+    printf 'keep-v2\n' > "$D/keep.txt"
+    rm -f -- "$D/tree/remove-me.txt"
+    printf 'new-file\n' > "$D/tree/new.txt"
+    printf 'w3\n' > "$D/wild/w3.dat"
+    printf 'STALE\n' > "$system_dir/help.txt"
+    printf 'STALE\n' > "$system_dir/repack_backup.sh"
+    chmod 600 "$system_dir/repack_backup.sh"
+    snar_sha_before="$(sha256sum -- "$snar" | awk '{print $1}')"
+    sleep 1
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "second system backup succeeds"
+    assert_contains "$out" "Creating inc system backup" "second run creates incremental archive"
+
+    shopt -s nullglob
+    fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
+    incs=("$system_dir"/backup_system_*_inc.tar.zst.gpg)
+    shopt -u nullglob
+    assert_eq 1 "${#fulls[@]}" "still one full archive after incremental run"
+    assert_eq 1 "${#incs[@]}" "one incremental archive created"
+    old_inc="${incs[0]:-}"
+    if [[ "$(basename -- "$old_inc")" =~ ^backup_system_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}_inc\.tar\.zst\.gpg$ ]]; then
+        pass "incremental archive name uses DATETIME with seconds"
+    else
+        fail "incremental archive name uses DATETIME with seconds" "got $(basename -- "$old_inc")"
+    fi
+    assert_true "help.txt is refreshed on every run" cmp -s "$REPO_DIR/help.txt" "$system_dir/help.txt"
+    assert_true "repack_backup.sh is refreshed on every run" cmp -s "$REPO_DIR/repack_backup.sh" "$system_dir/repack_backup.sh"
+    assert_true "refreshed repack_backup.sh is executable" test -x "$system_dir/repack_backup.sh"
+    assert_true ".snar is updated after incremental backup" \
+        test "$(sha256sum -- "$snar" | awk '{print $1}')" != "$snar_sha_before"
+
+    assert_eq 2 "$(manifest_row_count "$manifest")" "manifest has two entries after incremental"
+    if read_manifest_row "$manifest" 2; then
+        assert_eq "inc" "$ROW_TYPE" "second manifest entry type is inc"
+        assert_eq "$(basename -- "$old_inc")" "$ROW_FILE" "second manifest entry filename matches inc archive"
+        assert_eq "$(stat -c '%s' -- "$old_inc")" "$ROW_SIZE" "manifest inc size matches archive"
+        assert_eq "$(sha256sum -- "$old_inc" | awk '{print $1}')" "$ROW_SHA" \
+            "manifest inc sha256 matches archive"
+    else
+        fail "manifest second row is readable"
+    fi
+    assert_no_residue "$TEST_BACKUP_DIR" "no temporary residue after incremental backup"
+
+    # Apply full + incremental to verify incremental semantics.
+    restore="$T/restore"
+    if extract_archive_to "$old_full" "$restore" && extract_archive_to "$old_inc" "$restore"; then
+        pass "full + incremental chain extracts successfully"
+    else
+        fail "full + incremental chain extracts successfully"
+    fi
+    assert_eq "keep-v2" "$(cat "$restore/${D#/}/keep.txt" 2>/dev/null || true)" \
+        "restored chain has updated file content"
+    assert_eq "new-file" "$(cat "$restore/${D#/}/tree/new.txt" 2>/dev/null || true)" \
+        "restored chain has new file from incremental"
+    assert_file_missing "$restore/${D#/}/tree/remove-me.txt" \
+        "restored chain removes file deleted before incremental"
+    assert_file_exists "$restore/${D#/}/wild/w3.dat" \
+        "restored chain includes new wildcard match from incremental"
+    assert_file_missing "$restore/${D#/}/tree/excluded.me" \
+        "restored chain does not contain excluded file"
+
+    # Third run: forced full resets active chain manifest, keeps old archives.
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --full --only system
+    rc=$?
+    assert_status 0 "$rc" "forced full backup succeeds"
+    assert_contains "$out" "Creating full system backup" "forced --full creates full archive"
+    shopt -s nullglob
+    fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
+    incs=("$system_dir"/backup_system_*_inc.tar.zst.gpg)
+    shopt -u nullglob
+    assert_eq 2 "${#fulls[@]}" "old full archive is kept after --full"
+    assert_eq 1 "${#incs[@]}" "old incremental archive is kept after --full"
+    new_full=""
+    local f
+    for f in "${fulls[@]}"; do
+        if [[ "$f" != "$old_full" ]]; then
+            new_full="$f"
+        fi
+    done
+    assert_file_exists "$new_full" "new forced full archive exists"
+    assert_eq 1 "$(manifest_row_count "$manifest")" "manifest active chain resets to one full entry"
+    if read_manifest_row "$manifest" 1; then
+        assert_eq "full" "$ROW_TYPE" "manifest after --full starts with full"
+        assert_eq "$(basename -- "$new_full")" "$ROW_FILE" "manifest after --full references new full archive"
+        assert_eq "$(stat -c '%s' -- "$new_full")" "$ROW_SIZE" "manifest after --full has new size"
+        assert_eq "$(sha256sum -- "$new_full" | awk '{print $1}')" "$ROW_SHA" \
+            "manifest after --full has new sha256"
+    else
+        fail "manifest after --full first row is readable"
+    fi
+    assert_no_residue "$TEST_BACKUP_DIR" "no temporary residue after forced full backup"
+}
+
+test_system_failure_atomic_and_tar_warning() {
+    local out rc mnow system_dir
+    init_case t_atomic
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    echo "payload" > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+
+    export FAKE_SUDO_FAIL_TAR=1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    unset FAKE_SUDO_FAIL_TAR
+    assert_status 1 "$rc" "failed system pipeline exits non-zero"
+    assert_contains "$out" "System: FAILED" "summary reports failed system backup"
+    assert_contains "$out" "tar/sudo failed with status 2" "tar failure status is reported"
+    assert_file_missing "$system_dir/manifest.txt" "manifest not updated on failed backup"
+    assert_file_missing "$system_dir/backup_system_${mnow}.snar" ".snar not updated on failed backup"
+    assert_eq "" "$(find "$system_dir" -maxdepth 1 -name 'backup_system_*.tar.zst.gpg' -print 2>/dev/null)" \
+        "no archive left behind on failed backup"
+    assert_no_residue "$TEST_BACKUP_DIR" "failed backup cleans partial and temporary files"
+
+    # Simulate tar exit 1 (warning): script must treat it as success.
+    cat > "$T/bin/tar" <<EOF
+#!/usr/bin/env bash
+"$REAL_TAR" "\$@"
+rc=\$?
+if [[ "\${FAKE_TAR_FORCE_EXIT1:-0}" == "1" && " \$* " == *" --create "* ]]; then
+    exit 1
+fi
+exit \$rc
+EOF
+    chmod +x "$T/bin/tar"
+    export FAKE_TAR_FORCE_EXIT1=1
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    unset FAKE_TAR_FORCE_EXIT1
+    rm -f -- "$T/bin/tar"
+    assert_status 0 "$rc" "tar warning exit code 1 does not abort backup"
+    assert_contains "$out" "tar reported warnings" "tar warning is logged"
+    assert_eq 1 "$(manifest_row_count "$system_dir/manifest.txt")" "manifest updated after tar warning"
+    assert_file_exists "$system_dir/backup_system_${mnow}.snar" ".snar updated after tar warning"
+}
+
+test_incus_success_after_failure() {
+    local out rc mnow incus_dir
+    local profiles_archive networks_archive database_archive
+    init_case t_incus_success
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    incus_dir="$TEST_BACKUP_DIR/$mnow/incus"
+    use_incus
+    export INCUS_SOCKET="$T/custom-incus.sock"
+    export FAKE_INCUS_LOG="$T/incus.log"
+    export FAKE_INCUS_SOCKET_LOG="$T/incus-socket.log"
+    export INCLUDE_LIST="$T/no-such-include"
+    export EXCLUDE_LIST="$T/no-such-exclude"
+
+    RUN_INPUT=""
+    run_create "$out" --only incus
+    rc=$?
+    assert_status 0 "$rc" "incus-only backup succeeds"
+    assert_contains "$out" "Incus backup completed successfully" "incus backup logs success"
+    assert_contains "$out" "Incus:  OK" "summary reports incus success"
+    assert_contains "$out" "System: skipped (--only)" "summary reports system skipped"
+    assert_not_contains "$out" "Using GPG key" "incus backup does not use GPG"
+    assert_not_contains "$out" "Password for sudo" "incus-only backup does not ask for sudo password"
+    assert_eq "" "$(find "$incus_dir" -name '*.gpg' -print -quit 2>/dev/null)" \
+        "incus backup files are not encrypted"
+
+    shopt -s nullglob
+    local containers=("$incus_dir"/containers/ct-*_*.tar.gz)
+    local profiles=("$incus_dir"/profiles_*.tar.zst)
+    local networks=("$incus_dir"/networks_*.tar.zst)
+    local databases=("$incus_dir"/database_*.tar.zst)
+    shopt -u nullglob
+    assert_eq 2 "${#containers[@]}" "two container exports created"
+    assert_eq 1 "${#profiles[@]}" "one profiles archive created"
+    assert_eq 1 "${#networks[@]}" "one networks archive created"
+    assert_eq 1 "${#databases[@]}" "one database archive created"
+    profiles_archive="${profiles[0]:-}"
+    networks_archive="${networks[0]:-}"
+    database_archive="${databases[0]:-}"
+
+    local f
+    for f in "${containers[@]}"; do
+        if [[ "$(basename -- "$f")" =~ ^ct-(one|two)_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}\.tar\.gz$ ]]; then
+            pass "container export name format is $(basename -- "$f")"
+        else
+            fail "container export name format" "unexpected name $(basename -- "$f")"
+        fi
+    done
+    if [[ "$(basename -- "$profiles_archive")" =~ ^profiles_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}\.tar\.zst$ ]]; then
+        pass "profiles archive name format"
+    else
+        fail "profiles archive name format" "got $(basename -- "$profiles_archive")"
+    fi
+    if [[ "$(basename -- "$networks_archive")" =~ ^networks_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}\.tar\.zst$ ]]; then
+        pass "networks archive name format"
+    else
+        fail "networks archive name format" "got $(basename -- "$networks_archive")"
+    fi
+    if [[ "$(basename -- "$database_archive")" =~ ^database_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}\.tar\.zst$ ]]; then
+        pass "database archive name format"
+    else
+        fail "database archive name format" "got $(basename -- "$database_archive")"
+    fi
+
+    assert_eq "fake-export-ct-one" "$(cat "$incus_dir/containers"/ct-one_*.tar.gz)" \
+        "container ct-one export content preserved"
+
+    if tar -I zstd -tf "$profiles_archive" > "$T/profiles.list" &&
+        tar -I zstd -tf "$networks_archive" > "$T/networks.list" &&
+        tar -I zstd -tf "$database_archive" > "$T/db.list"; then
+        pass "incus archives can be listed with tar -I zstd"
+    else
+        fail "incus archives can be listed with tar -I zstd"
+    fi
+    assert_contains "$T/profiles.list" "profiles/default.json" "profiles archive has default profile"
+    assert_contains "$T/profiles.list" "profiles/custom.json" "profiles archive has custom profile"
+    assert_contains "$T/networks.list" "networks/incusbr0.json" "networks archive has incusbr0"
+    assert_contains "$T/networks.list" "networks/br1.json" "networks archive has br1"
+    assert_contains "$T/db.list" "database/global.sql" "database archive has global.sql"
+    assert_contains "$T/db.list" "database/local.sql" "database archive has local.sql"
+
+    local json
+    json="$(tar -I zstd -xOf "$profiles_archive" profiles/custom.json 2>/dev/null || true)"
+    assert_contains "$T/profiles.list" "profiles/custom.json" "profile JSON extracted from archive path"
+    if [[ "$json" == *'"name": "custom"'* || "$json" == *'"name":"custom"'* ]]; then
+        pass "profile JSON contains custom profile metadata"
+    else
+        fail "profile JSON contains custom profile metadata" "got: $json"
+    fi
+    local sql
+    sql="$(tar -I zstd -xOf "$database_archive" database/global.sql 2>/dev/null || true)"
+    assert_eq "-- global sql dump" "$sql" "global database dump content preserved"
+    sql="$(tar -I zstd -xOf "$database_archive" database/local.sql 2>/dev/null || true)"
+    assert_eq "-- local sql dump" "$sql" "local database dump content preserved"
+
+    assert_eq "$INCUS_SOCKET" "$(sort -u "$FAKE_INCUS_SOCKET_LOG")" \
+        "incus CLI receives configured INCUS_SOCKET"
+    assert_contains "$FAKE_INCUS_LOG" "query /1.0/profiles" "profiles API queried via incus"
+    assert_contains "$FAKE_INCUS_LOG" "query /1.0/profiles/default" "profile detail queried via incus"
+    assert_contains "$FAKE_INCUS_LOG" "query /1.0/networks" "networks API queried via incus"
+    assert_contains "$FAKE_INCUS_LOG" "query /1.0/networks/incusbr0" "network detail queried via incus"
+    assert_contains "$FAKE_INCUS_LOG" "export ct-one" "incus export called for ct-one"
+    assert_contains "$FAKE_INCUS_LOG" "admin sql global .dump" "incus global database dump called"
+    assert_contains "$FAKE_INCUS_LOG" "admin sql local .dump" "incus local database dump called"
+    assert_no_residue "$incus_dir" "no temporary residue in incus backup directory"
+    assert_eq "" "$(find "$incus_dir" -name '.*' -print -quit 2>/dev/null)" \
+        "no hidden temporary files left in incus backup directory"
+}
+
+test_incus_absent() {
+    local out rc
+    if [[ -n "$(env PATH="$BASE_PATH" command -v incus 2>/dev/null || true)" ]]; then
+        skip "incus-absent tests skipped because incus is installed on host PATH"
+        return 0
+    fi
+    init_case t_incus_absent
+    out="$T/out"
+    echo data > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only incus
+    rc=$?
+    assert_status 1 "$rc" "--only incus fails when incus is absent"
+    assert_contains "$out" "incus is not installed, but --only incus was requested" \
+        "missing incus error for --only incus"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "missing incus check happens before sudo"
+
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "system backup succeeds without incus installed"
+    assert_contains "$out" "System: OK" "system backup summary success without incus"
+
+    init_case t_incus_absent_both
+    out="$T/out"
+    echo data > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "combined backup succeeds when incus is absent"
+    assert_contains "$out" "Incus is not installed; Incus backup skipped" \
+        "combined backup warns that incus is skipped"
+    assert_contains "$out" "System: OK" "combined backup still creates system backup"
+}
+
+test_incus_partial_failures() {
+    local out rc mnow incus_dir p_archive d_archive
+    init_case t_incus_partial
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    incus_dir="$TEST_BACKUP_DIR/$mnow/incus"
+    use_incus
+    export INCLUDE_LIST="$T/no-include"
+    export EXCLUDE_LIST="$T/no-exclude"
+    export FAKE_INCUS_FAIL="export:ct-two profiles:custom"
+
+    RUN_INPUT=""
+    run_create "$out" --only incus
+    rc=$?
+    assert_status 1 "$rc" "partial incus failure with --only incus exits 1"
+    assert_contains "$out" "Failed to export Incus instance: ct-two" "container export failure is logged"
+    assert_contains "$out" "Failed to fetch Incus profile: custom" "profile fetch failure is logged"
+    assert_contains "$out" "Incus backup completed with" "incus partial failure summary is logged"
+    shopt -s nullglob
+    local c_files=("$incus_dir"/containers/ct-*_*.tar.gz)
+    local p_files=("$incus_dir"/profiles_*.tar.zst)
+    local d_files=("$incus_dir"/database_*.tar.zst)
+    shopt -u nullglob
+    assert_eq 1 "${#c_files[@]}" "successful container export is kept"
+    assert_eq "fake-export-ct-one" "$(cat "${c_files[0]:-/dev/null}")" \
+        "kept container export belongs to ct-one"
+    assert_file_missing "$incus_dir/containers/ct-two_${mnow}.tar.gz" "no placeholder for failed container"
+    if find "$incus_dir/containers" -name '*ct-two*' -print -quit 2>/dev/null | grep -q .; then
+        fail "no partial file for failed container export"
+    else
+        pass "no partial file for failed container export"
+    fi
+    assert_eq 1 "${#p_files[@]}" "profiles archive still created on partial failure"
+    p_archive="${p_files[0]:-/dev/null}"
+    if tar -I zstd -tf "$p_archive" > "$T/profiles.partial.list" 2>/dev/null; then
+        pass "partial profiles archive is valid"
+    else
+        fail "partial profiles archive is valid"
+    fi
+    assert_contains "$T/profiles.partial.list" "profiles/default.json" \
+        "partial profiles archive keeps successful profile"
+    assert_not_contains "$T/profiles.partial.list" "profiles/custom.json" \
+        "partial profiles archive excludes failed profile"
+    assert_eq 1 "${#d_files[@]}" "database archive created despite other incus failures"
+    d_archive="${d_files[0]:-/dev/null}"
+    if tar -I zstd -tf "$d_archive" > "$T/db.partial.list" 2>/dev/null; then
+        pass "database archive valid on partial failure"
+    else
+        fail "database archive valid on partial failure"
+    fi
+    assert_contains "$T/db.partial.list" "database/global.sql" "partial run database keeps global.sql"
+    assert_contains "$T/db.partial.list" "database/local.sql" "partial run database keeps local.sql"
+    assert_no_residue "$incus_dir" "partial incus failure removes temporary/part files"
+    assert_eq "" "$(find "$incus_dir" -name '.*' -print -quit 2>/dev/null)" \
+        "no hidden temporary files left after partial incus failure"
+
+    # Combined run: incus failure must not stop system backup; exit status is 2.
+    export BACKUP_DIR="$T/backup2"
+    export INCLUDE_LIST="$TEST_INCLUDE"
+    export EXCLUDE_LIST="$TEST_EXCLUDE"
+    echo data > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+    : > "$TEST_EXCLUDE"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 2 "$rc" "incus failure with successful system backup exits 2"
+    assert_contains "$out" "Incus backup failed; continuing with system backup" \
+        "combined run logs that incus failure continues to system"
+    assert_contains "$out" "Incus:  FAILED" "combined summary reports incus failure"
+    assert_contains "$out" "System: OK" "combined summary reports system success"
+    local sys2="$T/backup2/$mnow/system"
+    assert_eq 1 "$(find "$sys2" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print 2>/dev/null | wc -l)" \
+        "system archive created despite incus failure"
+    assert_file_exists "$sys2/manifest.txt" "system manifest created despite incus failure"
+    assert_no_residue "$T/backup2" "combined run leaves no temporary residue"
+
+    # Database partial failure: keep successful dump, archive it, return error.
+    export BACKUP_DIR="$T/backup3"
+    export FAKE_INCUS_FAIL="sql-local"
+    export INCLUDE_LIST="$T/no-include"
+    export EXCLUDE_LIST="$T/no-exclude"
+    RUN_INPUT=""
+    run_create "$out" --only incus
+    rc=$?
+    assert_status 1 "$rc" "partial database dump failure exits 1"
+    assert_contains "$out" "Failed to dump Incus local database" "local database failure is logged"
+    shopt -s nullglob
+    d_files=("$BACKUP_DIR/$mnow/incus"/database_*.tar.zst)
+    shopt -u nullglob
+    assert_eq 1 "${#d_files[@]}" "database archive created with available dump"
+    d_archive="${d_files[0]:-/dev/null}"
+    if tar -I zstd -tf "$d_archive" > "$T/db.partial2.list" 2>/dev/null; then
+        pass "partial database archive is valid"
+    else
+        fail "partial database archive is valid"
+    fi
+    assert_contains "$T/db.partial2.list" "database/global.sql" "partial database archive keeps global.sql"
+    assert_not_contains "$T/db.partial2.list" "database/local.sql" \
+        "partial database archive does not contain failed local dump"
+    assert_no_residue "$BACKUP_DIR/$mnow/incus" "database partial failure cleans temporary files"
+
+    # Instance list failure: continue with profiles/networks/database.
+    export BACKUP_DIR="$T/backup4"
+    export FAKE_INCUS_FAIL="list"
+    RUN_INPUT=""
+    run_create "$out" --only incus
+    rc=$?
+    assert_status 1 "$rc" "instance list failure exits 1"
+    assert_contains "$out" "Failed to get Incus instance list" "instance list failure is logged"
+    assert_eq 1 "$(find "$BACKUP_DIR/$mnow/incus" -maxdepth 1 -name 'profiles_*.tar.zst' -print 2>/dev/null | wc -l)" \
+        "profiles archive still created after instance list failure"
+    assert_eq 1 "$(find "$BACKUP_DIR/$mnow/incus" -maxdepth 1 -name 'database_*.tar.zst' -print 2>/dev/null | wc -l)" \
+        "database archive still created after instance list failure"
+    assert_no_residue "$BACKUP_DIR/$mnow/incus" "instance list failure cleans temporary files"
+}
+
+test_signal_cleanup() {
+    local out rc marker mnow
+    init_case t_signal_incus
+    out="$T/out"
+    marker="$T/hang.marker"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    use_incus
+    export INCLUDE_LIST="$T/no-include"
+    export EXCLUDE_LIST="$T/no-exclude"
+    export FAKE_INCUS_HANG_MARKER="$marker"
+    export FAKE_INCUS_HANG_MATCH="export"
+
+    rc="$(run_create_with_sigint "$out" "$marker" "$T/input" --only incus)"
+    assert_status 130 "$rc" "SIGINT during incus backup exits 130"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT trap is logged during incus backup"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
+        "SIGINT during incus backup removes lock file"
+    assert_no_residue "$TEST_BACKUP_DIR" \
+        "SIGINT during incus backup removes temporary files"
+
+    init_case t_signal_system
+    out="$T/out"
+    marker="$T/hang.marker"
+    mnow="$(date +%Y.%m)"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    echo data > "$T/data/f"
+    printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
+    export FAKE_SUDO_HANG_MARKER="$marker"
+    export FAKE_SUDO_HANG_SECONDS=30
+
+    rc="$(run_create_with_sigint "$out" "$marker" "$T/input" --only system)"
+    assert_status 130 "$rc" "SIGINT during system backup exits 130"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT trap is logged during system backup"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
+        "SIGINT during system backup removes lock file"
+    assert_file_missing "$TEST_BACKUP_DIR/$mnow/system/manifest.txt" \
+        "SIGINT during system backup does not create manifest"
+    assert_no_residue "$TEST_BACKUP_DIR" \
+        "SIGINT during system backup removes temporary and part files"
+}
+
+test_repack_chain() {
+    local out rc mnow system_dir D full inc new_full restore
+    init_case t_repack
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+
+    mkdir -p "$D/tree" "$D/wild"
+    printf 'keep-v1\n' > "$D/keep.txt"
+    printf 'stay\n' > "$D/tree/stay.txt"
+    printf 'remove-me\n' > "$D/tree/remove-me.txt"
+    printf 'excluded\n' > "$D/tree/excluded.me"
+    printf 'w1\n' > "$D/wild/w1.dat"
+    cat > "$TEST_INCLUDE" <<EOF
+$D/keep.txt
+$D/tree
+$D/wild/*.dat
+EOF
+    printf '%s\n' '*/excluded.me' > "$TEST_EXCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "repack setup full backup succeeds"
+
+    printf 'keep-v2\n' > "$D/keep.txt"
+    rm -f -- "$D/tree/remove-me.txt"
+    printf 'new-file\n' > "$D/tree/new.txt"
+    printf 'w3\n' > "$D/wild/w3.dat"
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "repack setup incremental backup succeeds"
+
+    shopt -s nullglob
+    local fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
+    local incs=("$system_dir"/backup_system_*_inc.tar.zst.gpg)
+    shopt -u nullglob
+    assert_eq 1 "${#fulls[@]}" "repack setup has one full archive"
+    assert_eq 1 "${#incs[@]}" "repack setup has one incremental archive"
+    full="${fulls[0]:-}"
+    inc="${incs[0]:-}"
+
+    # Manifest verification failure must not modify anything.
+    mkdir -p "$TEST_BACKUP_DIR/tamper"
+    cp -a "$system_dir" "$TEST_BACKUP_DIR/tamper/system"
+    local tamper_dir="$TEST_BACKUP_DIR/tamper/system"
+    local tamper_inc
+    tamper_inc="$(find "$tamper_dir" -maxdepth 1 -name 'backup_system_*_inc.tar.zst.gpg' -print -quit)"
+    printf 'X' | dd of="$tamper_inc" bs=1 seek=10 conv=notrunc status=none
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "repack rejects archive with tampered contents"
+    assert_contains "$out" "SHA-256 mismatch" "repack tamper error mentions SHA-256 mismatch"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "manifest/archive verification happens before sudo password"
+    assert_eq 2 "$(find "$tamper_dir" -maxdepth 1 -name 'backup_system_*.tar.zst.gpg' -print | wc -l)" \
+        "tampered chain files remain intact"
+    assert_no_residue "$TEST_BACKUP_DIR" "failed tampered repack leaves no staging directory"
+
+    # Failure during extraction (after staging and password validation) must
+    # clean up the staging directory and leave the old chain intact.
+    mkdir -p "$TEST_BACKUP_DIR/badcrypt"
+    cp -a "$system_dir" "$TEST_BACKUP_DIR/badcrypt/system"
+    local badcrypt_dir="$TEST_BACKUP_DIR/badcrypt/system"
+    local badcrypt_full badcrypt_manifest badcrypt_sha
+    badcrypt_full="$(find "$badcrypt_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    printf 'X' | dd of="$badcrypt_full" bs=1 seek=10 conv=notrunc status=none
+    badcrypt_sha="$(sha256sum -- "$badcrypt_full" | awk '{print $1}')"
+    badcrypt_manifest="$badcrypt_dir/manifest.txt"
+    awk -F '\t' -v OFS='\t' -v sha="$badcrypt_sha" '$1=="full"{$5=sha} {print}' \
+        "$badcrypt_manifest" > "$badcrypt_manifest.tmp"
+    mv -f -- "$badcrypt_manifest.tmp" "$badcrypt_manifest"
+    : > "$TEST_SUDO_LOG"
+    rm -f -- "$TEST_SUDO_AUTH"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$badcrypt_dir"
+    rc=$?
+    assert_status 1 "$rc" "repack fails when archive cannot be decrypted"
+    assert_contains "$out" "Failed to extract" "repack extraction failure is reported"
+    assert_eq 2 "$(find "$badcrypt_dir" -maxdepth 1 -name 'backup_system_*.tar.zst.gpg' -print | wc -l)" \
+        "failed extraction leaves old chain archives intact"
+    assert_no_residue "$TEST_BACKUP_DIR" "failed extraction removes staging directory"
+
+    # Wrong password must fail before staging and leave the chain untouched.
+    : > "$TEST_SUDO_LOG"
+    export FAKE_SUDO_PASSWORD="correct-password"
+    RUN_INPUT="wrong-password"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    export FAKE_SUDO_PASSWORD="$PASSWORD"
+    assert_status 1 "$rc" "repack rejects wrong sudo password"
+    assert_contains "$out" "Wrong sudo password" "repack wrong password message"
+    assert_file_exists "$full" "old full archive kept after wrong repack password"
+    assert_file_exists "$inc" "old incremental archive kept after wrong repack password"
+    assert_no_residue "$TEST_BACKUP_DIR" "wrong repack password leaves no staging directory"
+
+    # Successful repack from the system directory without an explicit path.
+    rm -f -- "$TEST_SUDO_AUTH"
+    (
+        cd "$system_dir" || exit 1
+        printf '%s\n' "$PASSWORD" | "$REPACK"
+    ) >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "repack succeeds from cwd without directory argument"
+    assert_contains "$out" "Loaded manifest: 2 archive(s) (full: 1, inc: 1)" \
+        "repack reports manifest chain composition"
+    assert_contains "$out" "Done:" "repack logs completion"
+    assert_not_contains "$out" "[sudo] password" "repack does not show a repeated sudo prompt"
+
+    shopt -s nullglob
+    fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
+    incs=("$system_dir"/backup_system_*_inc.tar.zst.gpg)
+    shopt -u nullglob
+    assert_eq 1 "${#fulls[@]}" "repack leaves exactly one full archive"
+    assert_eq 0 "${#incs[@]}" "repack removes all incremental archives"
+    new_full="${fulls[0]:-}"
+    if [[ "$new_full" != "$full" && -f "$new_full" ]]; then
+        pass "repack creates a new full archive name"
+    else
+        fail "repack creates a new full archive name" "new_full=$new_full old=$full"
+    fi
+    assert_file_missing "$full" "repack removes old full archive"
+    assert_file_missing "$inc" "repack removes old incremental archive"
+    assert_file_missing "$system_dir/backup_system_${mnow}.snar" "repack removes .snar file"
+    assert_no_residue "$TEST_BACKUP_DIR" "repack leaves no staging directory or temp files"
+
+    local manifest="$system_dir/manifest.txt"
+    assert_eq 1 "$(manifest_row_count "$manifest")" "repack manifest contains one full entry"
+    if read_manifest_row "$manifest" 1; then
+        assert_eq "full" "$ROW_TYPE" "repack manifest entry type is full"
+        assert_eq "$(basename -- "$new_full")" "$ROW_FILE" "repack manifest points to new archive"
+        assert_eq "$(stat -c '%s' -- "$new_full")" "$ROW_SIZE" "repack manifest size matches new archive"
+        assert_eq "$(sha256sum -- "$new_full" | awk '{print $1}')" "$ROW_SHA" \
+            "repack manifest sha256 matches new archive"
+    else
+        fail "repack manifest row is readable"
+    fi
+    assert_true "help.txt remains in system backup directory" test -f "$system_dir/help.txt"
+    assert_true "repack script remains in system backup directory" test -x "$system_dir/repack_backup.sh"
+
+    restore="$T/repacked-restore"
+    if extract_archive_to "$new_full" "$restore"; then
+        pass "repacked full archive extracts cleanly"
+    else
+        fail "repacked full archive extracts cleanly"
+    fi
+    assert_eq "keep-v2" "$(cat "$restore/${D#/}/keep.txt" 2>/dev/null || true)" \
+        "repacked archive has latest file content"
+    assert_eq "new-file" "$(cat "$restore/${D#/}/tree/new.txt" 2>/dev/null || true)" \
+        "repacked archive includes file from incremental"
+    assert_file_exists "$restore/${D#/}/wild/w3.dat" "repacked archive includes wildcard file from incremental"
+    assert_file_missing "$restore/${D#/}/tree/remove-me.txt" "repacked archive omits deleted file"
+    assert_file_missing "$restore/${D#/}/tree/excluded.me" "repacked archive omits excluded file"
+
+    # Repack error paths.
+    mkdir -p "$T/outside"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$T/outside"
+    rc=$?
+    assert_status 1 "$rc" "repack rejects directory outside BACKUP_DIR"
+    assert_contains "$out" "inside BACKUP_DIR" "repack outside path error message"
+
+    mkdir -p "$TEST_BACKUP_DIR/empty/system"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$TEST_BACKUP_DIR/empty/system"
+    rc=$?
+    assert_status 1 "$rc" "repack rejects directory without manifest"
+    assert_contains "$out" "Manifest not found" "repack missing manifest error message"
+
+    mkdir -p "$TEST_BACKUP_DIR/bad/system"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'full\tfake.tar.zst.gpg\t2026.01.01-000000\t12\tnot-a-sha256'
+    } > "$TEST_BACKUP_DIR/bad/system/manifest.txt"
+    : > "$TEST_BACKUP_DIR/bad/system/fake.tar.zst.gpg"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$TEST_BACKUP_DIR/bad/system"
+    rc=$?
+    assert_status 1 "$rc" "repack rejects malformed manifest"
+    assert_contains "$out" "Invalid sha256" "repack malformed manifest error message"
+}
+
+# ---------------------------------------------------------------------------
+# Run all tests
+# ---------------------------------------------------------------------------
+test_help_and_arguments
+test_dry_run
+test_preflight_before_password
+test_system_full_inc_full
+test_system_failure_atomic_and_tar_warning
+test_incus_success_after_failure
+test_incus_absent
+test_incus_partial_failures
+test_signal_cleanup
+test_repack_chain
+
+printf '\n========================================\n'
+printf 'Passed: %d  Failed: %d  Skipped: %d\n' "$PASS" "$FAIL" "$SKIPPED"
+if ((FAIL > 0)); then
+    printf 'Failed assertions:\n'
+    local_item=""
+    for local_item in "${FAILED_TESTS[@]}"; do
+        printf '  - %s\n' "$local_item"
+    done
+    exit 1
+fi
+exit 0

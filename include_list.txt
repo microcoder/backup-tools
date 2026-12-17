@@ -49,7 +49,7 @@
 /boot
 /etc/apparmor
 /etc/apparmor.d
-/etc/bash_complection.d
+/etc/bash_completion.d
 /etc/cron.d
 /etc/cron.daily
 /etc/cron.hourly
@@ -108,7 +108,6 @@
 /etc/dnscrypt-proxy
 /opt/zapret2/config
 /opt/zapret2/ipset/zapret-*.txt
-/var/lib/incus/database
 /lib/modules-load.d
 /usr/local/share
 /mnt/work/apps/ComfyUI/ComfyUI/user

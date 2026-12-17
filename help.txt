@@ -1,0 +1,113 @@
+# Восстановление системного бэкапа
+
+Системные архивы шифруются публичным GPG-ключом
+`Backup Key <backup@localhost>` (по умолчанию). Для расшифровки нужен приватный
+ключ; GnuPG может запросить его парольную фразу.
+
+Структура файлов в каталоге `YYYY.MM/system/`:
+
+- `backup_system_<дата-время>_full.tar.zst.gpg` — полный архив (начало цепочки);
+- `backup_system_<дата-время>_inc.tar.zst.gpg` — инкрементальные архивы;
+- `manifest.txt` — список цепочки: тип, имя файла, время, размер и sha256;
+- `backup_system_YYYY.MM.snar` — служебный файл инкрементов (до repack);
+- `help.txt`, `repack_backup.sh` — эта справка и скрипт перепаковки.
+
+## Ключ шифрования
+
+Скрипт использует ключ с UID `Backup Key <backup@localhost>` (переопределяется
+`BACKUP_GPG_UID` или `BACKUP_GPG_KEY`). Если при интерактивном запуске ключа
+нет, `create_backup.sh` предложит его создать.
+
+```bash
+# Найти ключ и посмотреть отпечаток:
+gpg --list-secret-keys --keyid-format long "Backup Key <backup@localhost>"
+
+# Создать ключ вручную (GnuPG спросит парольную фразу):
+gpg --quick-generate-key "Backup Key <backup@localhost>" rsa4096 encr 0
+```
+
+## Распаковать полный архив (без промежуточного файла)
+
+```bash
+gpg --decrypt backup_system_..._full.tar.zst.gpg \
+  | zstd -dc \
+  | sudo tar --numeric-owner --same-owner --xattrs --acls \
+      --listed-incremental=/dev/null -xpf - -C /mnt/restore
+```
+
+Для восстановления прямо в корень системы замените `/mnt/restore` на `/`.
+Флаг `--listed-incremental=/dev/null` нужен для корректного применения
+инкрементальных архивов (включая удалённые файлы); для полного архива он также
+допустим.
+
+## Применить инкрементальные архивы
+
+Инкременты применяются **по очереди, от старых к новым**, в том же каталоге:
+
+```bash
+while IFS= read -r f; do
+  [[ -z "$f" ]] && continue
+  echo "==> $f"
+  gpg --decrypt "$f" \
+    | zstd -dc \
+    | sudo tar --numeric-owner --same-owner --xattrs --acls \
+        --listed-incremental=/dev/null -xpf - -C /mnt/restore || exit 1
+done < <(awk -F '\t' '$1=="inc" {print $2}' manifest.txt)
+```
+
+Порядок файлов в `manifest.txt` уже соответствует порядку применения.
+Если инкрементов нет, достаточно распаковать только `*_full.tar.zst.gpg`.
+
+## Расшифровать архив в отдельный файл
+
+```bash
+gpg --decrypt backup_system_..._full.tar.zst.gpg > archive.tar.zst
+tar -I zstd -tvf archive.tar.zst | less
+```
+
+## Перепаковка цепочки в новый полный архив
+
+Выполняется вручную в каталоге `system` месяца, когда новые инкременты уже не
+нужны (например, в начале следующего месяца):
+
+```bash
+cd /mnt/data1/@archive/backups/YYYY.MM/system
+./repack_backup.sh --help
+./repack_backup.sh
+```
+
+Скрипт проверит цепочку по `manifest.txt`, распакует полный и все инкременты
+во временный каталог внутри `BACKUP_DIR`, создаст и проверит новый полный
+архив, обновит `manifest.txt` и только после этого удалит старый полный архив,
+инкременты и `.snar`.
+
+# Бэкап Incus (отдельные файлы, без шифрования)
+
+Каталог `YYYY.MM/incus/`:
+
+- `containers/<имя>_<дата-время>.tar.gz` — экспорт контейнера/ВМ;
+- `profiles_<дата-время>.tar.zst` — JSON профилей (`profiles/*.json`);
+- `networks_<дата-время>.tar.zst` — JSON сетей (`networks/*.json`);
+- `database_<дата-время>.tar.zst` — SQL-дампы `database/global.sql` и
+  `database/local.sql`.
+
+Просмотр/распаковка:
+
+```bash
+tar -I zstd -tvf profiles_...tar.zst
+tar -I zstd -xf profiles_...tar.zst -C /tmp/incus-restore
+incus import containers/<имя>_<дата-время>.tar.gz <новое-имя>
+```
+
+# Дополнительно
+
+```bash
+# Проверить целостность zstd-потока:
+zstd -t archive.tar.zst
+
+# Распаковать обычный tar.zst:
+tar -I zstd -xvf archive.tar.zst
+
+# Разбить архив на части по 3800 MB:
+split -d -b 3800M ./archive.tar.zst archive.tar.zst.
+```
