@@ -400,7 +400,7 @@ init_case() {
         FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
         FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
         FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEY BACKUP_GPG_UID \
-        FAKE_TAR_FORCE_EXIT1 2>/dev/null || true
+        FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS 2>/dev/null || true
     rm -f -- "$TEST_SUDO_AUTH"
 }
 
@@ -420,6 +420,67 @@ run_repack() {
     local out="$1"
     shift
     printf '%s\n' "$RUN_INPUT" | "$REPACK" "$@" >"$out" 2>&1
+}
+
+run_in_pty() {
+    local out="$1" input="$2"
+    shift 2
+    python3 - "$out" "$input" "$@" <<'PY'
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import time
+
+out_path, input_text = sys.argv[1], sys.argv[2]
+argv = sys.argv[3:]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    argv,
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+)
+os.close(slave)
+buf = bytearray()
+sent = not bool(input_text)
+deadline = time.time() + 40
+while True:
+    if time.time() > deadline:
+        proc.kill()
+        break
+    ready, _, _ = select.select([master], [], [], 0.1)
+    if ready:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if not sent and b"Password for sudo:" in buf:
+            os.write(master, (input_text + "\n").encode())
+            sent = True
+    elif proc.poll() is not None:
+        break
+try:
+    proc.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    proc.wait()
+try:
+    os.close(master)
+except OSError:
+    pass
+with open(out_path, "wb") as f:
+    f.write(buf)
+print(proc.returncode)
+PY
 }
 
 run_create_with_sigint() {
@@ -746,6 +807,8 @@ EOF
     assert_contains "$out" "System: OK" "system summary reports success"
     assert_not_contains "$out" "[sudo] password" "system backup does not show a repeated sudo prompt"
     assert_contains "$TEST_SUDO_LOG" "--prompt=" "sudo calls suppress password prompts"
+    assert_not_contains "$out" $'\033[' "non-interactive system log has no ANSI colors"
+    assert_not_contains "$out" $'\r' "non-interactive system log has no progress updates"
 
     shopt -s nullglob
     local fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
@@ -1251,6 +1314,75 @@ test_signal_cleanup() {
         "SIGINT during system backup removes temporary and part files"
 }
 
+test_terminal_logging_and_progress() {
+    local out rc mnow system_dir D file_abs
+
+    # Plain non-TTY run stays free of colors and progress line.
+    init_case t_terminal_plain
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo payload > "$D/plain.txt"
+    printf '%s\n' "$D/plain.txt" > "$TEST_INCLUDE"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "non-terminal backup succeeds"
+    assert_not_contains "$out" $'\033[' "non-terminal output contains no ANSI escapes"
+    assert_not_contains "$out" $'\r' "non-terminal output contains no carriage returns"
+    assert_not_contains "$out" "Archiving:" "non-terminal output contains no progress line"
+
+    # Interactive run: colored INFO/WARN and a live current-file tar line.
+    init_case t_terminal_pty
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    file_abs="$D/pty-file.txt"
+    echo payload > "$file_abs"
+    printf '%s\n%s\n' "$file_abs" "$D/missing-warn.txt" > "$TEST_INCLUDE"
+
+    rc="$(run_in_pty "$out" "$PASSWORD" "$CREATE" --only system)"
+    assert_status 0 "$rc" "pty backup succeeds"
+    assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
+        "pty backup asks for the sudo password exactly once"
+    assert_eq 1 "$(grep -a -Fc 'Using GPG key:' "$out" || true)" \
+        "pty backup resolves the GPG key exactly once"
+    assert_contains "$out" $'\033[1;32m[INFO]\033[0m' "interactive INFO log is colored green"
+    assert_contains "$out" $'\033[1;33m[WARN]\033[0m' "interactive WARN log is colored yellow"
+    assert_contains "$out" "Archiving:" "interactive tar progress label is shown"
+    assert_contains "$out" "$file_abs" "interactive tar progress shows current filename"
+    assert_contains "$out" $'\r' "interactive progress updates use carriage returns"
+    assert_true "pty backup creates archive" test -f "$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    assert_no_residue "$TEST_BACKUP_DIR" "pty backup leaves no temporary progress FIFO"
+
+    sleep 1
+    out="$T/repack-out"
+    rc="$(run_in_pty "$out" "$PASSWORD" "$REPACK" "$system_dir")"
+    assert_status 0 "$rc" "pty repack succeeds"
+    assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
+        "pty repack asks for the sudo password exactly once"
+    assert_eq 1 "$(grep -a -Fc 'Using GPG key:' "$out" || true)" \
+        "pty repack resolves the GPG key exactly once"
+    assert_contains "$out" "Extracting:" "interactive repack shows extraction progress"
+    assert_contains "$out" "Archiving:" "interactive repack shows archive progress"
+    assert_contains "$out" $'\033[1;32m[INFO]\033[0m' "interactive repack INFO log is colored green"
+    assert_contains "$out" $'\r' "interactive repack progress uses carriage returns"
+    assert_no_residue "$TEST_BACKUP_DIR" "pty repack leaves no temporary progress FIFO"
+
+    # ERROR logging is red in a terminal, and NO_COLOR disables all colors.
+    out="$T/out-error"
+    rc="$(run_in_pty "$out" "" "$CREATE" --bad-option)"
+    assert_status 1 "$rc" "invalid option exits in terminal"
+    assert_contains "$out" $'\033[1;31m[ERROR]\033[0m' "interactive ERROR log is colored red"
+
+    out="$T/out-nocolor"
+    rc="$(run_in_pty "$out" "" env NO_COLOR=1 "$CREATE" --bad-option)"
+    assert_status 1 "$rc" "NO_COLOR invalid option still exits"
+    assert_not_contains "$out" $'\033[' "NO_COLOR disables ANSI escapes in terminal"
+}
+
 test_repack_chain() {
     local out rc mnow system_dir D full inc new_full restore
     init_case t_repack
@@ -1363,6 +1495,8 @@ EOF
         "repack reports manifest chain composition"
     assert_contains "$out" "Done:" "repack logs completion"
     assert_not_contains "$out" "[sudo] password" "repack does not show a repeated sudo prompt"
+    assert_not_contains "$out" $'\033[' "non-interactive repack log has no ANSI colors"
+    assert_not_contains "$out" $'\r' "non-interactive repack log has no progress updates"
 
     shopt -s nullglob
     fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
@@ -1449,6 +1583,7 @@ test_incus_success_after_failure
 test_incus_absent
 test_incus_partial_failures
 test_signal_cleanup
+test_terminal_logging_and_progress
 test_repack_chain
 
 printf '\n========================================\n'

@@ -41,24 +41,150 @@ INCUS_FILES_CREATED=0
 INCUS_BYTES_CREATED=0
 LOCK_FILE=""
 LOCK_HELD=0
+PROGRESS_PID=""
+PROGRESS_FIFO=""
 
 # ---------------------------------------------------------------------------
-# Logging and cleanup
+# Logging, progress and cleanup
 # ---------------------------------------------------------------------------
 timestamp() {
     date '+%Y-%m-%d %H:%M:%S'
 }
 
 log_info() {
-    printf '[%s] [INFO] %s\n' "$(timestamp)" "$*"
+    local ts
+    ts="$(timestamp)"
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[2m[%s]\033[0m \033[1;32m[INFO]\033[0m %s\n' "$ts" "$*"
+    else
+        printf '[%s] [INFO] %s\n' "$ts" "$*"
+    fi
 }
 
 log_warn() {
-    printf '[%s] [WARN] %s\n' "$(timestamp)" "$*" >&2
+    local ts
+    ts="$(timestamp)"
+    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[2m[%s]\033[0m \033[1;33m[WARN]\033[0m %s\n' "$ts" "$*" >&2
+    else
+        printf '[%s] [WARN] %s\n' "$ts" "$*" >&2
+    fi
 }
 
 log_error() {
-    printf '[%s] [ERROR] %s\n' "$(timestamp)" "$*" >&2
+    local ts
+    ts="$(timestamp)"
+    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[2m[%s]\033[0m \033[1;31m[ERROR]\033[0m %s\n' "$ts" "$*" >&2
+    else
+        printf '[%s] [ERROR] %s\n' "$ts" "$*" >&2
+    fi
+}
+
+progress_enabled() {
+    [[ "${BACKUP_PROGRESS:-1}" != "0" && -t 2 ]]
+}
+
+terminal_columns() {
+    local cols="${COLUMNS:-}" size=""
+    if [[ -t 2 ]] && command -v stty >/dev/null 2>&1; then
+        size="$(stty size < /dev/tty 2>/dev/null || true)"
+        if [[ "$size" =~ ^[0-9]+[[:space:]]+([0-9]+)$ ]]; then
+            cols="${BASH_REMATCH[1]}"
+        fi
+    fi
+    if [[ ! "$cols" =~ ^[0-9]+$ ]] || ((cols < 30)); then
+        cols=80
+    fi
+    printf '%s\n' "$cols"
+}
+
+clear_progress_line() {
+    if [[ -n "${PROGRESS_PID:-}" && -t 2 ]]; then
+        printf '\r\033[2K' >&2 2>/dev/null || true
+    fi
+}
+
+# Start a background reader that turns tar verbose filenames into a single
+# updating line on stderr.  The FIFO is kept open on fd 8 by this shell so the
+# reader always receives EOF when stop_progress closes that descriptor, even
+# if the archive command never opened the FIFO itself.
+start_progress() {
+    local fifo="$1" label="${2:-Working}"
+    local width use_color
+    PROGRESS_PID=""
+    PROGRESS_FIFO=""
+
+    progress_enabled || return 1
+    mkfifo -- "$fifo" 2>/dev/null || return 1
+    width="$(terminal_columns)"
+    use_color=0
+    [[ -z "${NO_COLOR:-}" ]] && use_color=1
+
+    (
+        local file prefix="${label}: " max prev_len=0 line_len
+        max=$((width - ${#prefix} - 1))
+        ((max < 16)) && max=16
+        while IFS= read -r file; do
+            file="${file#./}"
+            if ((${#file} > max)); then
+                file="...${file: -$((max - 3))}"
+            fi
+            line_len=$((${#prefix} + ${#file}))
+            if ((prev_len > 0)); then
+                printf '\r%*s\r' "$prev_len" '' >&2
+            fi
+            if ((use_color)); then
+                printf '\r\033[36m%s:\033[0m %s' "$label" "$file" >&2
+            else
+                printf '\r%s %s' "$label:" "$file" >&2
+            fi
+            if ((prev_len > line_len)); then
+                printf '%*s' $((prev_len - line_len)) '' >&2
+            fi
+            prev_len=$line_len
+        done < "$fifo"
+        if ((prev_len > 0)); then
+            printf '\r%*s\r' "$prev_len" '' >&2
+        fi
+    ) &
+    PROGRESS_PID=$!
+
+    if ! exec 8>"$fifo"; then
+        kill "$PROGRESS_PID" 2>/dev/null || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+        rm -f -- "$fifo" 2>/dev/null || true
+        return 1
+    fi
+    PROGRESS_FIFO="$fifo"
+    return 0
+}
+
+stop_progress() {
+    if [[ -n "${PROGRESS_PID:-}" ]]; then
+        exec 8>&- || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+    fi
+    if [[ -n "${PROGRESS_FIFO:-}" ]]; then
+        rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
+        PROGRESS_FIFO=""
+    fi
+}
+
+abort_progress() {
+    if [[ -n "${PROGRESS_PID:-}" ]]; then
+        clear_progress_line
+        kill "$PROGRESS_PID" 2>/dev/null || true
+        exec 8>&- || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+    fi
+    if [[ -n "${PROGRESS_FIFO:-}" ]]; then
+        rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
+        PROGRESS_FIFO=""
+    fi
 }
 
 die() {
@@ -70,6 +196,7 @@ cleanup() {
     local rc=$?
     trap - EXIT INT TERM HUP
 
+    abort_progress
     local p
     if ((${#PART_FILES[@]})); then
         for p in "${PART_FILES[@]}"; do
@@ -94,6 +221,7 @@ cleanup() {
 handle_signal() {
     local name="$1"
     local rc="$2"
+    clear_progress_line
     log_warn "Interrupted by SIG${name}; cleaning up..."
     exit "$rc"
 }
@@ -131,6 +259,8 @@ Environment:
   BACKUP_MIN_FREE_MB    Minimum free space on target FS (default: 1024)
   BACKUP_SKIP_MOUNT_CHECK=1  Disable mountpoint check (for tests)
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of system archive
+  BACKUP_PROGRESS=0     Disable the current-file tar progress line
+  NO_COLOR=1            Disable colored log prefixes in interactive terminals
 EOF
 }
 
@@ -190,7 +320,7 @@ require_command() {
 
 check_dependencies() {
     local cmd
-    for cmd in date realpath mktemp cp mv rm chmod mkdir sync stat sha256sum df dirname basename id; do
+    for cmd in date realpath mktemp mkfifo cp mv rm chmod mkdir sync stat sha256sum df dirname basename id; do
         require_command "$cmd" coreutils
     done
     require_command awk gawk
@@ -299,7 +429,7 @@ gpg_encryption_fpr() {
 }
 
 resolve_gpg_key() {
-    local ref="${GPG_KEY_FPR:-$GPG_KEY_UID}"
+    local ref="${BACKUP_GPG_KEY:-$GPG_KEY_UID}"
 
     if ! gpg_key_usable "$ref"; then
         if ((DRY_RUN)); then
@@ -521,13 +651,25 @@ backup_system() {
         }
     fi
 
+    local progress_fifo="" tar_err_log=""
+
     log_info "Creating ${archive_type} system backup: $final_archive"
+
+    if start_progress "${work_dir}/progress.fifo" "Archiving"; then
+        progress_fifo="$PROGRESS_FIFO"
+        tar_err_log="${progress_fifo}.err"
+    fi
 
     # Run tar inside sudo; map tar exit code 1 (warnings) to 10 so it can be
     # distinguished from sudo authentication failure (exit code 1).
     printf '%s\n' "$PASSWORD" |
         sudo --stdin --prompt='' -- bash -c '
-            tar --create \
+            extra_opts=()
+            if [ -n "$6" ]; then
+                exec 2>"${6}.err"
+                extra_opts=(--verbose "--index-file=$6")
+            fi
+            tar --create "${extra_opts[@]}" \
                 --ignore-failed-read \
                 --exclude-from="$1" \
                 --files-from="$2" \
@@ -543,13 +685,17 @@ backup_system() {
                 chmod 600 -- "$3" 2>/dev/null || true
             fi
             exit "$rc"
-        ' bash "$EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" |
+        ' bash "$EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" |
         zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
         gpg --batch --yes --trust-model always \
             --encrypt --recipient "$GPG_KEY_FPR" \
             --compress-algo=none \
             --output "$part_archive"
     ps=("${PIPESTATUS[@]}")
+    stop_progress
+    if [[ -n "$tar_err_log" && -s "$tar_err_log" ]]; then
+        cat -- "$tar_err_log" >&2 || true
+    fi
 
     local sudo_rc="${ps[1]:-1}"
     local zstd_rc="${ps[2]:-1}"

@@ -19,21 +19,143 @@ TARGET_DIR=""
 STAGING_DIR=""
 NEW_PART=""
 MANIFEST_TMP=""
+PROGRESS_PID=""
+PROGRESS_FIFO=""
 
 timestamp() {
     date '+%Y-%m-%d %H:%M:%S'
 }
 
 log_info() {
-    printf '[%s] [INFO] %s\n' "$(timestamp)" "$*"
+    local ts
+    ts="$(timestamp)"
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[2m[%s]\033[0m \033[1;32m[INFO]\033[0m %s\n' "$ts" "$*"
+    else
+        printf '[%s] [INFO] %s\n' "$ts" "$*"
+    fi
 }
 
 log_warn() {
-    printf '[%s] [WARN] %s\n' "$(timestamp)" "$*" >&2
+    local ts
+    ts="$(timestamp)"
+    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[2m[%s]\033[0m \033[1;33m[WARN]\033[0m %s\n' "$ts" "$*" >&2
+    else
+        printf '[%s] [WARN] %s\n' "$ts" "$*" >&2
+    fi
 }
 
 log_error() {
-    printf '[%s] [ERROR] %s\n' "$(timestamp)" "$*" >&2
+    local ts
+    ts="$(timestamp)"
+    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+        printf '\033[2m[%s]\033[0m \033[1;31m[ERROR]\033[0m %s\n' "$ts" "$*" >&2
+    else
+        printf '[%s] [ERROR] %s\n' "$ts" "$*" >&2
+    fi
+}
+
+progress_enabled() {
+    [[ "${BACKUP_PROGRESS:-1}" != "0" && -t 2 ]]
+}
+
+terminal_columns() {
+    local cols="${COLUMNS:-}" size=""
+    if [[ -t 2 ]] && command -v stty >/dev/null 2>&1; then
+        size="$(stty size < /dev/tty 2>/dev/null || true)"
+        if [[ "$size" =~ ^[0-9]+[[:space:]]+([0-9]+)$ ]]; then
+            cols="${BASH_REMATCH[1]}"
+        fi
+    fi
+    if [[ ! "$cols" =~ ^[0-9]+$ ]] || ((cols < 30)); then
+        cols=80
+    fi
+    printf '%s\n' "$cols"
+}
+
+clear_progress_line() {
+    if [[ -n "${PROGRESS_PID:-}" && -t 2 ]]; then
+        printf '\r\033[2K' >&2 2>/dev/null || true
+    fi
+}
+
+start_progress() {
+    local fifo="$1" label="${2:-Working}"
+    local width use_color
+    PROGRESS_PID=""
+    PROGRESS_FIFO=""
+
+    progress_enabled || return 1
+    mkfifo -- "$fifo" 2>/dev/null || return 1
+    width="$(terminal_columns)"
+    use_color=0
+    [[ -z "${NO_COLOR:-}" ]] && use_color=1
+
+    (
+        local file prefix="${label}: " max prev_len=0 line_len
+        max=$((width - ${#prefix} - 1))
+        ((max < 16)) && max=16
+        while IFS= read -r file; do
+            file="${file#./}"
+            if ((${#file} > max)); then
+                file="...${file: -$((max - 3))}"
+            fi
+            line_len=$((${#prefix} + ${#file}))
+            if ((prev_len > 0)); then
+                printf '\r%*s\r' "$prev_len" '' >&2
+            fi
+            if ((use_color)); then
+                printf '\r\033[36m%s:\033[0m %s' "$label" "$file" >&2
+            else
+                printf '\r%s %s' "$label:" "$file" >&2
+            fi
+            if ((prev_len > line_len)); then
+                printf '%*s' $((prev_len - line_len)) '' >&2
+            fi
+            prev_len=$line_len
+        done < "$fifo"
+        if ((prev_len > 0)); then
+            printf '\r%*s\r' "$prev_len" '' >&2
+        fi
+    ) &
+    PROGRESS_PID=$!
+
+    if ! exec 8>"$fifo"; then
+        kill "$PROGRESS_PID" 2>/dev/null || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+        rm -f -- "$fifo" 2>/dev/null || true
+        return 1
+    fi
+    PROGRESS_FIFO="$fifo"
+    return 0
+}
+
+stop_progress() {
+    if [[ -n "${PROGRESS_PID:-}" ]]; then
+        exec 8>&- || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+    fi
+    if [[ -n "${PROGRESS_FIFO:-}" ]]; then
+        rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
+        PROGRESS_FIFO=""
+    fi
+}
+
+abort_progress() {
+    if [[ -n "${PROGRESS_PID:-}" ]]; then
+        clear_progress_line
+        kill "$PROGRESS_PID" 2>/dev/null || true
+        exec 8>&- || true
+        wait "$PROGRESS_PID" 2>/dev/null || true
+        PROGRESS_PID=""
+    fi
+    if [[ -n "${PROGRESS_FIFO:-}" ]]; then
+        rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
+        PROGRESS_FIFO=""
+    fi
 }
 
 die() {
@@ -45,6 +167,7 @@ cleanup() {
     local rc=$?
     trap - EXIT INT TERM HUP
 
+    abort_progress
     if [[ -n "$NEW_PART" && -e "$NEW_PART" ]]; then
         rm -f -- "$NEW_PART" 2>/dev/null || true
     fi
@@ -67,6 +190,7 @@ cleanup() {
 handle_signal() {
     local name="$1"
     local rc="$2"
+    clear_progress_line
     log_warn "Interrupted by SIG${name}; cleaning up..."
     exit "$rc"
 }
@@ -96,6 +220,8 @@ Environment:
   ZSTD_SYSTEM_LEVEL     zstd level for the new archive (default: 19)
   ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of the new archive
+  BACKUP_PROGRESS=0     Disable the current-file tar progress line
+  NO_COLOR=1            Disable colored log prefixes in interactive terminals
 EOF
 }
 
@@ -143,7 +269,7 @@ require_command() {
 
 check_dependencies() {
     local cmd
-    for cmd in date realpath mktemp cp mv rm chmod mkdir sync stat sha256sum; do
+    for cmd in date realpath mktemp mkfifo cp mv rm chmod mkdir sync stat sha256sum; do
         require_command "$cmd" coreutils
     done
     require_command awk gawk
@@ -171,7 +297,7 @@ gpg_encryption_fpr() {
 }
 
 resolve_gpg_key() {
-    local ref="${GPG_KEY_FPR:-$GPG_KEY_UID}"
+    local ref="${BACKUP_GPG_KEY:-$GPG_KEY_UID}"
     if ! gpg_key_usable "$ref"; then
         die "GPG key not found or has no encryption capability: $ref"
     fi
@@ -362,11 +488,18 @@ main() {
     mkdir -p -- "$extract_dir" || die "Cannot create extraction directory"
     chmod 700 -- "$STAGING_DIR" "$extract_dir" || die "Cannot set permissions on staging directory"
 
-    local i archive
+    local i archive tar_err_log
     for i in "${!MANIFEST_FILES[@]}"; do
         archive="${TARGET_DIR}/${MANIFEST_FILES[$i]}"
         log_info "Extracting ${MANIFEST_TYPES[$i]}: ${MANIFEST_FILES[$i]}"
         sudo_validate || die "sudo authentication failed"
+
+        local -a tar_opts=()
+        tar_err_log="${STAGING_DIR}/tar.stderr"
+        : > "$tar_err_log"
+        if start_progress "${STAGING_DIR}/extract-progress.fifo" "Extracting"; then
+            tar_opts=(--verbose "--index-file=$PROGRESS_FIFO")
+        fi
         set +e
         gpg --quiet --decrypt "$archive" |
             zstd --decompress --stdout |
@@ -374,9 +507,14 @@ main() {
                 --numeric-owner --same-owner \
                 --xattrs --xattrs-include='*' --acls \
                 --listed-incremental=/dev/null \
-                -xpf - -C "$extract_dir"
+                "${tar_opts[@]}" \
+                -xpf - -C "$extract_dir" 2>"$tar_err_log"
         local -a ps=("${PIPESTATUS[@]}")
+        stop_progress
         set -e
+        if [[ -s "$tar_err_log" ]]; then
+            cat -- "$tar_err_log" >&2 || true
+        fi
         if ((${ps[0]:-1} != 0 || ${ps[1]:-1} != 0 || ${ps[2]:-1} != 0)); then
             die "Failed to extract ${MANIFEST_FILES[$i]} (gpg=${ps[0]:-1}, zstd=${ps[1]:-1}, tar/sudo=${ps[2]:-1})"
         fi
@@ -391,18 +529,30 @@ main() {
 
     log_info "Creating new full archive: $new_final"
     sudo_validate || die "sudo authentication failed"
+
+    local -a create_opts=()
+    tar_err_log="${STAGING_DIR}/tar.stderr"
+    : > "$tar_err_log"
+    if start_progress "${STAGING_DIR}/create-progress.fifo" "Archiving"; then
+        create_opts=(--verbose "--index-file=$PROGRESS_FIFO")
+    fi
     set +e
     sudo --non-interactive -- tar \
         --create --numeric-owner \
         --xattrs --xattrs-include='*' --acls --sparse \
-        -C "$extract_dir" -f - . |
+        "${create_opts[@]}" \
+        -C "$extract_dir" -f - . 2>"$tar_err_log" |
         zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
         gpg --batch --yes --trust-model always \
             --encrypt --recipient "$GPG_KEY_FPR" \
             --compress-algo=none \
             --output "$NEW_PART"
     local -a create_ps=("${PIPESTATUS[@]}")
+    stop_progress
     set -e
+    if [[ -s "$tar_err_log" ]]; then
+        cat -- "$tar_err_log" >&2 || true
+    fi
     if ((${create_ps[0]:-1} != 0 || ${create_ps[1]:-1} != 0 || ${create_ps[2]:-1} != 0)); then
         die "Failed to create new full archive (tar/sudo=${create_ps[0]:-1}, zstd=${create_ps[1]:-1}, gpg=${create_ps[2]:-1})"
     fi
