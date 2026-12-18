@@ -1821,6 +1821,8 @@ EOF
     assert_status 0 "$rc" "repack succeeds from cwd without directory argument"
     assert_contains "$out" "Loaded manifest: 2 archive(s) (full: 1, inc: 1)" \
         "repack reports manifest chain composition"
+    assert_contains "$out" "Extraction staging directory:" "repack logs extraction staging directory"
+    assert_contains "$out" "live filesystem is not modified" "repack clarifies live files are untouched"
     assert_contains "$out" "Building SquashFS image:" "repack logs SquashFS build"
     assert_contains "$out" "Verified LUKS2 image and SquashFS filesystem" \
         "repack verifies LUKS2 image and filesystem"

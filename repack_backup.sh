@@ -774,6 +774,7 @@ main() {
     local extract_dir="${STAGING_DIR}/extract"
     mkdir -p -- "$extract_dir" || die "Cannot create extraction directory"
     chmod 700 -- "$STAGING_DIR" "$extract_dir" || die "Cannot set permissions on staging directory"
+    log_info "Extraction staging directory: ${extract_dir} (live filesystem is not modified)"
 
     local i archive tar_err_log
     for i in "${!MANIFEST_FILES[@]}"; do
