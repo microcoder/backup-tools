@@ -13,9 +13,11 @@ CREATE="$REPO_DIR/create_backup.sh"
 REPACK="$REPO_DIR/repack_backup.sh"
 
 GPG_UID='Backup Key <backup@localhost>'
+GPG_UID_2='Recovery Key <recovery@localhost>'
 PASSWORD='testpass'
 BASE_PATH="$PATH"
 REAL_TAR="$(type -P tar)"
+REAL_GPG="$(type -P gpg)"
 
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/backup-tests.XXXXXX")" || exit 1
 MOCKS="$TEST_ROOT/mocks"
@@ -400,7 +402,7 @@ init_case() {
         FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
         FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
         FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEY BACKUP_GPG_UID \
-        FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS 2>/dev/null || true
+        BACKUP_GPG_KEYS FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS 2>/dev/null || true
     rm -f -- "$TEST_SUDO_AUTH"
 }
 
@@ -529,6 +531,32 @@ extract_archive_to() {
         tar --listed-incremental=/dev/null --xattrs --acls -xpf - -C "$dest"
 }
 
+gpg_primary_fpr() {
+    local uid="$1"
+    gpg --batch --with-colons --list-keys "$uid" 2>/dev/null |
+        awk -F: '$1=="fpr" { print $10; exit }'
+}
+
+import_secret_key() {
+    local fpr="$1" home="$2"
+    mkdir -p "$home"
+    chmod 700 "$home"
+    gpg --batch --pinentry-mode loopback --passphrase '' \
+        --export-secret-keys "$fpr" 2>/dev/null |
+        GNUPGHOME="$home" gpg --batch --import >/dev/null 2>&1
+}
+
+decrypt_archive_in_home() {
+    local archive="$1" home="$2" list="$3" rc
+    GNUPGHOME="$home" gpg --batch --pinentry-mode loopback --passphrase '' \
+        --quiet --decrypt "$archive" |
+        zstd -dc |
+        tar -tf - > "$list" 2>/dev/null
+    rc=$?
+    GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    return "$rc"
+}
+
 read_manifest_row() {
     # Usage: read_manifest_row FILE LINE_NUMBER; sets ROW_TYPE etc.
     local manifest="$1" wanted="$2"
@@ -569,12 +597,14 @@ test_help_and_arguments() {
     assert_contains "$out" "--only system|incus" "create help documents --only"
     assert_contains "$out" "--full" "create help documents --full"
     assert_contains "$out" "BACKUP_GPG_KEY" "create help documents BACKUP_GPG_KEY"
+    assert_contains "$out" "BACKUP_GPG_KEYS" "create help documents BACKUP_GPG_KEYS"
 
     "$REPACK" --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "repack_backup.sh --help exits 0"
     assert_contains "$out" "Usage: repack_backup.sh" "repack help shows usage"
     assert_contains "$out" "BACKUP_SKIP_VERIFY=1" "repack help documents verification override"
+    assert_contains "$out" "BACKUP_GPG_KEYS" "repack help documents BACKUP_GPG_KEYS"
 
     "$CREATE" --only >"$out" 2>&1
     rc=$?
@@ -1571,6 +1601,221 @@ EOF
     assert_contains "$out" "Invalid sha256" "repack malformed manifest error message"
 }
 
+test_system_verification_failure_cleanup() {
+    local out rc mnow system_dir D
+    local old_full manifest snar old_full_sha manifest_sha snar_sha
+    init_case t_verify_fail
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo "v1" > "$D/verify.txt"
+    printf '%s\n' "$D/verify.txt" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "verification-failure setup backup succeeds"
+    old_full="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    manifest="$system_dir/manifest.txt"
+    snar="$system_dir/backup_system_${mnow}.snar"
+    old_full_sha="$(sha256sum -- "$old_full" | awk '{print $1}')"
+    manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+    snar_sha="$(sha256sum -- "$snar" | awk '{print $1}')"
+
+    cat > "$T/bin/gpg" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" --decrypt "* ]]; then
+    echo "gpg: public key decryption failed: Timeout" >&2
+    echo "gpg: decryption failed: Timeout" >&2
+    exit 2
+fi
+exec "$REAL_GPG" "\$@"
+EOF
+    chmod +x "$T/bin/gpg"
+
+    echo "v2" > "$D/verify.txt"
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "verification failure fails the system backup"
+    assert_contains "$out" "public key decryption failed: Timeout" \
+        "verification failure reports GnuPG error"
+    assert_contains "$out" "Archive verification failed (gpg=2" \
+        "verification failure reports pipeline status"
+    assert_contains "$out" "partial archive removed; snapshot and manifest unchanged" \
+        "verification failure explains cleanup"
+    assert_contains "$out" "System: FAILED" "verification failure is reported in summary"
+    assert_eq 1 "$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print | wc -l)" \
+        "old full archive remains after verification failure"
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_inc.tar.zst.gpg' -print | wc -l)" \
+        "failed incremental archive is removed"
+    assert_eq "$old_full_sha" "$(sha256sum -- "$old_full" | awk '{print $1}')" \
+        "old full archive content is unchanged after verification failure"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "manifest is unchanged after verification failure"
+    assert_eq "$snar_sha" "$(sha256sum -- "$snar" | awk '{print $1}')" \
+        "snapshot file is unchanged after verification failure"
+    assert_no_residue "$TEST_BACKUP_DIR" "verification failure cleans partial and temporary files"
+}
+
+test_tar_stderr_capture_with_progress() {
+    local out rc mnow system_dir D
+    init_case t_tar_stderr
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo payload > "$D/tar-warning.txt"
+    printf '%s\n' "$D/tar-warning.txt" > "$TEST_INCLUDE"
+
+    cat > "$T/bin/tar" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" --create "* ]]; then
+    printf 'simulated tar stderr warning\\n' >&2
+fi
+exec "$REAL_TAR" "\$@"
+EOF
+    chmod +x "$T/bin/tar"
+
+    rc="$(run_in_pty "$out" "$PASSWORD" "$CREATE" --only system)"
+    assert_status 0 "$rc" "backup with tar stderr warning succeeds"
+    assert_contains "$out" "simulated tar stderr warning" \
+        "tar stderr is printed after progress run"
+    assert_not_contains "$out" "Permission denied" \
+        "tar stderr log is readable by the unprivileged user"
+    assert_contains "$out" "Archiving:" "progress is shown while capturing tar stderr"
+    assert_no_residue "$TEST_BACKUP_DIR" "no tar stderr or progress residue remains"
+}
+
+test_multi_recipient_gpg() {
+    local out rc mnow system_dir D fpr1 fpr2 pub_uid pub_home fpr3
+    local archive out_repack new_archive
+    local pub_backup_dir pub_system_dir pub_archive
+    init_case t_multi_gpg
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo payload > "$D/multi.txt"
+    printf '%s\n' "$D/multi.txt" > "$TEST_INCLUDE"
+
+    if ! gpg --batch --passphrase '' \
+        --quick-generate-key "$GPG_UID_2" rsa2048 encr 0 >/dev/null 2>&1; then
+        fail "multi-recipient test generates second GPG key"
+        return 0
+    fi
+    fpr1="$(gpg_primary_fpr "$GPG_UID")"
+    fpr2="$(gpg_primary_fpr "$GPG_UID_2")"
+    if [[ -z "$fpr1" || -z "$fpr2" ]]; then
+        fail "multi-recipient test resolves both GPG fingerprints"
+        return 0
+    fi
+
+    export BACKUP_GPG_KEYS="$GPG_UID,No Such Key <missing@localhost>"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 1 "$rc" "multi-recipient backup rejects missing recipient"
+    assert_contains "$out" "No Such Key <missing@localhost>" \
+        "missing recipient is named in the error"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "missing recipient is checked before sudo"
+    assert_no_residue "$TEST_BACKUP_DIR" "missing recipient leaves no temporary files"
+
+    export BACKUP_GPG_KEYS="$GPG_UID, $GPG_UID_2"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "multi-recipient system backup succeeds"
+    assert_eq 2 "$(grep -c 'Using GPG key:' "$out" || true)" \
+        "both GPG recipients are resolved"
+    assert_contains "$out" "$GPG_UID_2" "second GPG recipient is logged"
+    archive="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    assert_file_exists "$archive" "multi-recipient archive exists"
+
+    import_secret_key "$fpr1" "$T/home-key1"
+    import_secret_key "$fpr2" "$T/home-key2"
+    if decrypt_archive_in_home "$archive" "$T/home-key1" "$T/list-key1"; then
+        pass "multi-recipient archive decrypts with first private key only"
+    else
+        fail "multi-recipient archive decrypts with first private key only"
+    fi
+    assert_contains "$T/list-key1" "${D#/}/multi.txt" \
+        "first key decrypts the archived file"
+    if decrypt_archive_in_home "$archive" "$T/home-key2" "$T/list-key2"; then
+        pass "multi-recipient archive decrypts with second private key only"
+    else
+        fail "multi-recipient archive decrypts with second private key only"
+    fi
+    assert_contains "$T/list-key2" "${D#/}/multi.txt" \
+        "second key decrypts the archived file"
+    assert_no_residue "$TEST_BACKUP_DIR" "multi-recipient backup leaves no temporary residue"
+
+    sleep 1
+    out_repack="$T/repack-out"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out_repack" "$system_dir"
+    rc=$?
+    assert_status 0 "$rc" "multi-recipient repack succeeds"
+    assert_eq 2 "$(grep -c 'Using GPG key:' "$out_repack" || true)" \
+        "repack resolves both GPG recipients"
+    new_archive="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    assert_file_exists "$new_archive" "repacked multi-recipient archive exists"
+    if decrypt_archive_in_home "$new_archive" "$T/home-key1" "$T/repack-list-key1"; then
+        pass "repacked archive decrypts with first private key only"
+    else
+        fail "repacked archive decrypts with first private key only"
+    fi
+    assert_contains "$T/repack-list-key1" "${D#/}/multi.txt" \
+        "first key decrypts repacked archive contents"
+    if decrypt_archive_in_home "$new_archive" "$T/home-key2" "$T/repack-list-key2"; then
+        pass "repacked archive decrypts with second private key only"
+    else
+        fail "repacked archive decrypts with second private key only"
+    fi
+    assert_contains "$T/repack-list-key2" "${D#/}/multi.txt" \
+        "second key decrypts repacked archive contents"
+
+    # A public-only recipient is enough for encryption on the backup host;
+    # verification uses the available private key of another recipient.
+    pub_uid='Public Recipient <public@localhost>'
+    pub_home="$T/pub-gnupg"
+    mkdir -p "$pub_home"
+    chmod 700 "$pub_home"
+    if ! GNUPGHOME="$pub_home" gpg --batch --passphrase '' \
+        --quick-generate-key "$pub_uid" rsa2048 encr 0 >/dev/null 2>&1; then
+        fail "multi-recipient test generates public-only key"
+        return 0
+    fi
+    GNUPGHOME="$pub_home" gpg --batch --export "$pub_uid" > "$T/public.asc"
+    gpg --batch --import "$T/public.asc" >/dev/null 2>&1
+    fpr3="$(GNUPGHOME="$pub_home" gpg --batch --with-colons --list-keys "$pub_uid" 2>/dev/null |
+        awk -F: '$1=="fpr" { print $10; exit }')"
+    [[ -n "$fpr3" ]] || fail "public-only key fingerprint resolved"
+
+    pub_backup_dir="$T/backup-public"
+    export BACKUP_DIR="$pub_backup_dir"
+    export BACKUP_GPG_KEYS="$fpr1,$pub_uid"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "backup with public-only second recipient succeeds"
+    pub_system_dir="$pub_backup_dir/$mnow/system"
+    pub_archive="$(find "$pub_system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    assert_file_exists "$pub_archive" "public-only recipient archive exists"
+    if decrypt_archive_in_home "$pub_archive" "$pub_home" "$T/list-public"; then
+        pass "archive decrypts with public-only recipient's private key"
+    else
+        fail "archive decrypts with public-only recipient's private key"
+    fi
+    assert_contains "$T/list-public" "${D#/}/multi.txt" \
+        "public-only recipient key decrypts archived file"
+    GNUPGHOME="$pub_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    assert_no_residue "$pub_backup_dir" "public-only recipient backup leaves no residue"
+}
+
 # ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
@@ -1585,6 +1830,9 @@ test_incus_partial_failures
 test_signal_cleanup
 test_terminal_logging_and_progress
 test_repack_chain
+test_system_verification_failure_cleanup
+test_tar_stderr_capture_with_progress
+test_multi_recipient_gpg
 
 printf '\n========================================\n'
 printf 'Passed: %d  Failed: %d  Skipped: %d\n' "$PASS" "$FAIL" "$SKIPPED"

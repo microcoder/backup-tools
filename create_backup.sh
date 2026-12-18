@@ -12,7 +12,8 @@ BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
 INCLUDE_LIST="${INCLUDE_LIST:-${SCRIPT_DIR}/include_list.txt}"
 EXCLUDE_LIST="${EXCLUDE_LIST:-${SCRIPT_DIR}/exclude_list.txt}"
 GPG_KEY_UID="${BACKUP_GPG_UID:-Backup Key <backup@localhost>}"
-GPG_KEY_FPR="${BACKUP_GPG_KEY:-}"
+GPG_KEY_FPRS=()
+GPG_RECIPIENT_ARGS=()
 ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
 ZSTD_INCUS_LEVEL="${ZSTD_INCUS_LEVEL:-10}"
 ZSTD_THREADS="${ZSTD_THREADS:-0}"
@@ -249,7 +250,9 @@ Environment:
   INCLUDE_LIST          Path to system include list
   EXCLUDE_LIST          Path to system exclude list
   BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
-  BACKUP_GPG_KEY        GPG key fingerprint override
+  BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
+                        fingerprints); archive can be decrypted by any of them
+  BACKUP_GPG_KEY        Legacy single-key override (also accepts a list)
   INCUS_SOCKET          Optional Incus socket override for the incus CLI
                         (incus also honors INCUS_DIR; the socket path, including
                         unix.socket.user, is resolved by incus itself)
@@ -413,50 +416,116 @@ check_mount_and_space() {
 # ---------------------------------------------------------------------------
 # GPG key handling
 # ---------------------------------------------------------------------------
-gpg_key_usable() {
-    local ref="$1"
-    gpg --batch --with-colons --list-secret-keys "$ref" 2>/dev/null |
-        awk -F: '$1=="sec" || $1=="ssb" { if ($12 ~ /[eE]/) found=1 } END { exit(found ? 0 : 1) }'
+gpg_encryption_fpr() {
+    local ref="$1" mode="${2:-public}"
+    local list_opt="--list-keys" primary_type="pub" sub_type="sub"
+    if [[ "$mode" == "secret" ]]; then
+        list_opt="--list-secret-keys"
+        primary_type="sec"
+        sub_type="ssb"
+    fi
+    gpg --batch --with-colons "$list_opt" "$ref" 2>/dev/null |
+        awk -F: -v primary="$primary_type" -v subrec="$sub_type" '
+            $1==primary || $1==subrec { enc = ($12 ~ /[eE]/); next }
+            $1=="fpr" && enc { print $10; exit }
+        ' || true
 }
 
-gpg_encryption_fpr() {
-    local ref="$1"
-    gpg --batch --with-colons --list-secret-keys "$ref" 2>/dev/null |
-        awk -F: '
-            $1=="sec" || $1=="ssb" { enc = ($12 ~ /[eE]/); next }
-            $1=="fpr" && enc { print $10; exit }
-        '
+gpg_configured_key_refs() {
+    local raw="${BACKUP_GPG_KEYS:-${BACKUP_GPG_KEY:-$GPG_KEY_UID}}"
+    local part
+    local -a parts=()
+    raw="${raw//$'\r'/}"
+    raw="${raw//$'\n'/,}"
+    IFS=',' read -r -a parts <<< "$raw" || true
+    for part in "${parts[@]}"; do
+        part="${part#"${part%%[![:space:]]*}"}"
+        part="${part%"${part##*[![:space:]]}"}"
+        [[ -n "$part" ]] && printf '%s\n' "$part"
+    done
+    return 0
+}
+
+gpg_secret_recipient_available() {
+    local fpr
+    ((${#GPG_KEY_FPRS[@]})) || return 1
+    for fpr in "${GPG_KEY_FPRS[@]}"; do
+        if [[ -n "$(gpg_encryption_fpr "$fpr" secret)" ]]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 resolve_gpg_key() {
-    local ref="${BACKUP_GPG_KEY:-$GPG_KEY_UID}"
+    local -a refs=()
+    local configured_override=0 ref fpr existing dup=0
+    local answer=""
+    mapfile -t refs < <(gpg_configured_key_refs)
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_KEY/BACKUP_GPG_UID)"
+    [[ -n "${BACKUP_GPG_KEYS:-}" || -n "${BACKUP_GPG_KEY:-}" ]] && configured_override=1
 
-    if ! gpg_key_usable "$ref"; then
-        if ((DRY_RUN)); then
-            log_warn "GPG key not found or not encryption-capable: $ref (a real run would offer to create it)"
-            return 0
+    GPG_KEY_FPRS=()
+    GPG_RECIPIENT_ARGS=()
+
+    for ref in "${refs[@]}"; do
+        fpr="$(gpg_encryption_fpr "$ref" public)"
+        if [[ -z "$fpr" ]]; then
+            if ((DRY_RUN)); then
+                if ((configured_override)); then
+                    log_warn "GPG key not found or has no encryption capability: $ref (dry run: no key will be created)"
+                else
+                    log_warn "GPG key not found or not encryption-capable: $ref (a real run would offer to create it)"
+                fi
+                continue
+            fi
+            log_warn "GPG key not found or has no encryption capability: $ref"
+            if ((configured_override == 0)) && [[ "$ref" == "$GPG_KEY_UID" ]]; then
+                if [[ ! -t 0 ]]; then
+                    die "GPG key '$ref' is missing; run the script interactively to create it"
+                fi
+                printf "Create GPG key '%s' now? [y/N]: " "$ref"
+                IFS= read -r answer || answer=""
+                if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+                    die "GPG key '$ref' is required for the system backup"
+                fi
+                log_info "Generating GPG key: $ref (GnuPG may ask for a passphrase)"
+                gpg --quick-generate-key "$ref" rsa4096 encr 0 || die "Failed to create GPG key: $ref"
+                fpr="$(gpg_encryption_fpr "$ref" public)"
+                if [[ -z "$fpr" ]]; then
+                    die "GPG key was not created or is not usable: $ref"
+                fi
+            else
+                die "GPG key '$ref' is required for the system backup"
+            fi
         fi
-        log_warn "GPG key not found or has no encryption capability: $GPG_KEY_UID"
-        if [[ ! -t 0 ]]; then
-            die "GPG key '$GPG_KEY_UID' is missing; run the script interactively to create it"
+
+        dup=0
+        if ((${#GPG_KEY_FPRS[@]})); then
+            for existing in "${GPG_KEY_FPRS[@]}"; do
+                if [[ "$existing" == "$fpr" ]]; then
+                    dup=1
+                    break
+                fi
+            done
         fi
-        local answer=""
-        printf "Create GPG key '%s' now? [y/N]: " "$GPG_KEY_UID"
-        IFS= read -r answer || answer=""
-        if [[ ! "$answer" =~ ^[Yy]$ ]]; then
-            die "GPG key '$GPG_KEY_UID' is required for the system backup"
+        if ((dup)); then
+            log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
+            continue
         fi
-        log_info "Generating GPG key: $GPG_KEY_UID (GnuPG may ask for a passphrase)"
-        gpg --quick-generate-key "$GPG_KEY_UID" rsa4096 encr 0 || die "Failed to create GPG key: $GPG_KEY_UID"
-        if ! gpg_key_usable "$GPG_KEY_UID"; then
-            die "GPG key was not created or is not usable: $GPG_KEY_UID"
-        fi
-        ref="$GPG_KEY_UID"
+        GPG_KEY_FPRS+=("$fpr")
+        GPG_RECIPIENT_ARGS+=(--recipient "$fpr")
+        log_info "Using GPG key: ${ref} (${fpr})"
+    done
+
+    if ((${#GPG_KEY_FPRS[@]} == 0)); then
+        ((DRY_RUN)) && return 0
+        die "No usable GPG recipient keys configured"
     fi
 
-    GPG_KEY_FPR="$(gpg_encryption_fpr "$ref")"
-    [[ -n "$GPG_KEY_FPR" ]] || die "Cannot determine encryption key fingerprint for GPG key: $ref"
-    log_info "Using GPG key: ${ref} (${GPG_KEY_FPR})"
+    if ((!DRY_RUN)) && [[ "$BACKUP_SKIP_VERIFY" != "1" ]] && ! gpg_secret_recipient_available; then
+        die "No recipient GPG key has a usable secret key for archive verification (import the private key or set BACKUP_SKIP_VERIFY=1)"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -651,22 +720,26 @@ backup_system() {
         }
     fi
 
-    local progress_fifo="" tar_err_log=""
+    local progress_fifo="" tar_err_log="${work_dir}/tar.stderr"
 
     log_info "Creating ${archive_type} system backup: $final_archive"
 
+    : > "$tar_err_log" || {
+        log_error "Cannot create tar stderr log: $tar_err_log"
+        return 1
+    }
     if start_progress "${work_dir}/progress.fifo" "Archiving"; then
         progress_fifo="$PROGRESS_FIFO"
-        tar_err_log="${progress_fifo}.err"
     fi
 
     # Run tar inside sudo; map tar exit code 1 (warnings) to 10 so it can be
-    # distinguished from sudo authentication failure (exit code 1).
+    # distinguished from sudo authentication failure (exit code 1).  The tar
+    # stderr log is opened by this shell (not by root) so it stays readable
+    # after sudo exits; sudo only inherits the already-open descriptor.
     printf '%s\n' "$PASSWORD" |
         sudo --stdin --prompt='' -- bash -c '
             extra_opts=()
             if [ -n "$6" ]; then
-                exec 2>"${6}.err"
                 extra_opts=(--verbose "--index-file=$6")
             fi
             tar --create "${extra_opts[@]}" \
@@ -685,16 +758,19 @@ backup_system() {
                 chmod 600 -- "$3" 2>/dev/null || true
             fi
             exit "$rc"
-        ' bash "$EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" |
+        ' bash "$EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
+            2>"$tar_err_log" |
         zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
         gpg --batch --yes --trust-model always \
-            --encrypt --recipient "$GPG_KEY_FPR" \
+            --encrypt "${GPG_RECIPIENT_ARGS[@]}" \
             --compress-algo=none \
             --output "$part_archive"
     ps=("${PIPESTATUS[@]}")
     stop_progress
-    if [[ -n "$tar_err_log" && -s "$tar_err_log" ]]; then
-        cat -- "$tar_err_log" >&2 || true
+    if [[ -s "$tar_err_log" ]]; then
+        if ! cat -- "$tar_err_log" >&2; then
+            log_warn "Failed to read tar stderr log: $tar_err_log"
+        fi
     fi
 
     local sudo_rc="${ps[1]:-1}"
@@ -730,7 +806,7 @@ backup_system() {
         gpg --quiet --decrypt "$part_archive" | zstd --test --quiet
         local -a verify_ps=("${PIPESTATUS[@]}")
         if ((${verify_ps[0]:-1} != 0 || ${verify_ps[1]:-1} != 0)); then
-            log_error "Archive verification failed (gpg=${verify_ps[0]:-1}, zstd=${verify_ps[1]:-1})"
+            log_error "Archive verification failed (gpg=${verify_ps[0]:-1}, zstd=${verify_ps[1]:-1}); partial archive removed; snapshot and manifest unchanged"
             rm -f -- "$part_archive" || true
             return 1
         fi

@@ -8,7 +8,8 @@ umask 077
 # ---------------------------------------------------------------------------
 BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
 GPG_KEY_UID="${BACKUP_GPG_UID:-Backup Key <backup@localhost>}"
-GPG_KEY_FPR="${BACKUP_GPG_KEY:-}"
+GPG_KEY_FPRS=()
+GPG_RECIPIENT_ARGS=()
 ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
 ZSTD_THREADS="${ZSTD_THREADS:-0}"
 BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
@@ -216,7 +217,9 @@ Options:
 Environment:
   BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
   BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
-  BACKUP_GPG_KEY        GPG key fingerprint override
+  BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
+                        fingerprints); archive can be decrypted by any of them
+  BACKUP_GPG_KEY        Legacy single-key override (also accepts a list)
   ZSTD_SYSTEM_LEVEL     zstd level for the new archive (default: 19)
   ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of the new archive
@@ -281,29 +284,67 @@ check_dependencies() {
     require_command bash bash
 }
 
-gpg_key_usable() {
-    local ref="$1"
-    gpg --batch --with-colons --list-secret-keys "$ref" 2>/dev/null |
-        awk -F: '$1=="sec" || $1=="ssb" { if ($12 ~ /[eE]/) found=1 } END { exit(found ? 0 : 1) }'
+gpg_encryption_fpr() {
+    local ref="$1" mode="${2:-public}"
+    local list_opt="--list-keys" primary_type="pub" sub_type="sub"
+    if [[ "$mode" == "secret" ]]; then
+        list_opt="--list-secret-keys"
+        primary_type="sec"
+        sub_type="ssb"
+    fi
+    gpg --batch --with-colons "$list_opt" "$ref" 2>/dev/null |
+        awk -F: -v primary="$primary_type" -v subrec="$sub_type" '
+            $1==primary || $1==subrec { enc = ($12 ~ /[eE]/); next }
+            $1=="fpr" && enc { print $10; exit }
+        ' || true
 }
 
-gpg_encryption_fpr() {
-    local ref="$1"
-    gpg --batch --with-colons --list-secret-keys "$ref" 2>/dev/null |
-        awk -F: '
-            $1=="sec" || $1=="ssb" { enc = ($12 ~ /[eE]/); next }
-            $1=="fpr" && enc { print $10; exit }
-        '
+gpg_configured_key_refs() {
+    local raw="${BACKUP_GPG_KEYS:-${BACKUP_GPG_KEY:-$GPG_KEY_UID}}"
+    local part
+    local -a parts=()
+    raw="${raw//$'\r'/}"
+    raw="${raw//$'\n'/,}"
+    IFS=',' read -r -a parts <<< "$raw" || true
+    for part in "${parts[@]}"; do
+        part="${part#"${part%%[![:space:]]*}"}"
+        part="${part%"${part##*[![:space:]]}"}"
+        [[ -n "$part" ]] && printf '%s\n' "$part"
+    done
+    return 0
 }
 
 resolve_gpg_key() {
-    local ref="${BACKUP_GPG_KEY:-$GPG_KEY_UID}"
-    if ! gpg_key_usable "$ref"; then
-        die "GPG key not found or has no encryption capability: $ref"
-    fi
-    GPG_KEY_FPR="$(gpg_encryption_fpr "$ref")"
-    [[ -n "$GPG_KEY_FPR" ]] || die "Cannot determine encryption key fingerprint for GPG key: $ref"
-    log_info "Using GPG key: ${ref} (${GPG_KEY_FPR})"
+    local -a refs=()
+    local ref fpr existing dup=0
+    mapfile -t refs < <(gpg_configured_key_refs)
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_KEY/BACKUP_GPG_UID)"
+
+    GPG_KEY_FPRS=()
+    GPG_RECIPIENT_ARGS=()
+
+    for ref in "${refs[@]}"; do
+        fpr="$(gpg_encryption_fpr "$ref" public)"
+        if [[ -z "$fpr" ]]; then
+            die "GPG key not found or has no encryption capability: $ref"
+        fi
+        dup=0
+        if ((${#GPG_KEY_FPRS[@]})); then
+            for existing in "${GPG_KEY_FPRS[@]}"; do
+                if [[ "$existing" == "$fpr" ]]; then
+                    dup=1
+                    break
+                fi
+            done
+        fi
+        if ((dup)); then
+            log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
+            continue
+        fi
+        GPG_KEY_FPRS+=("$fpr")
+        GPG_RECIPIENT_ARGS+=(--recipient "$fpr")
+        log_info "Using GPG key: ${ref} (${fpr})"
+    done
 }
 
 get_sudo_password() {
@@ -513,7 +554,9 @@ main() {
         stop_progress
         set -e
         if [[ -s "$tar_err_log" ]]; then
-            cat -- "$tar_err_log" >&2 || true
+            if ! cat -- "$tar_err_log" >&2; then
+                log_warn "Failed to read tar stderr log: $tar_err_log"
+            fi
         fi
         if ((${ps[0]:-1} != 0 || ${ps[1]:-1} != 0 || ${ps[2]:-1} != 0)); then
             die "Failed to extract ${MANIFEST_FILES[$i]} (gpg=${ps[0]:-1}, zstd=${ps[1]:-1}, tar/sudo=${ps[2]:-1})"
@@ -544,14 +587,16 @@ main() {
         -C "$extract_dir" -f - . 2>"$tar_err_log" |
         zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
         gpg --batch --yes --trust-model always \
-            --encrypt --recipient "$GPG_KEY_FPR" \
+            --encrypt "${GPG_RECIPIENT_ARGS[@]}" \
             --compress-algo=none \
             --output "$NEW_PART"
     local -a create_ps=("${PIPESTATUS[@]}")
     stop_progress
     set -e
     if [[ -s "$tar_err_log" ]]; then
-        cat -- "$tar_err_log" >&2 || true
+        if ! cat -- "$tar_err_log" >&2; then
+            log_warn "Failed to read tar stderr log: $tar_err_log"
+        fi
     fi
     if ((${create_ps[0]:-1} != 0 || ${create_ps[1]:-1} != 0 || ${create_ps[2]:-1} != 0)); then
         die "Failed to create new full archive (tar/sudo=${create_ps[0]:-1}, zstd=${create_ps[1]:-1}, gpg=${create_ps[2]:-1})"
