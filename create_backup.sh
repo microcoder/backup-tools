@@ -252,7 +252,6 @@ Environment:
   BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
                         fingerprints); archive can be decrypted by any of them
-  BACKUP_GPG_KEY        Legacy single-key override (also accepts a list)
   INCUS_SOCKET          Optional Incus socket override for the incus CLI
                         (incus also honors INCUS_DIR; the socket path, including
                         unix.socket.user, is resolved by incus itself)
@@ -432,7 +431,7 @@ gpg_encryption_fpr() {
 }
 
 gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-${BACKUP_GPG_KEY:-$GPG_KEY_UID}}"
+    local raw="${BACKUP_GPG_KEYS:-$GPG_KEY_UID}"
     local part
     local -a parts=()
     raw="${raw//$'\r'/}"
@@ -462,8 +461,8 @@ resolve_gpg_key() {
     local configured_override=0 ref fpr existing dup=0
     local answer=""
     mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_KEY/BACKUP_GPG_UID)"
-    [[ -n "${BACKUP_GPG_KEYS:-}" || -n "${BACKUP_GPG_KEY:-}" ]] && configured_override=1
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_UID)"
+    [[ -n "${BACKUP_GPG_KEYS:-}" ]] && configured_override=1
 
     GPG_KEY_FPRS=()
     GPG_RECIPIENT_ARGS=()

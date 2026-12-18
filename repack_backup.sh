@@ -219,7 +219,6 @@ Environment:
   BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
                         fingerprints); archive can be decrypted by any of them
-  BACKUP_GPG_KEY        Legacy single-key override (also accepts a list)
   ZSTD_SYSTEM_LEVEL     zstd level for the new archive (default: 19)
   ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of the new archive
@@ -300,7 +299,7 @@ gpg_encryption_fpr() {
 }
 
 gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-${BACKUP_GPG_KEY:-$GPG_KEY_UID}}"
+    local raw="${BACKUP_GPG_KEYS:-$GPG_KEY_UID}"
     local part
     local -a parts=()
     raw="${raw//$'\r'/}"
@@ -318,7 +317,7 @@ resolve_gpg_key() {
     local -a refs=()
     local ref fpr existing dup=0
     mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_KEY/BACKUP_GPG_UID)"
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_UID)"
 
     GPG_KEY_FPRS=()
     GPG_RECIPIENT_ARGS=()

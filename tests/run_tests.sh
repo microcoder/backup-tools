@@ -401,7 +401,7 @@ init_case() {
     unset BACKUP_SKIP_VERIFY FAKE_INCUS_FAIL FAKE_INCUS_LOG \
         FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
         FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
-        FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEY BACKUP_GPG_UID \
+        FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_UID \
         BACKUP_GPG_KEYS FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS 2>/dev/null || true
     rm -f -- "$TEST_SUDO_AUTH"
 }
@@ -596,7 +596,6 @@ test_help_and_arguments() {
     assert_contains "$out" "--dry-run" "create help documents --dry-run"
     assert_contains "$out" "--only system|incus" "create help documents --only"
     assert_contains "$out" "--full" "create help documents --full"
-    assert_contains "$out" "BACKUP_GPG_KEY" "create help documents BACKUP_GPG_KEY"
     assert_contains "$out" "BACKUP_GPG_KEYS" "create help documents BACKUP_GPG_KEYS"
 
     "$REPACK" --help >"$out" 2>&1
