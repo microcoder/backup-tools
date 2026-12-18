@@ -6,15 +6,9 @@ umask 077
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 
 # ---------------------------------------------------------------------------
-# Configuration (can be overridden through environment variables)
+# Configuration (persistent settings live in backup.conf)
 # ---------------------------------------------------------------------------
-BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
-INCLUDE_LIST="${INCLUDE_LIST:-${SCRIPT_DIR}/include_list.txt}"
-EXCLUDE_LIST="${EXCLUDE_LIST:-${SCRIPT_DIR}/exclude_list.txt}"
-ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
-ZSTD_INCUS_LEVEL="${ZSTD_INCUS_LEVEL:-10}"
-ZSTD_THREADS="${ZSTD_THREADS:-0}"
-BACKUP_MIN_FREE_MB="${BACKUP_MIN_FREE_MB:-1024}"
+BACKUP_CONFIG="${BACKUP_CONFIG:-${SCRIPT_DIR}/backup.conf}"
 BACKUP_SKIP_MOUNT_CHECK="${BACKUP_SKIP_MOUNT_CHECK:-0}"
 BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
 
@@ -236,6 +230,9 @@ Usage: create_backup.sh [OPTIONS]
 
 Create Incus and system backups in monthly subdirectories of BACKUP_DIR.
 
+Persistent settings are read from backup.conf next to this script (or from
+BACKUP_CONFIG); environment variables override values from backup.conf.
+
 Options:
   -h, --help            Show this help and exit
   --dry-run             Show the planned actions without changing files
@@ -244,19 +241,20 @@ Options:
                         (ignores the current .snar; old archives are kept)
 
 Environment:
-  BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
-  INCLUDE_LIST          Path to system include list
-  EXCLUDE_LIST          Path to system exclude list
+  BACKUP_CONFIG         Shared config file (default: <script_dir>/backup.conf)
+  BACKUP_DIR            Backup root (from backup.conf)
+  INCLUDE_LIST          Path to system include list (from backup.conf)
+  EXCLUDE_LIST          Path to system exclude list (from backup.conf)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
-                        fingerprints; default: Backup Key <backup@localhost>);
-                        archive can be decrypted by any of them
+                        fingerprints; from backup.conf); archive can be
+                        decrypted by any of them
   INCUS_SOCKET          Optional Incus socket override for the incus CLI
                         (incus also honors INCUS_DIR; the socket path, including
                         unix.socket.user, is resolved by incus itself)
-  ZSTD_SYSTEM_LEVEL     zstd level for system archive (default: 19)
-  ZSTD_INCUS_LEVEL      zstd level for Incus archives (default: 10)
-  ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
-  BACKUP_MIN_FREE_MB    Minimum free space on target FS (default: 1024)
+  ZSTD_SYSTEM_LEVEL     zstd level for system archive (from backup.conf)
+  ZSTD_INCUS_LEVEL      zstd level for Incus archives (from backup.conf)
+  ZSTD_THREADS          zstd threads, 0 = auto (from backup.conf)
+  BACKUP_MIN_FREE_MB    Minimum free space on target FS (from backup.conf)
   BACKUP_SKIP_MOUNT_CHECK=1  Disable mountpoint check (for tests)
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of system archive
   BACKUP_PROGRESS=0     Disable the current-file tar progress line
@@ -307,6 +305,37 @@ parse_args() {
     fi
 }
 
+load_config() {
+    local var
+    local -a keys=(
+        BACKUP_DIR BACKUP_GPG_KEYS INCLUDE_LIST EXCLUDE_LIST
+        ZSTD_SYSTEM_LEVEL ZSTD_INCUS_LEVEL ZSTD_THREADS BACKUP_MIN_FREE_MB
+    )
+    local -A from_env=()
+
+    for var in "${keys[@]}"; do
+        if [[ -v "$var" ]]; then
+            from_env["$var"]="${!var}"
+        fi
+    done
+
+    if [[ ! -f "$BACKUP_CONFIG" || ! -r "$BACKUP_CONFIG" ]]; then
+        die "Config file not found or unreadable: $BACKUP_CONFIG (set BACKUP_CONFIG or create backup.conf next to the scripts)"
+    fi
+    # shellcheck source=/dev/null
+    source "$BACKUP_CONFIG"
+
+    # Environment variables always override values from backup.conf.
+    for var in "${keys[@]}"; do
+        if [[ -n "${from_env[$var]+x}" ]]; then
+            printf -v "$var" '%s' "${from_env[$var]}"
+        fi
+    done
+
+    [[ -n "${BACKUP_DIR:-}" ]] ||
+        die "BACKUP_DIR is not configured in ${BACKUP_CONFIG} or environment"
+}
+
 # ---------------------------------------------------------------------------
 # Preflight helpers
 # ---------------------------------------------------------------------------
@@ -344,9 +373,6 @@ validate_files() {
     if ((RUN_SYSTEM)); then
         [[ -f "$INCLUDE_LIST" && -r "$INCLUDE_LIST" ]] || die "Include list not found or unreadable: $INCLUDE_LIST"
         [[ -f "$EXCLUDE_LIST" && -r "$EXCLUDE_LIST" ]] || die "Exclude list not found or unreadable: $EXCLUDE_LIST"
-        [[ -f "${SCRIPT_DIR}/help.txt" && -r "${SCRIPT_DIR}/help.txt" ]] || die "Help file not found: ${SCRIPT_DIR}/help.txt"
-        [[ -f "${SCRIPT_DIR}/repack_backup.sh" && -r "${SCRIPT_DIR}/repack_backup.sh" ]] || die "Repack script not found: ${SCRIPT_DIR}/repack_backup.sh"
-        [[ -f "${SCRIPT_DIR}/restore_backup.sh" && -r "${SCRIPT_DIR}/restore_backup.sh" ]] || die "Restore script not found: ${SCRIPT_DIR}/restore_backup.sh"
     fi
 }
 
@@ -430,7 +456,7 @@ gpg_encryption_fpr() {
 }
 
 gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-Backup Key <backup@localhost>}"
+    local raw="${BACKUP_GPG_KEYS:-}"
     local part
     local -a parts=()
     raw="${raw//$'\r'/}"
@@ -460,8 +486,8 @@ resolve_gpg_keys() {
     local using_default=0 ref fpr existing dup=0
     local answer=""
     mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS)"
-    [[ -z "${BACKUP_GPG_KEYS:-}" ]] && using_default=1
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS in backup.conf)"
+    [[ "${BACKUP_GPG_KEYS:-}" == "Backup Key <backup@localhost>" ]] && using_default=1
 
     GPG_RECIPIENTS=()
 
@@ -584,39 +610,6 @@ expand_include_list() {
     done < "$input"
 }
 
-copy_aux_files() {
-    local dir="$1"
-    local tmp
-
-    tmp="$(mktemp "${dir}/.help.txt.XXXXXX")" || return 1
-    PART_FILES+=("$tmp")
-    if cp -f -- "${SCRIPT_DIR}/help.txt" "$tmp" && chmod 644 -- "$tmp" && mv -f -- "$tmp" "${dir}/help.txt"; then
-        :
-    else
-        log_error "Failed to copy help.txt to $dir"
-        return 1
-    fi
-
-    tmp="$(mktemp "${dir}/.repack_backup.sh.XXXXXX")" || return 1
-    PART_FILES+=("$tmp")
-    if cp -f -- "${SCRIPT_DIR}/repack_backup.sh" "$tmp" && chmod 755 -- "$tmp" && mv -f -- "$tmp" "${dir}/repack_backup.sh"; then
-        :
-    else
-        log_error "Failed to copy repack_backup.sh to $dir"
-        return 1
-    fi
-
-    tmp="$(mktemp "${dir}/.restore_backup.sh.XXXXXX")" || return 1
-    PART_FILES+=("$tmp")
-    if cp -f -- "${SCRIPT_DIR}/restore_backup.sh" "$tmp" && chmod 755 -- "$tmp" && mv -f -- "$tmp" "${dir}/restore_backup.sh"; then
-        :
-    else
-        log_error "Failed to copy restore_backup.sh to $dir"
-        return 1
-    fi
-    return 0
-}
-
 manifest_path() {
     printf '%s/manifest.txt\n' "$1"
 }
@@ -678,8 +671,6 @@ backup_system() {
         log_error "Cannot create system backup directory: $system_dir"
         return 1
     }
-
-    copy_aux_files "$system_dir" || return 1
 
     work_dir="$(mktemp -d "${BACKUP_DIR}/.tmp-system-XXXXXX")" || {
         log_error "Cannot create temporary directory under $BACKUP_DIR"
@@ -1095,7 +1086,6 @@ print_dry_run() {
     fi
     if ((RUN_SYSTEM)); then
         log_info "System: would create ${archive_type} archive ${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}_${archive_type}.tar.zst.gpg"
-        log_info "System: would copy help.txt, repack_backup.sh and restore_backup.sh to ${BACKUP_DIR_SYSTEM}"
     else
         log_info "System: skipped (--only)"
     fi
@@ -1108,6 +1098,7 @@ print_dry_run() {
 main() {
     SECONDS=0
     parse_args "$@"
+    load_config
 
     DATETIME="$(date '+%Y.%m.%d-%H%M%S')"
     MNOW="${DATETIME:0:7}"

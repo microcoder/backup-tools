@@ -137,7 +137,7 @@ assert_not_contains() {
 assert_no_residue() {
     local root="$1" msg="$2"
     local found
-    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' -o -name '.help.txt.*' -o -name '.repack_backup.sh.*' -o -name '.restore_backup.sh.*' \) -print -quit 2>/dev/null || true)"
+    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' \) -print -quit 2>/dev/null || true)"
     if [[ -z "$found" ]]; then
         pass "$msg"
     else
@@ -593,7 +593,7 @@ init_case() {
     export FAKE_MAPPER_DIR="$T/mapper"
     export FAKE_CRYPTSETUP_LOG="$T/cryptsetup.log"
     : > "$FAKE_CRYPTSETUP_LOG"
-    unset BACKUP_SKIP_VERIFY FAKE_INCUS_FAIL FAKE_INCUS_LOG \
+    unset BACKUP_CONFIG BACKUP_SKIP_VERIFY FAKE_INCUS_FAIL FAKE_INCUS_LOG \
         FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
         FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
         FAKE_SUDO_HANG_CMD FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEYS \
@@ -863,6 +863,10 @@ test_help_and_arguments() {
     assert_contains "$out" "--only system|incus" "create help documents --only"
     assert_contains "$out" "--full" "create help documents --full"
     assert_contains "$out" "BACKUP_GPG_KEYS" "create help documents BACKUP_GPG_KEYS"
+    assert_contains "$out" "BACKUP_CONFIG" "create help documents BACKUP_CONFIG"
+    assert_contains "$out" "backup.conf" "create help mentions backup.conf"
+    assert_not_contains "$out" "/mnt/data1/@archive/backups" \
+        "create help does not hardcode BACKUP_DIR"
 
     "$REPACK" --help >"$out" 2>&1
     rc=$?
@@ -870,6 +874,10 @@ test_help_and_arguments() {
     assert_contains "$out" "Usage: repack_backup.sh" "repack help shows usage"
     assert_contains "$out" "BACKUP_SKIP_VERIFY=1" "repack help documents verification override"
     assert_contains "$out" "BACKUP_GPG_KEYS" "repack help documents BACKUP_GPG_KEYS"
+    assert_contains "$out" "BACKUP_CONFIG" "repack help documents BACKUP_CONFIG"
+    assert_contains "$out" "backup.conf" "repack help mentions backup.conf"
+    assert_not_contains "$out" "/mnt/data1/@archive/backups" \
+        "repack help does not hardcode BACKUP_DIR"
     assert_contains "$out" ".squashfs.luks.img" "repack help mentions SquashFS/LUKS image"
     assert_contains "$out" ".squashfs.key.gpg" "repack help mentions key bundle"
     assert_contains "$out" ".squashfs.luks-header" "repack help mentions header backup"
@@ -915,6 +923,69 @@ test_help_and_arguments() {
     "$RESTORE" --list one two >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "restore --list rejects destination argument"
+}
+
+test_config_and_script_location() {
+    local out rc mnow conf env_backup
+    init_case t_config
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    conf="$T/custom-backup.conf"
+    env_backup="$T/env-backup"
+
+    assert_file_exists "$REPO_DIR/backup.conf" "shared backup.conf exists next to scripts"
+    printf 'keep\n' > "$T/data/file.txt"
+    printf '%s\n' "$T/data/file.txt" > "$TEST_INCLUDE"
+
+    cat > "$conf" <<EOF
+BACKUP_DIR="$T/config-backup"
+BACKUP_GPG_KEYS="$GPG_UID"
+INCLUDE_LIST="$TEST_INCLUDE"
+EXCLUDE_LIST="$TEST_EXCLUDE"
+ZSTD_SYSTEM_LEVEL=1
+ZSTD_INCUS_LEVEL=1
+ZSTD_THREADS=1
+BACKUP_MIN_FREE_MB=0
+EOF
+
+    printf '%s\n' "$PASSWORD" | env \
+        -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST -u ZSTD_SYSTEM_LEVEL \
+        -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS -u BACKUP_MIN_FREE_MB \
+        -u BACKUP_GPG_KEYS \
+        BACKUP_CONFIG="$conf" \
+        "$CREATE" --only system >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "create uses settings from BACKUP_CONFIG"
+    assert_file_exists "$T/config-backup/$mnow/system/manifest.txt" \
+        "config BACKUP_DIR is used for backup root"
+    assert_file_missing "$T/config-backup/$mnow/system/help.txt" \
+        "help.txt is not copied into backup directory"
+    assert_file_missing "$T/config-backup/$mnow/system/repack_backup.sh" \
+        "repack_backup.sh is not copied into backup directory"
+    assert_file_missing "$T/config-backup/$mnow/system/restore_backup.sh" \
+        "restore_backup.sh is not copied into backup directory"
+    assert_no_residue "$T/config-backup" "config-driven backup leaves no residue"
+
+    env BACKUP_CONFIG="$conf" BACKUP_DIR="$env_backup" \
+        "$CREATE" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "dry-run with environment override succeeds"
+    assert_contains "$out" "Backup root: $env_backup" \
+        "environment BACKUP_DIR overrides backup.conf"
+    assert_true "dry-run does not create overridden BACKUP_DIR" test ! -e "$env_backup"
+
+    env BACKUP_CONFIG="$T/missing.conf" "$CREATE" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create fails when config file is missing"
+    assert_contains "$out" "Config file not found" "missing config error is reported"
+
+    env BACKUP_CONFIG="$T/missing.conf" "$CREATE" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "create --help works without config file"
+
+    env BACKUP_CONFIG="$T/missing.conf" "$REPACK" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "repack --help works without config file"
 }
 
 test_dry_run() {
@@ -1144,11 +1215,9 @@ EOF
 
     snar="$system_dir/backup_system_${mnow}.snar"
     assert_file_exists "$snar" ".snar file created"
-    assert_true "help.txt copied to system backup directory" cmp -s "$REPO_DIR/help.txt" "$system_dir/help.txt"
-    assert_true "repack_backup.sh copied to system backup directory" cmp -s "$REPO_DIR/repack_backup.sh" "$system_dir/repack_backup.sh"
-    assert_true "copied repack_backup.sh is executable" test -x "$system_dir/repack_backup.sh"
-    assert_true "restore_backup.sh copied to system backup directory" cmp -s "$REPO_DIR/restore_backup.sh" "$system_dir/restore_backup.sh"
-    assert_true "copied restore_backup.sh is executable" test -x "$system_dir/restore_backup.sh"
+    assert_file_missing "$system_dir/help.txt" "help.txt is not copied to system backup directory"
+    assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is not copied to system backup directory"
+    assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is not copied to system backup directory"
 
     local manifest="$system_dir/manifest.txt"
     assert_file_exists "$manifest" "manifest.txt created"
@@ -1179,16 +1248,11 @@ EOF
     assert_not_contains "$T/full.list" "excluded.me" "full archive respects exclude list"
     assert_not_contains "$T/full.list" "not-there.txt" "missing include is not present in archive"
 
-    # Second run: incremental changes and refresh of auxiliary files.
+    # Second run: incremental changes.
     printf 'keep-v2\n' > "$D/keep.txt"
     rm -f -- "$D/tree/remove-me.txt"
     printf 'new-file\n' > "$D/tree/new.txt"
     printf 'w3\n' > "$D/wild/w3.dat"
-    printf 'STALE\n' > "$system_dir/help.txt"
-    printf 'STALE\n' > "$system_dir/repack_backup.sh"
-    printf 'STALE\n' > "$system_dir/restore_backup.sh"
-    chmod 600 "$system_dir/repack_backup.sh"
-    chmod 600 "$system_dir/restore_backup.sh"
     snar_sha_before="$(sha256sum -- "$snar" | awk '{print $1}')"
     sleep 1
 
@@ -1210,11 +1274,9 @@ EOF
     else
         fail "incremental archive name uses DATETIME with seconds" "got $(basename -- "$old_inc")"
     fi
-    assert_true "help.txt is refreshed on every run" cmp -s "$REPO_DIR/help.txt" "$system_dir/help.txt"
-    assert_true "repack_backup.sh is refreshed on every run" cmp -s "$REPO_DIR/repack_backup.sh" "$system_dir/repack_backup.sh"
-    assert_true "refreshed repack_backup.sh is executable" test -x "$system_dir/repack_backup.sh"
-    assert_true "restore_backup.sh is refreshed on every run" cmp -s "$REPO_DIR/restore_backup.sh" "$system_dir/restore_backup.sh"
-    assert_true "refreshed restore_backup.sh is executable" test -x "$system_dir/restore_backup.sh"
+    assert_file_missing "$system_dir/help.txt" "help.txt is still not copied on incremental run"
+    assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is still not copied on incremental run"
+    assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is still not copied on incremental run"
     assert_true ".snar is updated after incremental backup" \
         test "$(sha256sum -- "$snar" | awk '{print $1}')" != "$snar_sha_before"
 
@@ -1893,9 +1955,9 @@ EOF
     else
         fail "repack manifest header row is readable"
     fi
-    assert_true "help.txt remains in system backup directory" test -f "$system_dir/help.txt"
-    assert_true "repack script remains in system backup directory" test -x "$system_dir/repack_backup.sh"
-    assert_true "restore script remains in system backup directory" test -x "$system_dir/restore_backup.sh"
+    assert_file_missing "$system_dir/help.txt" "repack does not add help.txt to backup directory"
+    assert_file_missing "$system_dir/repack_backup.sh" "repack script is not copied into backup directory"
+    assert_file_missing "$system_dir/restore_backup.sh" "restore script is not copied into backup directory"
 
     bundle="$T/bundle.txt"
     if gpg --quiet --decrypt "$new_key" > "$bundle"; then
@@ -2575,6 +2637,7 @@ test_metadata_preservation() {
 # Run all tests
 # ---------------------------------------------------------------------------
 test_help_and_arguments
+test_config_and_script_location
 test_dry_run
 test_preflight_before_password
 test_system_full_inc_full

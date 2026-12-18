@@ -3,10 +3,12 @@
 set -Eeuo pipefail
 umask 077
 
+SCRIPT_DIR="$(dirname "$(realpath "$0")")"
+
 # ---------------------------------------------------------------------------
-# Configuration (can be overridden through environment variables)
+# Configuration (persistent settings live in backup.conf)
 # ---------------------------------------------------------------------------
-BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
+BACKUP_CONFIG="${BACKUP_CONFIG:-${SCRIPT_DIR}/backup.conf}"
 BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
 
 # Runtime state
@@ -252,16 +254,24 @@ Creates:
 Old chain files and .snar are deleted only after the new image is created
 and verified.
 
-DIRECTORY defaults to the current directory (usually .../YYYY.MM/system).
+DIRECTORY must be inside BACKUP_DIR and defaults to the current directory
+(usually .../YYYY.MM/system). The script lives with create_backup.sh and
+backup.conf; it is not copied into backup directories, so run it from the
+system directory or pass that directory explicitly:
+  repack_backup.sh /path/to/BACKUP_DIR/YYYY.MM/system
+
+Persistent settings are read from backup.conf next to this script (or from
+BACKUP_CONFIG); environment variables override values from backup.conf.
 
 Options:
   -h, --help            Show this help and exit
 
 Environment:
-  BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
+  BACKUP_CONFIG         Shared config file (default: <script_dir>/backup.conf)
+  BACKUP_DIR            Backup root (from backup.conf)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
-                        fingerprints; default: Backup Key <backup@localhost>);
-                        the key bundle can be decrypted by any of them
+                        fingerprints; from backup.conf); the key bundle can be
+                        decrypted by any of them
   BACKUP_SKIP_VERIFY=1  Skip decrypting the key bundle and mounting the new
                         LUKS image for verification
   BACKUP_PROGRESS=0     Disable the current-file tar progress line while
@@ -302,6 +312,34 @@ parse_args() {
     else
         TARGET_DIR="$PWD"
     fi
+}
+
+load_config() {
+    local var
+    local -a keys=(BACKUP_DIR BACKUP_GPG_KEYS)
+    local -A from_env=()
+
+    for var in "${keys[@]}"; do
+        if [[ -v "$var" ]]; then
+            from_env["$var"]="${!var}"
+        fi
+    done
+
+    if [[ ! -f "$BACKUP_CONFIG" || ! -r "$BACKUP_CONFIG" ]]; then
+        die "Config file not found or unreadable: $BACKUP_CONFIG (set BACKUP_CONFIG or create backup.conf next to the scripts)"
+    fi
+    # shellcheck source=/dev/null
+    source "$BACKUP_CONFIG"
+
+    # Environment variables always override values from backup.conf.
+    for var in "${keys[@]}"; do
+        if [[ -n "${from_env[$var]+x}" ]]; then
+            printf -v "$var" '%s' "${from_env[$var]}"
+        fi
+    done
+
+    [[ -n "${BACKUP_DIR:-}" ]] ||
+        die "BACKUP_DIR is not configured in ${BACKUP_CONFIG} or environment"
 }
 
 require_command() {
@@ -345,7 +383,7 @@ gpg_encryption_fpr() {
 }
 
 gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-Backup Key <backup@localhost>}"
+    local raw="${BACKUP_GPG_KEYS:-}"
     local part
     local -a parts=()
     raw="${raw//$'\r'/}"
@@ -363,7 +401,7 @@ resolve_gpg_keys() {
     local -a refs=()
     local ref fpr existing dup=0
     mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS)"
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS in backup.conf)"
 
     GPG_RECIPIENTS=()
 
@@ -736,6 +774,7 @@ verify_luks_image() {
 # ---------------------------------------------------------------------------
 main() {
     parse_args "$@"
+    load_config
 
     TARGET_DIR="$(realpath -- "$TARGET_DIR" 2>/dev/null || true)"
     [[ -n "$TARGET_DIR" && -d "$TARGET_DIR" ]] || die "Target directory does not exist"

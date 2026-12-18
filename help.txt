@@ -16,8 +16,29 @@
 - `backup_system_<дата-время>_full.squashfs.luks-header` — резервная копия
   заголовка LUKS2 (без дополнительного GPG-шифрования, права `0600`);
 - `manifest.txt` — список файлов: тип, имя, время, размер и sha256;
-- `backup_system_YYYY.MM.snar` — служебный файл инкрементов (до repack);
-- `help.txt`, `repack_backup.sh`, `restore_backup.sh` — справка и скрипты.
+- `backup_system_YYYY.MM.snar` — служебный файл инкрементов (до repack).
+
+Скрипты и справка в каталоги бэкапов не копируются: `create_backup.sh`,
+`repack_backup.sh`, `restore_backup.sh`, `backup.conf`, `help.txt`,
+`include_list.txt` и `exclude_list.txt` лежат в одном каталоге инструментов
+рядом друг с другом. Поэтому обновление скриптов сразу действует для всех
+месяцев. Копии этих файлов, оставшиеся в старых каталогах месяцев, больше не
+обновляются и не используются — их можно удалить вручную.
+
+## Конфигурация
+
+Постоянные параметры задаются в общем файле `backup.conf` рядом со скриптами:
+
+- `BACKUP_DIR` — корень хранилища бэкапов;
+- `BACKUP_GPG_KEYS` — получатели GPG (UID, ID ключа или отпечатки через
+  запятую);
+- `INCLUDE_LIST`, `EXCLUDE_LIST` — пути к спискам включаемых и исключаемых
+  файлов;
+- `ZSTD_SYSTEM_LEVEL`, `ZSTD_INCUS_LEVEL`, `ZSTD_THREADS`;
+- `BACKUP_MIN_FREE_MB` — минимальный свободный объём на диске бэкапов.
+
+Переменные окружения имеют приоритет над `backup.conf`. Другой файл
+конфигурации можно указать через `BACKUP_CONFIG=/path/to/backup.conf`.
 
 Образ LUKS2 использует один случайный 256-битный ключ и один LUKS2 keyslot.
 `*.key.gpg` шифруется для всех получателей из `BACKUP_GPG_KEYS`, поэтому образ
@@ -27,7 +48,7 @@
 
 ## Ключ шифрования
 
-По умолчанию скрипт использует ключ с UID `Backup Key <backup@localhost>`.
+По умолчанию в `backup.conf` указан ключ с UID `Backup Key <backup@localhost>`.
 Если при интерактивном запуске этого ключа нет, `create_backup.sh` предложит
 его создать.
 
@@ -67,13 +88,14 @@ SquashFS через LUKS, но ключ всё равно проверяется
 GPG-ключ хотя бы одного получателя.
 
 ```bash
+TOOLS_DIR=/path/to/backup-tools   # каталог, где лежат скрипты и backup.conf
 cd /mnt/data1/@archive/backups/YYYY.MM/system
 
 # Посмотреть содержимое образа:
-./restore_backup.sh --list backup_system_..._full.squashfs.luks.img
+"$TOOLS_DIR/restore_backup.sh" --list backup_system_..._full.squashfs.luks.img
 
 # Распаковать в пустой каталог (затем можно копировать в /):
-./restore_backup.sh backup_system_..._full.squashfs.luks.img /mnt/restore
+"$TOOLS_DIR/restore_backup.sh" backup_system_..._full.squashfs.luks.img /mnt/restore
 ```
 
 `restore_backup.sh` проверяет размер и SHA-256 образа по расшифрованному
@@ -158,13 +180,22 @@ tar -I zstd -tvf archive.tar.zst | less
 
 ## Перепаковка цепочки в SquashFS/LUKS2
 
-Выполняется вручную в каталоге `system` месяца, когда новые инкременты уже не
-нужны (например, в начале следующего месяца):
+Выполняется вручную, когда новые инкременты уже не нужны (например, в начале
+следующего месяца). Запускать можно из каталога `system` месяца или из любого
+места, передав этот каталог аргументом (он должен находиться внутри
+`BACKUP_DIR` из `backup.conf`):
 
 ```bash
+TOOLS_DIR=/path/to/backup-tools
+
+"$TOOLS_DIR/repack_backup.sh" --help
+
+# Вариант 1: из каталога system месяца (DIRECTORY по умолчанию — текущий):
 cd /mnt/data1/@archive/backups/YYYY.MM/system
-./repack_backup.sh --help
-./repack_backup.sh
+"$TOOLS_DIR/repack_backup.sh"
+
+# Вариант 2: из любого каталога с явным путём:
+"$TOOLS_DIR/repack_backup.sh" /mnt/data1/@archive/backups/YYYY.MM/system
 ```
 
 Скрипт проверит цепочку по `manifest.txt`, распакует полный и все инкременты
