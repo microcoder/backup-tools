@@ -346,6 +346,7 @@ validate_files() {
         [[ -f "$EXCLUDE_LIST" && -r "$EXCLUDE_LIST" ]] || die "Exclude list not found or unreadable: $EXCLUDE_LIST"
         [[ -f "${SCRIPT_DIR}/help.txt" && -r "${SCRIPT_DIR}/help.txt" ]] || die "Help file not found: ${SCRIPT_DIR}/help.txt"
         [[ -f "${SCRIPT_DIR}/repack_backup.sh" && -r "${SCRIPT_DIR}/repack_backup.sh" ]] || die "Repack script not found: ${SCRIPT_DIR}/repack_backup.sh"
+        [[ -f "${SCRIPT_DIR}/restore_backup.sh" && -r "${SCRIPT_DIR}/restore_backup.sh" ]] || die "Restore script not found: ${SCRIPT_DIR}/restore_backup.sh"
     fi
 }
 
@@ -602,6 +603,15 @@ copy_aux_files() {
         :
     else
         log_error "Failed to copy repack_backup.sh to $dir"
+        return 1
+    fi
+
+    tmp="$(mktemp "${dir}/.restore_backup.sh.XXXXXX")" || return 1
+    PART_FILES+=("$tmp")
+    if cp -f -- "${SCRIPT_DIR}/restore_backup.sh" "$tmp" && chmod 755 -- "$tmp" && mv -f -- "$tmp" "${dir}/restore_backup.sh"; then
+        :
+    else
+        log_error "Failed to copy restore_backup.sh to $dir"
         return 1
     fi
     return 0
@@ -1085,7 +1095,7 @@ print_dry_run() {
     fi
     if ((RUN_SYSTEM)); then
         log_info "System: would create ${archive_type} archive ${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}_${archive_type}.tar.zst.gpg"
-        log_info "System: would copy help.txt and repack_backup.sh to ${BACKUP_DIR_SYSTEM}"
+        log_info "System: would copy help.txt, repack_backup.sh and restore_backup.sh to ${BACKUP_DIR_SYSTEM}"
     else
         log_info "System: skipped (--only)"
     fi

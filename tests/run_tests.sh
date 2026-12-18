@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Integration tests for create_backup.sh and repack_backup.sh.
+# Integration tests for create_backup.sh, repack_backup.sh and restore_backup.sh.
 # All backup data is written to temporary directories; external commands that
 # would need real privileges or services (sudo, incus, jq) are replaced
 # with local stubs.  GnuPG and tar/zstd are real.
@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 CREATE="$REPO_DIR/create_backup.sh"
 REPACK="$REPO_DIR/repack_backup.sh"
+RESTORE="$REPO_DIR/restore_backup.sh"
 
 GPG_UID='Backup Key <backup@localhost>'
 GPG_UID_2='Recovery Key <recovery@localhost>'
@@ -18,6 +19,12 @@ PASSWORD='testpass'
 BASE_PATH="$PATH"
 REAL_TAR="$(type -P tar)"
 REAL_GPG="$(type -P gpg)"
+REAL_CRYPTSETUP="$(type -P cryptsetup)"
+REAL_MKSQUASHFS="$(type -P mksquashfs)"
+if [[ -z "$REAL_CRYPTSETUP" || -z "$REAL_MKSQUASHFS" ]]; then
+    echo "cryptsetup and squashfs-tools are required for tests" >&2
+    exit 1
+fi
 
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/backup-tests.XXXXXX")" || exit 1
 MOCKS="$TEST_ROOT/mocks"
@@ -130,7 +137,7 @@ assert_not_contains() {
 assert_no_residue() {
     local root="$1" msg="$2"
     local found
-    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' -o -name '.help.txt.*' -o -name '.repack_backup.sh.*' \) -print -quit 2>/dev/null || true)"
+    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' -o -name '.help.txt.*' -o -name '.repack_backup.sh.*' -o -name '.restore_backup.sh.*' \) -print -quit 2>/dev/null || true)"
     if [[ -z "$found" ]]; then
         pass "$msg"
     else
@@ -205,7 +212,8 @@ if ((mode_noninteractive)); then
     fi
 fi
 
-if [[ -n "${FAKE_SUDO_HANG_MARKER:-}" && " ${args[*]} " == *" bash -c "* ]]; then
+hang_cmd="${FAKE_SUDO_HANG_CMD:-bash -c}"
+if [[ -n "${FAKE_SUDO_HANG_MARKER:-}" && " ${args[*]} " == *" ${hang_cmd} "* ]]; then
     : > "$FAKE_SUDO_HANG_MARKER"
     sleep "${FAKE_SUDO_HANG_SECONDS:-30}"
 fi
@@ -216,6 +224,15 @@ fi
 
 if ((${#args[@]} == 0)); then
     exit 0
+fi
+if [[ -n "${FAKE_MAPPER_DIR:-}" ]]; then
+    for i in "${!args[@]}"; do
+        case "${args[$i]}" in
+            /dev/mapper/*) args[$i]="${FAKE_MAPPER_DIR}/${args[$i]#/dev/mapper/}" ;;
+            of=/dev/mapper/*) args[$i]="of=${FAKE_MAPPER_DIR}/${args[$i]#of=/dev/mapper/}" ;;
+            if=/dev/mapper/*) args[$i]="if=${FAKE_MAPPER_DIR}/${args[$i]#if=/dev/mapper/}" ;;
+        esac
+    done
 fi
 exec "${args[@]}"
 EOF
@@ -349,7 +366,181 @@ else:
     sys.exit(5)
 PYEOF
 
-chmod +x "$MOCKS/sudo" "$MOCKS/incus" "$MOCKS/jq"
+cat > "$MOCKS/cryptsetup" <<'EOF_MOCK_CRYPTSETUP'
+#!/usr/bin/env bash
+set -u
+REAL_CRYPTSETUP="@REAL_CRYPTSETUP@"
+if [[ -n "${FAKE_CRYPTSETUP_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$FAKE_CRYPTSETUP_LOG"
+fi
+
+args=("$@")
+action=""
+action_idx=-1
+i=0
+while (( i < ${#args[@]} )); do
+    a="${args[$i]}"
+    case "$a" in
+        --type|--key-file|-d|--header|--key-slot|-S|--cipher|--key-size|--pbkdf|--offset|-o|--size|-b)
+            i=$((i + 2))
+            continue
+            ;;
+        --*=*)
+            i=$((i + 1))
+            continue
+            ;;
+        -*)
+            i=$((i + 1))
+            continue
+            ;;
+        *)
+            action="$a"
+            action_idx=$i
+            break
+            ;;
+    esac
+done
+
+if [[ -z "$action" ]]; then
+    exec "$REAL_CRYPTSETUP" "$@"
+fi
+
+if [[ "${FAKE_CRYPTSETUP_FAIL:-}" == "$action" && "$action" != "open" && "$action" != "close" ]]; then
+    exit 1
+fi
+
+if [[ "$action" == "close" ]]; then
+    if [[ "${FAKE_CRYPTSETUP_FAIL:-}" == "close" ]]; then
+        exit 1
+    fi
+    mapper="${args[$((action_idx + 1))]:-}"
+    [[ -n "$mapper" ]] || exit 1
+    if [[ -n "${FAKE_MAPPER_DIR:-}" && -f "$FAKE_MAPPER_DIR/maps/$mapper" ]]; then
+        bname="$(cat -- "$FAKE_MAPPER_DIR/maps/$mapper")"
+        if [[ -f "$FAKE_MAPPER_DIR/$mapper" ]]; then
+            mkdir -p -- "$FAKE_MAPPER_DIR/plain"
+            cp -- "$FAKE_MAPPER_DIR/$mapper" "$FAKE_MAPPER_DIR/plain/$bname"
+            rm -f -- "$FAKE_MAPPER_DIR/$mapper"
+        fi
+        rm -f -- "$FAKE_MAPPER_DIR/maps/$mapper"
+    fi
+    exit 0
+fi
+
+if [[ "$action" != "open" ]]; then
+    exec "$REAL_CRYPTSETUP" "$@"
+fi
+
+test_pass=0
+readonly_flag=0
+header=""
+key_file=""
+key_file_set=0
+operands=()
+j=$((action_idx + 1))
+while (( j < ${#args[@]} )); do
+    a="${args[$j]}"
+    case "$a" in
+        --test-passphrase)
+            test_pass=1
+            j=$((j + 1))
+            ;;
+        --readonly|--read-only|-r)
+            readonly_flag=1
+            j=$((j + 1))
+            ;;
+        --key-file|-d)
+            key_file="${args[$((j + 1))]:-}"
+            key_file_set=1
+            j=$((j + 2))
+            ;;
+        --key-file=*)
+            key_file="${a#--key-file=}"
+            key_file_set=1
+            j=$((j + 1))
+            ;;
+        --header)
+            header="${args[$((j + 1))]:-}"
+            j=$((j + 2))
+            ;;
+        --header=*)
+            header="${a#--header=}"
+            j=$((j + 1))
+            ;;
+        --type|--key-slot|-S)
+            j=$((j + 2))
+            ;;
+        -*)
+            j=$((j + 1))
+            ;;
+        *)
+            operands+=("$a")
+            j=$((j + 1))
+            ;;
+    esac
+done
+
+if (( test_pass )); then
+    if [[ "${FAKE_CRYPTSETUP_FAIL:-}" == "open-test" ]]; then
+        exit 1
+    fi
+    exec "$REAL_CRYPTSETUP" "$@"
+fi
+
+if [[ "${FAKE_CRYPTSETUP_FAIL:-}" == "open" ]]; then
+    exit 1
+fi
+
+key=""
+if (( key_file_set )); then
+    if [[ "$key_file" == "-" ]]; then
+        key="$(cat)"
+    elif [[ -f "$key_file" ]]; then
+        key="$(cat -- "$key_file")"
+    else
+        echo "mock cryptsetup: key file not found: $key_file" >&2
+        exit 1
+    fi
+fi
+
+image="${operands[0]:-}"
+mapper="${operands[1]:-}"
+if [[ -z "$image" || -z "$mapper" || "$mapper" == */* ]]; then
+    echo "mock cryptsetup: invalid open operands: image='$image' mapper='$mapper'" >&2
+    exit 1
+fi
+
+header_args=()
+if [[ -n "$header" ]]; then
+    header_args=(--header "$header")
+fi
+if ! printf '%s' "$key" | "$REAL_CRYPTSETUP" open --test-passphrase \
+    "${header_args[@]}" --key-file - "$image" >/dev/null 2>&1; then
+    echo "mock cryptsetup: passphrase verification failed" >&2
+    exit 1
+fi
+
+if [[ -z "${FAKE_MAPPER_DIR:-}" ]]; then
+    echo "mock cryptsetup: FAKE_MAPPER_DIR is not set" >&2
+    exit 1
+fi
+mkdir -p -- "$FAKE_MAPPER_DIR/plain" "$FAKE_MAPPER_DIR/maps"
+mapper_path="$FAKE_MAPPER_DIR/$mapper"
+bname="$(basename -- "$image")"
+bname="${bname#.}"
+bname="${bname%.part}"
+stored="$FAKE_MAPPER_DIR/plain/$bname"
+if [[ -f "$stored" ]]; then
+    cp -- "$stored" "$mapper_path"
+else
+    : > "$mapper_path"
+fi
+printf '%s\n' "$bname" > "$FAKE_MAPPER_DIR/maps/$mapper"
+exit 0
+EOF_MOCK_CRYPTSETUP
+sed -i "s|@REAL_CRYPTSETUP@|$REAL_CRYPTSETUP|g" "$MOCKS/cryptsetup"
+
+chmod +x "$MOCKS/sudo" "$MOCKS/incus" "$MOCKS/jq" "$MOCKS/cryptsetup"
 
 # Generate one shared test key (empty passphrase to keep tests non-interactive).
 if ! GNUPGHOME="$SHARED_GNUPGHOME" gpg --batch --passphrase '' \
@@ -372,9 +563,10 @@ init_case() {
     local name="$1"
     T="$TEST_ROOT/$name"
     rm -rf -- "$T"
-    mkdir -p "$T/bin" "$T/data"
+    mkdir -p "$T/bin" "$T/data" "$T/mapper/plain" "$T/mapper/maps"
     ln -s "$MOCKS/sudo" "$T/bin/sudo"
     ln -s "$MOCKS/jq" "$T/bin/jq"
+    ln -s "$MOCKS/cryptsetup" "$T/bin/cryptsetup"
 
     TEST_BACKUP_DIR="$T/backup"
     TEST_SUDO_LOG="$T/sudo.log"
@@ -398,11 +590,16 @@ init_case() {
     export ZSTD_SYSTEM_LEVEL=1
     export ZSTD_INCUS_LEVEL=1
     export ZSTD_THREADS=1
+    export FAKE_MAPPER_DIR="$T/mapper"
+    export FAKE_CRYPTSETUP_LOG="$T/cryptsetup.log"
+    : > "$FAKE_CRYPTSETUP_LOG"
     unset BACKUP_SKIP_VERIFY FAKE_INCUS_FAIL FAKE_INCUS_LOG \
         FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
         FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
-        FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEYS \
-        FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS 2>/dev/null || true
+        FAKE_SUDO_HANG_CMD FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEYS \
+        FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS \
+        FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
+        FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS 2>/dev/null || true
     rm -f -- "$TEST_SUDO_AUTH"
 }
 
@@ -422,6 +619,12 @@ run_repack() {
     local out="$1"
     shift
     printf '%s\n' "$RUN_INPUT" | "$REPACK" "$@" >"$out" 2>&1
+}
+
+run_restore() {
+    local out="$1"
+    shift
+    printf '%s\n' "$RUN_INPUT" | "$RESTORE" "$@" >"$out" 2>&1
 }
 
 run_in_pty() {
@@ -523,6 +726,44 @@ with open(input_path, "rb") as inp, open(out_path, "wb") as out:
 PY
 }
 
+run_script_with_sigint() {
+    local script="$1" out="$2" marker="$3" input="$4"
+    shift 4
+    python3 - "$script" "$out" "$marker" "$input" "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+script, out_path, marker, input_path = sys.argv[1:5]
+with open(input_path, "rb") as inp, open(out_path, "wb") as out:
+    proc = subprocess.Popen(
+        [script, *sys.argv[5:]],
+        stdin=inp,
+        stdout=out,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )
+    deadline = time.time() + 15
+    while not os.path.exists(marker):
+        if proc.poll() is not None or time.time() > deadline:
+            break
+        time.sleep(0.05)
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGINT)
+    try:
+        rc = proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        print("TIMEOUT")
+    else:
+        print(rc)
+PY
+}
+
 extract_archive_to() {
     local archive="$1" dest="$2"
     mkdir -p "$dest"
@@ -555,6 +796,31 @@ decrypt_archive_in_home() {
     rc=$?
     GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
     return "$rc"
+}
+
+decrypt_bundle_in_home() {
+    local key_file="$1" home="$2" out="$3" rc
+    GNUPGHOME="$home" gpg --batch --pinentry-mode loopback --passphrase '' \
+        --quiet --decrypt "$key_file" > "$out" 2>/dev/null
+    rc=$?
+    GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    return "$rc"
+}
+
+bundle_field() {
+    local file="$1" key="$2"
+    sed -n "s/^${key}=//p" "$file"
+}
+
+assert_no_mapper() {
+    local dir="$1" msg="$2"
+    local found
+    found="$(find "$dir" -maxdepth 1 \( -name 'backup-repack-*' -o -name 'backup-restore-*' \) -print -quit 2>/dev/null || true)"
+    if [[ -z "$found" ]] && [[ -z "$(find "$dir/maps" -type f -print -quit 2>/dev/null || true)" ]]; then
+        pass "$msg"
+    else
+        fail "$msg" "leaked mapper state: ${found:-$dir/maps}"
+    fi
 }
 
 read_manifest_row() {
@@ -604,6 +870,17 @@ test_help_and_arguments() {
     assert_contains "$out" "Usage: repack_backup.sh" "repack help shows usage"
     assert_contains "$out" "BACKUP_SKIP_VERIFY=1" "repack help documents verification override"
     assert_contains "$out" "BACKUP_GPG_KEYS" "repack help documents BACKUP_GPG_KEYS"
+    assert_contains "$out" ".squashfs.luks.img" "repack help mentions SquashFS/LUKS image"
+    assert_contains "$out" ".squashfs.key.gpg" "repack help mentions key bundle"
+    assert_contains "$out" ".squashfs.luks-header" "repack help mentions header backup"
+
+    "$RESTORE" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "restore_backup.sh --help exits 0"
+    assert_contains "$out" "Usage: restore_backup.sh" "restore help shows usage"
+    assert_contains "$out" "--force" "restore help documents --force"
+    assert_contains "$out" "--list" "restore help documents --list"
+    assert_contains "$out" "read-only" "restore help documents read-only salvage"
 
     "$CREATE" --only >"$out" 2>&1
     rc=$?
@@ -626,6 +903,18 @@ test_help_and_arguments() {
     "$REPACK" one two >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "repack rejects more than one directory argument"
+
+    "$RESTORE" --unknown >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "restore rejects unknown option"
+
+    "$RESTORE" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "restore rejects missing arguments"
+
+    "$RESTORE" --list one two >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "restore --list rejects destination argument"
 }
 
 test_dry_run() {
@@ -858,6 +1147,8 @@ EOF
     assert_true "help.txt copied to system backup directory" cmp -s "$REPO_DIR/help.txt" "$system_dir/help.txt"
     assert_true "repack_backup.sh copied to system backup directory" cmp -s "$REPO_DIR/repack_backup.sh" "$system_dir/repack_backup.sh"
     assert_true "copied repack_backup.sh is executable" test -x "$system_dir/repack_backup.sh"
+    assert_true "restore_backup.sh copied to system backup directory" cmp -s "$REPO_DIR/restore_backup.sh" "$system_dir/restore_backup.sh"
+    assert_true "copied restore_backup.sh is executable" test -x "$system_dir/restore_backup.sh"
 
     local manifest="$system_dir/manifest.txt"
     assert_file_exists "$manifest" "manifest.txt created"
@@ -895,7 +1186,9 @@ EOF
     printf 'w3\n' > "$D/wild/w3.dat"
     printf 'STALE\n' > "$system_dir/help.txt"
     printf 'STALE\n' > "$system_dir/repack_backup.sh"
+    printf 'STALE\n' > "$system_dir/restore_backup.sh"
     chmod 600 "$system_dir/repack_backup.sh"
+    chmod 600 "$system_dir/restore_backup.sh"
     snar_sha_before="$(sha256sum -- "$snar" | awk '{print $1}')"
     sleep 1
 
@@ -920,6 +1213,8 @@ EOF
     assert_true "help.txt is refreshed on every run" cmp -s "$REPO_DIR/help.txt" "$system_dir/help.txt"
     assert_true "repack_backup.sh is refreshed on every run" cmp -s "$REPO_DIR/repack_backup.sh" "$system_dir/repack_backup.sh"
     assert_true "refreshed repack_backup.sh is executable" test -x "$system_dir/repack_backup.sh"
+    assert_true "restore_backup.sh is refreshed on every run" cmp -s "$REPO_DIR/restore_backup.sh" "$system_dir/restore_backup.sh"
+    assert_true "refreshed restore_backup.sh is executable" test -x "$system_dir/restore_backup.sh"
     assert_true ".snar is updated after incremental backup" \
         test "$(sha256sum -- "$snar" | awk '{print $1}')" != "$snar_sha_before"
 
@@ -1395,10 +1690,13 @@ test_terminal_logging_and_progress() {
     assert_eq 1 "$(grep -a -Fc 'Using GPG key:' "$out" || true)" \
         "pty repack resolves the GPG key exactly once"
     assert_contains "$out" "Extracting:" "interactive repack shows extraction progress"
-    assert_contains "$out" "Archiving:" "interactive repack shows archive progress"
+    assert_contains "$out" "Building SquashFS image:" "interactive repack shows SquashFS build log"
     assert_contains "$out" $'\033[1;32m[INFO]\033[0m' "interactive repack INFO log is colored green"
     assert_contains "$out" $'\r' "interactive repack progress uses carriage returns"
     assert_no_residue "$TEST_BACKUP_DIR" "pty repack leaves no temporary progress FIFO"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "pty repack leaves no LUKS mapper"
+    assert_true "pty repack creates SquashFS/LUKS image" \
+        test -f "$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
 
     # ERROR logging is red in a terminal, and NO_COLOR disables all colors.
     out="$T/out-error"
@@ -1413,7 +1711,9 @@ test_terminal_logging_and_progress() {
 }
 
 test_repack_chain() {
-    local out rc mnow system_dir D full inc new_full restore
+    local out rc mnow system_dir D full inc new_image new_key new_header restore
+    local manifest bundle key_hex luks_uuid tamper_dir tamper_inc badcrypt_dir badcrypt_full
+    local badcrypt_sha badcrypt_manifest
     init_case t_repack
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -1460,8 +1760,7 @@ EOF
     # Manifest verification failure must not modify anything.
     mkdir -p "$TEST_BACKUP_DIR/tamper"
     cp -a "$system_dir" "$TEST_BACKUP_DIR/tamper/system"
-    local tamper_dir="$TEST_BACKUP_DIR/tamper/system"
-    local tamper_inc
+    tamper_dir="$TEST_BACKUP_DIR/tamper/system"
     tamper_inc="$(find "$tamper_dir" -maxdepth 1 -name 'backup_system_*_inc.tar.zst.gpg' -print -quit)"
     printf 'X' | dd of="$tamper_inc" bs=1 seek=10 conv=notrunc status=none
     : > "$TEST_SUDO_LOG"
@@ -1479,8 +1778,7 @@ EOF
     # clean up the staging directory and leave the old chain intact.
     mkdir -p "$TEST_BACKUP_DIR/badcrypt"
     cp -a "$system_dir" "$TEST_BACKUP_DIR/badcrypt/system"
-    local badcrypt_dir="$TEST_BACKUP_DIR/badcrypt/system"
-    local badcrypt_full badcrypt_manifest badcrypt_sha
+    badcrypt_dir="$TEST_BACKUP_DIR/badcrypt/system"
     badcrypt_full="$(find "$badcrypt_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
     printf 'X' | dd of="$badcrypt_full" bs=1 seek=10 conv=notrunc status=none
     badcrypt_sha="$(sha256sum -- "$badcrypt_full" | awk '{print $1}')"
@@ -1498,6 +1796,7 @@ EOF
     assert_eq 2 "$(find "$badcrypt_dir" -maxdepth 1 -name 'backup_system_*.tar.zst.gpg' -print | wc -l)" \
         "failed extraction leaves old chain archives intact"
     assert_no_residue "$TEST_BACKUP_DIR" "failed extraction removes staging directory"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "failed extraction leaves no mapper"
 
     # Wrong password must fail before staging and leave the chain untouched.
     : > "$TEST_SUDO_LOG"
@@ -1522,55 +1821,148 @@ EOF
     assert_status 0 "$rc" "repack succeeds from cwd without directory argument"
     assert_contains "$out" "Loaded manifest: 2 archive(s) (full: 1, inc: 1)" \
         "repack reports manifest chain composition"
+    assert_contains "$out" "Building SquashFS image:" "repack logs SquashFS build"
+    assert_contains "$out" "Verified LUKS2 image and SquashFS filesystem" \
+        "repack verifies LUKS2 image and filesystem"
     assert_contains "$out" "Done:" "repack logs completion"
     assert_not_contains "$out" "[sudo] password" "repack does not show a repeated sudo prompt"
     assert_not_contains "$out" $'\033[' "non-interactive repack log has no ANSI colors"
     assert_not_contains "$out" $'\r' "non-interactive repack log has no progress updates"
 
     shopt -s nullglob
-    fulls=("$system_dir"/backup_system_*_full.tar.zst.gpg)
-    incs=("$system_dir"/backup_system_*_inc.tar.zst.gpg)
+    local images=("$system_dir"/backup_system_*_full.squashfs.luks.img)
+    local keys=("$system_dir"/backup_system_*_full.squashfs.key.gpg)
+    local headers=("$system_dir"/backup_system_*_full.squashfs.luks-header)
+    local old_archives=("$system_dir"/backup_system_*.tar.zst.gpg)
     shopt -u nullglob
-    assert_eq 1 "${#fulls[@]}" "repack leaves exactly one full archive"
-    assert_eq 0 "${#incs[@]}" "repack removes all incremental archives"
-    new_full="${fulls[0]:-}"
-    if [[ "$new_full" != "$full" && -f "$new_full" ]]; then
-        pass "repack creates a new full archive name"
+    assert_eq 1 "${#images[@]}" "repack creates exactly one SquashFS/LUKS image"
+    assert_eq 1 "${#keys[@]}" "repack creates exactly one key bundle"
+    assert_eq 1 "${#headers[@]}" "repack creates exactly one header backup"
+    assert_eq 0 "${#old_archives[@]}" "repack removes all old tar chain archives"
+    new_image="${images[0]:-}"
+    new_key="${keys[0]:-}"
+    new_header="${headers[0]:-}"
+    if [[ "$new_image" != "$full" && -f "$new_image" && "$(basename -- "$new_image")" =~ ^backup_system_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}_full\.squashfs\.luks\.img$ ]]; then
+        pass "repack creates a new image name"
     else
-        fail "repack creates a new full archive name" "new_full=$new_full old=$full"
+        fail "repack creates a new image name" "new_image=$new_image"
     fi
+    assert_eq "$(basename -- "${new_image%.luks.img}").key.gpg" "$(basename -- "$new_key")" \
+        "key bundle name matches image sidecar naming"
+    assert_eq "$(basename -- "${new_image%.luks.img}").luks-header" "$(basename -- "$new_header")" \
+        "header backup name matches image sidecar naming"
     assert_file_missing "$full" "repack removes old full archive"
     assert_file_missing "$inc" "repack removes old incremental archive"
     assert_file_missing "$system_dir/backup_system_${mnow}.snar" "repack removes .snar file"
     assert_no_residue "$TEST_BACKUP_DIR" "repack leaves no staging directory or temp files"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "repack leaves no LUKS mapper"
 
-    local manifest="$system_dir/manifest.txt"
-    assert_eq 1 "$(manifest_row_count "$manifest")" "repack manifest contains one full entry"
+    assert_eq "600" "$(stat -c '%a' -- "$new_image")" "image permissions are 0600"
+    assert_eq "600" "$(stat -c '%a' -- "$new_key")" "key bundle permissions are 0600"
+    assert_eq "600" "$(stat -c '%a' -- "$new_header")" "header backup permissions are 0600"
+    assert_eq "LUKS" "$(head -c 4 -- "$new_header")" "header backup starts with LUKS magic"
+
+    manifest="$system_dir/manifest.txt"
+    assert_eq 3 "$(manifest_row_count "$manifest")" "repack manifest contains image, key and header entries"
     if read_manifest_row "$manifest" 1; then
-        assert_eq "full" "$ROW_TYPE" "repack manifest entry type is full"
-        assert_eq "$(basename -- "$new_full")" "$ROW_FILE" "repack manifest points to new archive"
-        assert_eq "$(stat -c '%s' -- "$new_full")" "$ROW_SIZE" "repack manifest size matches new archive"
-        assert_eq "$(sha256sum -- "$new_full" | awk '{print $1}')" "$ROW_SHA" \
-            "repack manifest sha256 matches new archive"
+        assert_eq "image" "$ROW_TYPE" "manifest first entry type is image"
+        assert_eq "$(basename -- "$new_image")" "$ROW_FILE" "manifest image filename matches"
+        assert_eq "$(stat -c '%s' -- "$new_image")" "$ROW_SIZE" "manifest image size matches"
+        assert_eq "$(sha256sum -- "$new_image" | awk '{print $1}')" "$ROW_SHA" \
+            "manifest image sha256 matches"
     else
-        fail "repack manifest row is readable"
+        fail "repack manifest image row is readable"
+    fi
+    if read_manifest_row "$manifest" 2; then
+        assert_eq "key" "$ROW_TYPE" "manifest second entry type is key"
+        assert_eq "$(basename -- "$new_key")" "$ROW_FILE" "manifest key filename matches"
+        assert_eq "$(stat -c '%s' -- "$new_key")" "$ROW_SIZE" "manifest key size matches"
+        assert_eq "$(sha256sum -- "$new_key" | awk '{print $1}')" "$ROW_SHA" \
+            "manifest key sha256 matches"
+    else
+        fail "repack manifest key row is readable"
+    fi
+    if read_manifest_row "$manifest" 3; then
+        assert_eq "header" "$ROW_TYPE" "manifest third entry type is header"
+        assert_eq "$(basename -- "$new_header")" "$ROW_FILE" "manifest header filename matches"
+        assert_eq "$(stat -c '%s' -- "$new_header")" "$ROW_SIZE" "manifest header size matches"
+        assert_eq "$(sha256sum -- "$new_header" | awk '{print $1}')" "$ROW_SHA" \
+            "manifest header sha256 matches"
+    else
+        fail "repack manifest header row is readable"
     fi
     assert_true "help.txt remains in system backup directory" test -f "$system_dir/help.txt"
     assert_true "repack script remains in system backup directory" test -x "$system_dir/repack_backup.sh"
+    assert_true "restore script remains in system backup directory" test -x "$system_dir/restore_backup.sh"
+
+    bundle="$T/bundle.txt"
+    if gpg --quiet --decrypt "$new_key" > "$bundle"; then
+        pass "key bundle decrypts with recipient private key"
+    else
+        fail "key bundle decrypts with recipient private key"
+    fi
+    assert_eq "squashfs-luks-key-v1" "$(bundle_field "$bundle" format)" "key bundle format is v1"
+    assert_eq "$(basename -- "$new_image")" "$(bundle_field "$bundle" image)" \
+        "key bundle names the image"
+    assert_eq "$(stat -c '%s' -- "$new_image")" "$(bundle_field "$bundle" image_size)" \
+        "key bundle image size matches"
+    assert_eq "$(sha256sum -- "$new_image" | awk '{print $1}')" "$(bundle_field "$bundle" image_sha256)" \
+        "key bundle image sha256 matches"
+    assert_eq 7 "$(grep -c '^[a-z0-9_]*=' "$bundle" || true)" "key bundle contains exactly seven fields"
+    key_hex="$(bundle_field "$bundle" key_hex)"
+    if [[ "$key_hex" =~ ^[0-9a-f]{64}$ ]]; then
+        pass "key bundle contains a 256-bit hex key"
+    else
+        fail "key bundle contains a 256-bit hex key" "key_hex=$key_hex"
+    fi
+    luks_uuid="$(bundle_field "$bundle" luks_uuid)"
+    assert_eq "$("$REAL_CRYPTSETUP" luksUUID "$new_image" 2>/dev/null)" "$luks_uuid" \
+        "key bundle LUKS UUID matches image"
+    local keyslot_count
+    keyslot_count="$("$REAL_CRYPTSETUP" luksDump "$new_image" 2>/dev/null | awk '
+        /^Keyslots:/ { in_slots = 1; next }
+        /^Tokens:/ { in_slots = 0 }
+        in_slots && /^  [0-9]+:/ { count++ }
+        END { print count + 0 }
+    ')"
+    assert_eq 1 "$keyslot_count" "LUKS2 image has exactly one keyslot"
+    if grep -R -F -q -- "$key_hex" "$system_dir"; then
+        fail "plaintext LUKS key is not stored in backup files" "key_hex found on disk"
+    else
+        pass "plaintext LUKS key is not stored in backup files"
+    fi
+    if printf '%s' "$key_hex" | "$REAL_CRYPTSETUP" open --test-passphrase --key-file - "$new_image" >/dev/null 2>&1; then
+        pass "key bundle key unlocks the LUKS2 image"
+    else
+        fail "key bundle key unlocks the LUKS2 image"
+    fi
+    if printf '%s' "$key_hex" | "$REAL_CRYPTSETUP" open --test-passphrase --header "$new_header" --key-file - "$new_image" >/dev/null 2>&1; then
+        pass "LUKS2 header backup unlocks the image"
+    else
+        fail "LUKS2 header backup unlocks the image"
+    fi
+
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" --list "$new_image"
+    rc=$?
+    assert_status 0 "$rc" "restore_backup.sh --list succeeds"
+    assert_contains "$out" "${D#/}/keep.txt" "restore list contains archived file"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "restore --list closes LUKS mapper"
 
     restore="$T/repacked-restore"
-    if extract_archive_to "$new_full" "$restore"; then
-        pass "repacked full archive extracts cleanly"
-    else
-        fail "repacked full archive extracts cleanly"
-    fi
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" "$new_image" "$restore"
+    rc=$?
+    assert_status 0 "$rc" "restore_backup.sh extracts the image"
+    assert_contains "$out" "Restored image to:" "restore logs extraction result"
     assert_eq "keep-v2" "$(cat "$restore/${D#/}/keep.txt" 2>/dev/null || true)" \
-        "repacked archive has latest file content"
+        "restored image has latest file content"
     assert_eq "new-file" "$(cat "$restore/${D#/}/tree/new.txt" 2>/dev/null || true)" \
-        "repacked archive includes file from incremental"
-    assert_file_exists "$restore/${D#/}/wild/w3.dat" "repacked archive includes wildcard file from incremental"
-    assert_file_missing "$restore/${D#/}/tree/remove-me.txt" "repacked archive omits deleted file"
-    assert_file_missing "$restore/${D#/}/tree/excluded.me" "repacked archive omits excluded file"
+        "restored image includes file from incremental"
+    assert_file_exists "$restore/${D#/}/wild/w3.dat" "restored image includes wildcard file from incremental"
+    assert_file_missing "$restore/${D#/}/tree/remove-me.txt" "restored image omits deleted file"
+    assert_file_missing "$restore/${D#/}/tree/excluded.me" "restored image omits excluded file"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "restore extraction closes LUKS mapper"
 
     # Repack error paths.
     mkdir -p "$T/outside"
@@ -1598,6 +1990,14 @@ EOF
     rc=$?
     assert_status 1 "$rc" "repack rejects malformed manifest"
     assert_contains "$out" "Invalid sha256" "repack malformed manifest error message"
+
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    assert_status 1 "$rc" "repack rejects already repacked directory"
+    assert_contains "$out" "already repacked" "already repacked error mentions manifest image"
+    assert_file_exists "$new_image" "already repacked error keeps image"
+    assert_no_residue "$TEST_BACKUP_DIR" "already repacked error leaves no residue"
 }
 
 test_system_verification_failure_cleanup() {
@@ -1760,22 +2160,33 @@ test_multi_recipient_gpg() {
     assert_status 0 "$rc" "multi-recipient repack succeeds"
     assert_eq 2 "$(grep -c 'Using GPG key:' "$out_repack" || true)" \
         "repack resolves both GPG recipients"
-    new_archive="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
-    assert_file_exists "$new_archive" "repacked multi-recipient archive exists"
-    if decrypt_archive_in_home "$new_archive" "$T/home-key1" "$T/repack-list-key1"; then
-        pass "repacked archive decrypts with first private key only"
+    new_archive="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    local new_key
+    new_key="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.key.gpg' -print -quit)"
+    assert_file_exists "$new_archive" "repacked multi-recipient image exists"
+    assert_file_exists "$new_key" "repacked multi-recipient key bundle exists"
+    if decrypt_bundle_in_home "$new_key" "$T/home-key1" "$T/repack-bundle-key1"; then
+        pass "repacked key bundle decrypts with first private key only"
     else
-        fail "repacked archive decrypts with first private key only"
+        fail "repacked key bundle decrypts with first private key only"
     fi
-    assert_contains "$T/repack-list-key1" "${D#/}/multi.txt" \
-        "first key decrypts repacked archive contents"
-    if decrypt_archive_in_home "$new_archive" "$T/home-key2" "$T/repack-list-key2"; then
-        pass "repacked archive decrypts with second private key only"
+    if decrypt_bundle_in_home "$new_key" "$T/home-key2" "$T/repack-bundle-key2"; then
+        pass "repacked key bundle decrypts with second private key only"
     else
-        fail "repacked archive decrypts with second private key only"
+        fail "repacked key bundle decrypts with second private key only"
     fi
-    assert_contains "$T/repack-list-key2" "${D#/}/multi.txt" \
-        "second key decrypts repacked archive contents"
+    assert_true "both recipients receive the same key bundle" \
+        cmp -s "$T/repack-bundle-key1" "$T/repack-bundle-key2"
+    assert_eq "$(basename -- "$new_archive")" "$(bundle_field "$T/repack-bundle-key1" image)" \
+        "repacked key bundle names the image"
+    local key_hex_value
+    key_hex_value="$(bundle_field "$T/repack-bundle-key1" key_hex)"
+    if [[ "$key_hex_value" =~ ^[0-9a-f]{64}$ ]]; then
+        pass "repacked key bundle carries the 256-bit key"
+    else
+        fail "repacked key bundle carries the 256-bit key"
+    fi
+    assert_no_residue "$TEST_BACKUP_DIR" "multi-recipient repack leaves no residue"
 
     # A public-only recipient is enough for encryption on the backup host;
     # verification uses the available private key of another recipient.
@@ -1811,8 +2222,351 @@ test_multi_recipient_gpg() {
     fi
     assert_contains "$T/list-public" "${D#/}/multi.txt" \
         "public-only recipient key decrypts archived file"
+
+    # Repack verification requires a secret recipient key unless skipped.
+    export BACKUP_GPG_KEYS="$pub_uid"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out_repack" "$pub_system_dir"
+    rc=$?
+    assert_status 1 "$rc" "public-only repack without private key is rejected"
+    assert_contains "$out_repack" "No recipient GPG key has a usable secret key" \
+        "public-only repack error suggests BACKUP_SKIP_VERIFY=1"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "public-only repack check happens before sudo"
+    assert_file_exists "$pub_archive" "failed public-only repack keeps old chain"
+    assert_no_residue "$pub_backup_dir" "failed public-only repack leaves no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "failed public-only repack leaves no mapper"
+
+    export BACKUP_SKIP_VERIFY=1
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out_repack" "$pub_system_dir"
+    rc=$?
+    unset BACKUP_SKIP_VERIFY
+    assert_status 0 "$rc" "public-only repack succeeds with BACKUP_SKIP_VERIFY=1"
+    assert_contains "$out_repack" "Skipping key bundle decrypt and LUKS mount verification" \
+        "public-only repack reports skipped verification"
+    local pub_image pub_key
+    pub_image="$(find "$pub_system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    pub_key="$(find "$pub_system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.key.gpg' -print -quit)"
+    assert_file_exists "$pub_image" "public-only repacked image exists"
+    assert_file_exists "$pub_key" "public-only repacked key bundle exists"
+    if decrypt_bundle_in_home "$pub_key" "$pub_home" "$T/bundle-public"; then
+        pass "public-only key bundle decrypts with recipient private key"
+    else
+        fail "public-only key bundle decrypts with recipient private key"
+    fi
+    assert_eq "$(basename -- "$pub_image")" "$(bundle_field "$T/bundle-public" image)" \
+        "public-only key bundle names the image"
+    RUN_INPUT="$PASSWORD"
+    printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$pub_home" "$RESTORE" --list "$pub_image" > "$out_repack" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "public-only image lists with recipient private key"
+    assert_contains "$out_repack" "${D#/}/multi.txt" \
+        "public-only image list shows archived file"
     GNUPGHOME="$pub_home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
     assert_no_residue "$pub_backup_dir" "public-only recipient backup leaves no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "public-only restore leaves no mapper"
+}
+
+test_repack_failure_and_signal_cleanup() {
+    local out rc mnow system_dir D old_full manifest manifest_sha marker
+    init_case t_repack_fail
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo payload > "$D/sig.txt"
+    printf '%s\n' "$D/sig.txt" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "repack failure setup backup succeeds"
+    old_full="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
+    manifest="$system_dir/manifest.txt"
+    manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+
+    export FAKE_CRYPTSETUP_FAIL="luksFormat"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    unset FAKE_CRYPTSETUP_FAIL
+    assert_status 1 "$rc" "repack fails when LUKS formatting fails"
+    assert_contains "$out" "Failed to format LUKS2 container" "LUKS format failure is reported"
+    assert_file_exists "$old_full" "old full archive kept after LUKS format failure"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "manifest unchanged after LUKS format failure"
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+        "no SquashFS sidecar published after LUKS format failure"
+    assert_no_residue "$TEST_BACKUP_DIR" "LUKS format failure cleans temporary files"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "LUKS format failure leaves no mapper"
+
+    export FAKE_CRYPTSETUP_FAIL="luksHeaderBackup"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    unset FAKE_CRYPTSETUP_FAIL
+    assert_status 1 "$rc" "repack fails when header backup fails"
+    assert_contains "$out" "Failed to back up LUKS2 header" "header backup failure is reported"
+    assert_file_exists "$old_full" "old full archive kept after header backup failure"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "manifest unchanged after header backup failure"
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+        "no SquashFS sidecar published after header backup failure"
+    assert_no_residue "$TEST_BACKUP_DIR" "header backup failure cleans temporary files"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "header backup failure leaves no mapper"
+
+    # SIGINT during mksquashfs must remove staging and leave the chain intact.
+    cat > "$T/bin/mksquashfs" <<EOF
+#!/usr/bin/env bash
+: > "\${FAKE_MKSQUASHFS_HANG_MARKER}"
+sleep "\${FAKE_MKSQUASHFS_HANG_SECONDS:-30}"
+exec "$REAL_MKSQUASHFS" "\$@"
+EOF
+    chmod +x "$T/bin/mksquashfs"
+    marker="$T/mksq.marker"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    export FAKE_MKSQUASHFS_HANG_MARKER="$marker"
+    export FAKE_MKSQUASHFS_HANG_SECONDS=30
+    rc="$(run_script_with_sigint "$REPACK" "$out" "$marker" "$T/input" "$system_dir")"
+    unset FAKE_MKSQUASHFS_HANG_MARKER FAKE_MKSQUASHFS_HANG_SECONDS
+    rm -f -- "$T/bin/mksquashfs"
+    assert_status 130 "$rc" "SIGINT during repack SquashFS build exits 130"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT during repack logs cleanup"
+    assert_file_exists "$old_full" "SIGINT during repack keeps old chain"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "manifest unchanged after SIGINT during repack"
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+        "SIGINT during repack publishes no sidecars"
+    assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during repack removes staging directory"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during repack leaves no mapper"
+
+    # SIGINT during verification (mapper open) must close the mapper.
+    marker="$T/verify.marker"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    export FAKE_SUDO_HANG_MARKER="$marker"
+    export FAKE_SUDO_HANG_CMD="unsquashfs -s"
+    export FAKE_SUDO_HANG_SECONDS=30
+    rc="$(run_script_with_sigint "$REPACK" "$out" "$marker" "$T/input" "$system_dir")"
+    unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
+    assert_status 130 "$rc" "SIGINT during repack verification exits 130"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT during repack verification logs cleanup"
+    assert_contains "$out" "Verifying new LUKS2 image" \
+        "repack reached verification before SIGINT"
+    assert_file_exists "$old_full" "SIGINT during verification keeps old chain"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "manifest unchanged after SIGINT during verification"
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+        "SIGINT during verification publishes no sidecars"
+    assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during verification cleans temporary files"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during verification closes LUKS mapper"
+}
+
+test_restore_salvage_and_header() {
+    local out rc mnow system_dir D new_image new_key new_header
+    local dest_ok dest_force dest_header dest_bad bundle key_hex
+    local copy_dir copy_image copy_key copy_header restored_image
+    init_case t_restore_force
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    printf 'salvage-payload\n' > "$D/salvage.txt"
+    printf '%s\n' "$D/salvage.txt" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "restore test setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    assert_status 0 "$rc" "restore test setup repack succeeds"
+    new_image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    new_key="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.key.gpg' -print -quit)"
+    new_header="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks-header' -print -quit)"
+    assert_file_exists "$new_image" "restore setup image exists"
+
+    dest_ok="$T/restore-ok"
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" "$new_image" "$dest_ok"
+    rc=$?
+    assert_status 0 "$rc" "restore succeeds for intact image"
+    assert_eq "salvage-payload" "$(cat "$dest_ok/${D#/}/salvage.txt" 2>/dev/null || true)" \
+        "restore extracts intact image content"
+
+    # Corrupt image data: default restore refuses, --force salvages read-only.
+    printf 'X' | dd of="$new_image" bs=1 seek=$((16 * 1024 * 1024)) conv=notrunc status=none
+    dest_bad="$T/restore-refused"
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" "$new_image" "$dest_bad"
+    rc=$?
+    assert_status 1 "$rc" "restore refuses image with SHA-256 mismatch"
+    assert_contains "$out" "Image integrity check failed" "SHA mismatch error is reported"
+    assert_contains "$out" "SHA-256 mismatch" "SHA mismatch names checksum"
+    assert_contains "$out" "--force" "SHA mismatch error suggests --force"
+    assert_file_missing "$dest_bad" "refused restore creates no destination directory"
+
+    : > "$FAKE_CRYPTSETUP_LOG"
+    dest_force="$T/restore-force"
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" --force "$new_image" "$dest_force"
+    rc=$?
+    assert_status 0 "$rc" "restore --force salvages mismatched image"
+    assert_contains "$out" "Continuing in read-only salvage mode (--force)" \
+        "forced restore logs salvage mode"
+    assert_eq "salvage-payload" "$(cat "$dest_force/${D#/}/salvage.txt" 2>/dev/null || true)" \
+        "forced restore extracts salvageable content"
+    assert_true "forced restore opens LUKS mapping read-only" \
+        grep -Fq -- "--readonly" "$FAKE_CRYPTSETUP_LOG"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "forced restore closes LUKS mapper"
+
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" --force "$new_image" "$dest_force"
+    rc=$?
+    assert_status 1 "$rc" "restore rejects non-empty destination"
+    assert_contains "$out" "Destination directory is not empty" \
+        "non-empty destination error message"
+
+    # Header damage: --force falls back to the unencrypted header backup.
+    copy_dir="$T/header-case"
+    mkdir -p "$copy_dir"
+    cp -a -- "$new_image" "$new_key" "$new_header" "$copy_dir/"
+    copy_image="$copy_dir/$(basename -- "$new_image")"
+    copy_key="$copy_dir/$(basename -- "$new_key")"
+    copy_header="$copy_dir/$(basename -- "$new_header")"
+    dd if=/dev/zero of="$copy_image" bs=65536 count=1 conv=notrunc status=none
+    dest_header="$T/restore-header"
+    : > "$FAKE_CRYPTSETUP_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" --force "$copy_image" "$dest_header"
+    rc=$?
+    assert_status 0 "$rc" "restore --force uses header backup for damaged header"
+    assert_contains "$out" "trying header backup" "restore logs header backup fallback"
+    assert_eq "salvage-payload" "$(cat "$dest_header/${D#/}/salvage.txt" 2>/dev/null || true)" \
+        "header-backup restore extracts content"
+    assert_true "header-backup restore passes --header to cryptsetup" \
+        grep -Fq -- "--header" "$FAKE_CRYPTSETUP_LOG"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "header-backup restore closes LUKS mapper"
+
+    # Real header restore reproduces a working LUKS2 header.
+    restored_image="$T/restored-image.img"
+    cp -a -- "$copy_image" "$restored_image"
+    if "$REAL_CRYPTSETUP" luksHeaderRestore --batch-mode "$restored_image" \
+        --header-backup-file "$copy_header" >/dev/null 2>&1; then
+        pass "cryptsetup restores LUKS2 header from sidecar backup"
+    else
+        fail "cryptsetup restores LUKS2 header from sidecar backup"
+    fi
+    bundle="$T/bundle.txt"
+    gpg --quiet --decrypt "$new_key" > "$bundle"
+    key_hex="$(bundle_field "$bundle" key_hex)"
+    if printf '%s' "$key_hex" | "$REAL_CRYPTSETUP" open --test-passphrase \
+        --key-file - "$restored_image" >/dev/null 2>&1; then
+        pass "restored header unlocks with key bundle"
+    else
+        fail "restored header unlocks with key bundle"
+    fi
+
+    # Lost key bundle and missing private key are fatal.
+    mkdir -p "$T/lost-key"
+    cp -a -- "$new_image" "$T/lost-key/"
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" "$T/lost-key/$(basename -- "$new_image")" "$T/restore-lost"
+    rc=$?
+    assert_status 1 "$rc" "restore fails when key bundle is missing"
+    assert_contains "$out" "Key bundle not found" "missing key bundle error is reported"
+
+    mkdir -m 700 "$T/empty-gnupg"
+    RUN_INPUT="$PASSWORD"
+    printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$T/empty-gnupg" \
+        "$RESTORE" "$new_image" "$T/restore-nokey" > "$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "restore fails without recipient private key"
+    assert_contains "$out" "Failed to decrypt key bundle" "missing private key error is reported"
+    assert_file_missing "$T/restore-nokey" "failed restore creates no destination directory"
+
+    # SIGINT while listing closes the mapper and reports signal cleanup.
+    local marker
+    marker="$T/restore-hang.marker"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    export FAKE_SUDO_HANG_MARKER="$marker"
+    export FAKE_SUDO_HANG_CMD="unsquashfs -ll"
+    export FAKE_SUDO_HANG_SECONDS=30
+    rc="$(run_script_with_sigint "$RESTORE" "$out" "$marker" "$T/input" \
+        --force --list "$new_image")"
+    unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
+    assert_status 130 "$rc" "SIGINT during restore --list exits 130"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT during restore --list logs cleanup"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during restore --list closes LUKS mapper"
+}
+
+test_metadata_preservation() {
+    local out rc mnow system_dir D restore file hard link
+    init_case t_metadata
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    mkdir -p "$D/tree"
+    file="$D/tree/meta.txt"
+    hard="$D/tree/meta-hard.txt"
+    link="$D/tree/meta-link"
+    printf 'metadata-v1\n' > "$file"
+    chmod 751 "$file"
+    chmod 750 "$D/tree"
+    setfattr -n user.backup -v kept "$file" 2>/dev/null || true
+    ln "$file" "$hard"
+    ln -s meta.txt "$link"
+    mkfifo "$D/tree/meta.fifo"
+    truncate -s 1048576 "$D/tree/sparse.bin"
+    printf 'Z' | dd of="$D/tree/sparse.bin" bs=1 seek=1048575 conv=notrunc status=none
+    printf '%s\n' "$D/tree" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "metadata setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    assert_status 0 "$rc" "metadata setup repack succeeds"
+    local image
+    image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    restore="$T/metadata-restore"
+    RUN_INPUT="$PASSWORD"
+    run_restore "$out" "$image" "$restore"
+    rc=$?
+    assert_status 0 "$rc" "metadata restore succeeds"
+
+    local rdir="$restore/${D#/}/tree"
+    local rfile="$rdir/meta.txt"
+    local rhard="$rdir/meta-hard.txt"
+    local rlink="$rdir/meta-link"
+    assert_eq "metadata-v1" "$(cat "$rfile" 2>/dev/null || true)" "restored metadata file content matches"
+    assert_eq "751" "$(stat -c '%a' -- "$rfile" 2>/dev/null || true)" "restored file mode is preserved"
+    assert_eq "750" "$(stat -c '%a' -- "$rdir" 2>/dev/null || true)" "restored directory mode is preserved"
+    assert_eq "$(id -u):$(id -g)" "$(stat -c '%u:%g' -- "$rfile" 2>/dev/null || true)" \
+        "restored file ownership is preserved"
+    assert_eq "kept" "$(getfattr --only-values -n user.backup "$rfile" 2>/dev/null || true)" \
+        "restored file xattr is preserved"
+    if [[ -f "$rfile" && -f "$rhard" ]]; then
+        assert_eq "$(stat -c '%i' -- "$rfile")" "$(stat -c '%i' -- "$rhard")" \
+            "restored hardlink shares inode"
+        assert_eq "2" "$(stat -c '%h' -- "$rfile")" "restored hardlink count is 2"
+    else
+        fail "restored hardlink files exist"
+    fi
+    assert_eq "meta.txt" "$(readlink -- "$rlink" 2>/dev/null || true)" "restored symlink target is preserved"
+    assert_true "restored fifo is preserved" test -p "$rdir/meta.fifo"
+    assert_eq "1048576" "$(stat -c '%s' -- "$rdir/sparse.bin" 2>/dev/null || true)" \
+        "restored sparse file size is preserved"
+    assert_eq "Z" "$(tail -c 1 -- "$rdir/sparse.bin" 2>/dev/null || true)" \
+        "restored sparse file tail content is preserved"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "metadata restore closes LUKS mapper"
 }
 
 # ---------------------------------------------------------------------------
@@ -1832,6 +2586,9 @@ test_repack_chain
 test_system_verification_failure_cleanup
 test_tar_stderr_capture_with_progress
 test_multi_recipient_gpg
+test_repack_failure_and_signal_cleanup
+test_restore_salvage_and_header
+test_metadata_preservation
 
 printf '\n========================================\n'
 printf 'Passed: %d  Failed: %d  Skipped: %d\n' "$PASS" "$FAIL" "$SKIPPED"

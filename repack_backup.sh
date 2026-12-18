@@ -7,19 +7,26 @@ umask 077
 # Configuration (can be overridden through environment variables)
 # ---------------------------------------------------------------------------
 BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
-ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
-ZSTD_THREADS="${ZSTD_THREADS:-0}"
 BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
 
 # Runtime state
 PASSWORD=""
 TARGET_DIR=""
 STAGING_DIR=""
-NEW_PART=""
 MANIFEST_TMP=""
 PROGRESS_PID=""
 PROGRESS_FIFO=""
 GPG_RECIPIENTS=()
+SQFS_FILE=""
+BUNDLE_TMP=""
+VERIFY_BUNDLE=""
+IMAGE_PART=""
+KEY_PART=""
+HEADER_PART=""
+PUBLISHED_FILES=()
+MAPPER_NAME=""
+LUKS_OPEN=0
+COMMITTED=0
 
 timestamp() {
     date '+%Y-%m-%d %H:%M:%S'
@@ -162,17 +169,50 @@ die() {
     exit 1
 }
 
+remove_path() {
+    local path="$1"
+    [[ -n "$path" && -e "$path" ]] || return 0
+    if [[ -n "$PASSWORD" ]]; then
+        printf '%s\n' "$PASSWORD" |
+            sudo --stdin --prompt='' -- rm -f -- "$path" >/dev/null 2>&1 ||
+            sudo --non-interactive -- rm -f -- "$path" >/dev/null 2>&1 ||
+            rm -f -- "$path" 2>/dev/null || true
+    else
+        rm -f -- "$path" 2>/dev/null || true
+    fi
+}
+
+close_mapper() {
+    local mapper="$1"
+    [[ -n "$mapper" ]] || return 0
+    if [[ -n "$PASSWORD" ]]; then
+        printf '%s\n' "$PASSWORD" |
+            sudo --stdin --prompt='' -- cryptsetup close "$mapper" >/dev/null 2>&1 ||
+            sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1 || true
+    else
+        sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1 || true
+    fi
+}
+
 cleanup() {
     local rc=$?
+    local f
     trap - EXIT INT TERM HUP
 
     abort_progress
-    if [[ -n "$NEW_PART" && -e "$NEW_PART" ]]; then
-        rm -f -- "$NEW_PART" 2>/dev/null || true
+    if ((LUKS_OPEN)) && [[ -n "$MAPPER_NAME" ]]; then
+        close_mapper "$MAPPER_NAME"
+        LUKS_OPEN=0
+        MAPPER_NAME=""
     fi
-    if [[ -n "$MANIFEST_TMP" && -e "$MANIFEST_TMP" ]]; then
-        rm -f -- "$MANIFEST_TMP" 2>/dev/null || true
+    if ((COMMITTED == 0)); then
+        for f in "${PUBLISHED_FILES[@]}"; do
+            remove_path "$f"
+        done
     fi
+    for f in "$IMAGE_PART" "$KEY_PART" "$HEADER_PART" "$MANIFEST_TMP"; do
+        remove_path "$f"
+    done
     if [[ -n "$STAGING_DIR" && -e "$STAGING_DIR" ]]; then
         if [[ -n "$PASSWORD" ]]; then
             printf '%s\n' "$PASSWORD" |
@@ -204,8 +244,13 @@ usage() {
 Usage: repack_backup.sh [OPTIONS] [DIRECTORY]
 
 Repack a full system archive and its incremental archives described in
-manifest.txt into one new full archive. Old chain files and .snar are deleted
-only after the new archive is created and verified.
+manifest.txt into one mountable SquashFS image inside a LUKS2 container.
+Creates:
+  backup_system_..._full.squashfs.luks.img
+  backup_system_..._full.squashfs.key.gpg
+  backup_system_..._full.squashfs.luks-header
+Old chain files and .snar are deleted only after the new image is created
+and verified.
 
 DIRECTORY defaults to the current directory (usually .../YYYY.MM/system).
 
@@ -216,11 +261,11 @@ Environment:
   BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
                         fingerprints; default: Backup Key <backup@localhost>);
-                        archive can be decrypted by any of them
-  ZSTD_SYSTEM_LEVEL     zstd level for the new archive (default: 19)
-  ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
-  BACKUP_SKIP_VERIFY=1  Skip decrypt verification of the new archive
-  BACKUP_PROGRESS=0     Disable the current-file tar progress line
+                        the key bundle can be decrypted by any of them
+  BACKUP_SKIP_VERIFY=1  Skip decrypting the key bundle and mounting the new
+                        LUKS image for verification
+  BACKUP_PROGRESS=0     Disable the current-file tar progress line while
+                        extracting the old chain
   NO_COLOR=1            Disable colored log prefixes in interactive terminals
 EOF
 }
@@ -269,7 +314,7 @@ require_command() {
 
 check_dependencies() {
     local cmd
-    for cmd in date realpath mktemp mkfifo cp mv rm chmod mkdir sync stat sha256sum; do
+    for cmd in date realpath mktemp mkfifo cp mv rm chmod chown mkdir sync stat sha256sum truncate dd od tr cmp; do
         require_command "$cmd" coreutils
     done
     require_command awk gawk
@@ -279,6 +324,9 @@ check_dependencies() {
     require_command gpg gnupg
     require_command sudo sudo
     require_command bash bash
+    require_command mksquashfs squashfs-tools
+    require_command unsquashfs squashfs-tools
+    require_command cryptsetup cryptsetup
 }
 
 gpg_encryption_fpr() {
@@ -342,6 +390,17 @@ resolve_gpg_keys() {
     done
 }
 
+gpg_secret_recipient_available() {
+    local fpr
+    ((${#GPG_RECIPIENTS[@]})) || return 1
+    for fpr in "${GPG_RECIPIENTS[@]}"; do
+        if [[ -n "$(gpg_encryption_fpr "$fpr" secret)" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 get_sudo_password() {
     PASSWORD=""
     if ! IFS= read -rsp "Password for sudo: " -t 30 PASSWORD; then
@@ -389,6 +448,9 @@ load_and_verify_manifest() {
         line_no=$((line_no + 1))
         [[ -z "${type:-}" || "$type" == \#* ]] && continue
 
+        if [[ "$type" == "image" || "$type" == "key" || "$type" == "header" ]]; then
+            die "Directory is already repacked (manifest describes a SquashFS/LUKS image): ${mpath}"
+        fi
         if [[ "$type" != "full" && "$type" != "inc" ]]; then
             die "Invalid manifest entry type on line ${line_no}: ${type}"
         fi
@@ -450,21 +512,38 @@ load_and_verify_manifest() {
     fi
 }
 
-write_manifest_full() {
-    local mpath="${TARGET_DIR}/manifest.txt"
-    local filename="$1"
-    local created="$2"
-    local size="$3"
-    local sha="$4"
+write_manifest_image() {
+    local created="$1"
+    local image_name="$2" image_size="$3" image_sha="$4"
+    local key_name="$5" key_size="$6" key_sha="$7"
+    local header_name="$8" header_size="$9" header_sha="${10}"
     local header=$'# type\tfilename\tcreated\tsize_bytes\tsha256'
 
     MANIFEST_TMP="$(mktemp "${TARGET_DIR}/.manifest.XXXXXX")" || die "Cannot create temporary manifest"
     {
         printf '%s\n' "$header"
-        printf '%s\t%s\t%s\t%s\t%s\n' "full" "$filename" "$created" "$size" "$sha"
+        printf '%s\t%s\t%s\t%s\t%s\n' "image" "$image_name" "$created" "$image_size" "$image_sha"
+        printf '%s\t%s\t%s\t%s\t%s\n' "key" "$key_name" "$created" "$key_size" "$key_sha"
+        printf '%s\t%s\t%s\t%s\t%s\n' "header" "$header_name" "$created" "$header_size" "$header_sha"
     } > "$MANIFEST_TMP" || die "Cannot write temporary manifest"
-    mv -f -- "$MANIFEST_TMP" "$mpath" || die "Cannot replace manifest: $mpath"
+}
+
+commit_manifest() {
+    local mpath="${TARGET_DIR}/manifest.txt"
+
+    # Block signals while swapping the manifest: it is the commit point.
+    trap '' INT TERM HUP
+    if ! mv -f -- "$MANIFEST_TMP" "$mpath"; then
+        trap 'handle_signal INT 130' INT
+        trap 'handle_signal TERM 143' TERM
+        trap 'handle_signal HUP 129' HUP
+        die "Cannot replace manifest: $mpath"
+    fi
     MANIFEST_TMP=""
+    COMMITTED=1
+    trap 'handle_signal INT 130' INT
+    trap 'handle_signal TERM 143' TERM
+    trap 'handle_signal HUP 129' HUP
     sync "$mpath" 2>/dev/null || true
 }
 
@@ -480,6 +559,175 @@ remove_snar_files() {
         fi
     done < <(find "$TARGET_DIR" -maxdepth 1 -type f -name '*.snar' -print0)
     ((found == 1)) || log_info "No .snar files found in $TARGET_DIR"
+    return 0
+}
+
+generate_luks_key() {
+    local hex
+    hex="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    [[ "$hex" =~ ^[0-9a-f]{64}$ ]] || {
+        log_error "Failed to generate random LUKS key"
+        return 1
+    }
+    printf '%s' "$hex"
+}
+
+write_key_bundle() {
+    local out="$1"
+    local created="$2"
+    local image_name="$3" image_size="$4" image_sha="$5"
+    local luks_uuid="$6" key_hex="$7"
+
+    {
+        printf 'format=squashfs-luks-key-v1\n'
+        printf 'created=%s\n' "$created"
+        printf 'image=%s\n' "$image_name"
+        printf 'image_size=%s\n' "$image_size"
+        printf 'image_sha256=%s\n' "$image_sha"
+        printf 'luks_uuid=%s\n' "$luks_uuid"
+        printf 'key_hex=%s\n' "$key_hex"
+    } > "$out" || return 1
+    chmod 600 -- "$out" || return 1
+    return 0
+}
+
+build_squashfs() {
+    local src="$1" out="$2" log="$3"
+    local -a opts=(-noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs -no-progress)
+
+    if ! sudo --non-interactive -- mksquashfs "$src" "$out" "${opts[@]}" >"$log" 2>&1; then
+        if [[ -s "$log" ]]; then
+            cat -- "$log" >&2
+        fi
+        log_error "Failed to create SquashFS image"
+        return 1
+    fi
+    if ! sudo --non-interactive -- chown "$(id -u):$(id -g)" "$out" >/dev/null 2>&1; then
+        log_error "Failed to set ownership of SquashFS image: $out"
+        return 1
+    fi
+    chmod 600 -- "$out" || return 1
+    if ! unsquashfs -s "$out" >/dev/null 2>&1; then
+        log_error "SquashFS verification failed: $out"
+        return 1
+    fi
+    return 0
+}
+
+create_luks_image() {
+    local sqfs="$1" image="$2" key_hex="$3" mapper="$4"
+    local sqfs_size padded image_size
+    sqfs_size="$(stat -c '%s' -- "$sqfs")" || return 1
+    [[ "$sqfs_size" =~ ^[0-9]+$ && "$sqfs_size" -gt 0 ]] || {
+        log_error "Invalid SquashFS image size: $sqfs"
+        return 1
+    }
+    padded=$(( (sqfs_size + 4095) / 4096 * 4096 ))
+    image_size=$(( 16 * 1024 * 1024 + padded ))
+
+    truncate -s "$image_size" -- "$image" || return 1
+    chmod 600 -- "$image" || return 1
+    sudo_validate || return 1
+
+    if ! printf '%s' "$key_hex" | sudo --non-interactive -- cryptsetup luksFormat \
+        --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 \
+        --pbkdf argon2id --key-file - "$image"; then
+        log_error "Failed to format LUKS2 container: $image"
+        return 1
+    fi
+    MAPPER_NAME="$mapper"
+    if ! printf '%s' "$key_hex" | sudo --non-interactive -- cryptsetup open \
+        --key-file - "$image" "$mapper"; then
+        log_error "Failed to open LUKS2 container: $image"
+        return 1
+    fi
+    LUKS_OPEN=1
+    if ! sudo --non-interactive -- dd if="$sqfs" of="/dev/mapper/$mapper" \
+        bs=4M status=none conv=fsync; then
+        log_error "Failed to write SquashFS into LUKS2 container"
+        return 1
+    fi
+    if ! sudo --non-interactive -- cryptsetup close "$mapper"; then
+        log_error "Failed to close LUKS2 mapper: $mapper"
+        return 1
+    fi
+    LUKS_OPEN=0
+    MAPPER_NAME=""
+    sync "$image" 2>/dev/null || true
+    return 0
+}
+
+create_header_backup() {
+    local image="$1" header="$2" key_hex="$3"
+    sudo_validate || return 1
+    if ! sudo --non-interactive -- cryptsetup luksHeaderBackup "$image" \
+        --header-backup-file "$header"; then
+        log_error "Failed to back up LUKS2 header: $header"
+        return 1
+    fi
+    if ! sudo --non-interactive -- chown "$(id -u):$(id -g)" "$header" >/dev/null 2>&1; then
+        log_error "Failed to set ownership of LUKS2 header backup: $header"
+        return 1
+    fi
+    chmod 600 -- "$header" || return 1
+    [[ -s "$header" ]] || {
+        log_error "LUKS2 header backup is empty: $header"
+        return 1
+    }
+    if ! printf '%s' "$key_hex" | sudo --non-interactive -- cryptsetup open \
+        --test-passphrase --header "$header" --key-file - "$image" >/dev/null 2>&1; then
+        log_error "LUKS2 header backup cannot unlock the image: $header"
+        return 1
+    fi
+    return 0
+}
+
+verify_luks_image() {
+    local image="$1" key_hex="$2" key_part="$3" bundle="$4" mapper="$5"
+
+    if [[ "$BACKUP_SKIP_VERIFY" == "1" ]]; then
+        if ! printf '%s' "$key_hex" | sudo --non-interactive -- cryptsetup open \
+            --test-passphrase --key-file - "$image" >/dev/null 2>&1; then
+            log_error "LUKS key does not unlock the new image: $image"
+            return 1
+        fi
+        log_info "Skipping key bundle decrypt and LUKS mount verification (BACKUP_SKIP_VERIFY=1)"
+        return 0
+    fi
+
+    VERIFY_BUNDLE="${STAGING_DIR}/verify-bundle.txt"
+    if ! gpg --quiet --decrypt "$key_part" > "$VERIFY_BUNDLE"; then
+        log_error "Failed to decrypt new key bundle for verification: $key_part"
+        return 1
+    fi
+    chmod 600 -- "$VERIFY_BUNDLE" 2>/dev/null || true
+    if ! cmp -s -- "$bundle" "$VERIFY_BUNDLE"; then
+        log_error "Decrypted key bundle does not match the generated bundle"
+        return 1
+    fi
+
+    if ! printf '%s' "$key_hex" | sudo --non-interactive -- cryptsetup open \
+        --readonly --key-file - "$image" "$mapper"; then
+        log_error "Failed to open new LUKS image for verification (device-mapper unavailable? set BACKUP_SKIP_VERIFY=1): $image"
+        return 1
+    fi
+    LUKS_OPEN=1
+    MAPPER_NAME="$mapper"
+    if ! sudo --non-interactive -- unsquashfs -s "/dev/mapper/$mapper" >/dev/null 2>&1; then
+        log_error "SquashFS verification inside the new LUKS image failed"
+        return 1
+    fi
+    if ! sudo --non-interactive -- unsquashfs -ll "/dev/mapper/$mapper" >/dev/null 2>&1; then
+        log_error "SquashFS listing verification inside the new LUKS image failed"
+        return 1
+    fi
+    if ! sudo --non-interactive -- cryptsetup close "$mapper"; then
+        log_error "Failed to close LUKS2 mapper after verification: $mapper"
+        return 1
+    fi
+    LUKS_OPEN=0
+    MAPPER_NAME=""
+    log_info "Verified LUKS2 image and SquashFS filesystem"
     return 0
 }
 
@@ -507,6 +755,9 @@ main() {
 
     check_dependencies
     resolve_gpg_keys
+    if [[ "$BACKUP_SKIP_VERIFY" != "1" ]] && ! gpg_secret_recipient_available; then
+        die "No recipient GPG key has a usable secret key for key bundle verification (import the private key or set BACKUP_SKIP_VERIFY=1)"
+    fi
     load_and_verify_manifest
 
     local full_count=0
@@ -558,72 +809,109 @@ main() {
         fi
     done
 
-    local repack_datetime new_name new_final
+    local repack_datetime base image_name key_name header_name
+    local image_final key_final header_final
+    local image_size image_sha key_size key_sha header_size header_sha
+    local luks_uuid key_hex mapper
     repack_datetime="$(date '+%Y.%m.%d-%H%M%S')"
-    new_name="backup_system_${repack_datetime}_full.tar.zst.gpg"
-    new_final="${TARGET_DIR}/${new_name}"
-    [[ -e "$new_final" ]] && die "New archive already exists: $new_final"
-    NEW_PART="${TARGET_DIR}/.${new_name}.part"
+    base="backup_system_${repack_datetime}_full.squashfs"
+    image_name="${base}.luks.img"
+    key_name="${base}.key.gpg"
+    header_name="${base}.luks-header"
+    image_final="${TARGET_DIR}/${image_name}"
+    key_final="${TARGET_DIR}/${key_name}"
+    header_final="${TARGET_DIR}/${header_name}"
 
-    log_info "Creating new full archive: $new_final"
+    local final_path
+    for final_path in "$image_final" "$key_final" "$header_final"; do
+        [[ -e "$final_path" ]] && die "New archive already exists: $final_path"
+    done
+
+    IMAGE_PART="${TARGET_DIR}/.${image_name}.part"
+    KEY_PART="${TARGET_DIR}/.${key_name}.part"
+    HEADER_PART="${TARGET_DIR}/.${header_name}.part"
+    SQFS_FILE="${STAGING_DIR}/${base}.squashfs"
+    BUNDLE_TMP="${STAGING_DIR}/key-bundle.txt"
+    local mksq_log="${STAGING_DIR}/mksquashfs.log"
+    mapper="backup-repack-$$"
+
+    log_info "Building SquashFS image: ${image_name}"
     sudo_validate || die "sudo authentication failed"
+    build_squashfs "$extract_dir" "$SQFS_FILE" "$mksq_log" ||
+        die "Failed to create SquashFS image"
 
-    local -a create_opts=() recipient_args=()
+    key_hex="$(generate_luks_key)" || die "Failed to generate LUKS key"
+    [[ "$key_hex" =~ ^[0-9a-f]{64}$ ]] || die "Generated LUKS key has invalid format"
+
+    log_info "Creating LUKS2 image: ${image_final}"
+    create_luks_image "$SQFS_FILE" "$IMAGE_PART" "$key_hex" "$mapper" ||
+        die "Failed to create LUKS2 image"
+
+    log_info "Backing up LUKS2 header..."
+    create_header_backup "$IMAGE_PART" "$HEADER_PART" "$key_hex" ||
+        die "Failed to back up LUKS2 header"
+
+    luks_uuid="$(sudo --non-interactive -- cryptsetup luksUUID "$IMAGE_PART")" ||
+        die "Cannot read LUKS2 UUID"
+    luks_uuid="${luks_uuid//$'\r'/}"
+    luks_uuid="${luks_uuid//$'\n'/}"
+    [[ -n "$luks_uuid" ]] || die "Empty LUKS2 UUID for ${IMAGE_PART}"
+
+    image_size="$(stat -c '%s' -- "$IMAGE_PART")" || die "Cannot get size of LUKS2 image"
+    image_sha="$(sha256_of_file "$IMAGE_PART")" || die "Cannot compute sha256 of LUKS2 image"
+    header_size="$(stat -c '%s' -- "$HEADER_PART")" || die "Cannot get size of LUKS2 header backup"
+    header_sha="$(sha256_of_file "$HEADER_PART")" || die "Cannot compute sha256 of LUKS2 header backup"
+
+    write_key_bundle "$BUNDLE_TMP" "$repack_datetime" \
+        "$image_name" "$image_size" "$image_sha" \
+        "$luks_uuid" "$key_hex" ||
+        die "Failed to write key bundle"
+
+    local -a recipient_args=()
     local fpr
     for fpr in "${GPG_RECIPIENTS[@]}"; do
         recipient_args+=(--recipient "$fpr")
     done
-    tar_err_log="${STAGING_DIR}/tar.stderr"
-    : > "$tar_err_log"
-    if start_progress "${STAGING_DIR}/create-progress.fifo" "Archiving"; then
-        create_opts=(--verbose "--index-file=$PROGRESS_FIFO")
+    log_info "Encrypting key bundle for ${#GPG_RECIPIENTS[@]} GPG recipient(s)..."
+    if ! gpg --batch --yes --quiet --trust-model always \
+        --encrypt "${recipient_args[@]}" \
+        --compress-algo=none \
+        --output "$KEY_PART" < "$BUNDLE_TMP"; then
+        die "Failed to encrypt key bundle"
     fi
-    set +e
-    sudo --non-interactive -- tar \
-        --create --numeric-owner \
-        --xattrs --xattrs-include='*' --acls --sparse \
-        "${create_opts[@]}" \
-        -C "$extract_dir" -f - . 2>"$tar_err_log" |
-        zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
-        gpg --batch --yes --trust-model always \
-            --encrypt "${recipient_args[@]}" \
-            --compress-algo=none \
-            --output "$NEW_PART"
-    local -a create_ps=("${PIPESTATUS[@]}")
-    stop_progress
-    set -e
-    if [[ -s "$tar_err_log" ]]; then
-        if ! cat -- "$tar_err_log" >&2; then
-            log_warn "Failed to read tar stderr log: $tar_err_log"
-        fi
-    fi
-    if ((${create_ps[0]:-1} != 0 || ${create_ps[1]:-1} != 0 || ${create_ps[2]:-1} != 0)); then
-        die "Failed to create new full archive (tar/sudo=${create_ps[0]:-1}, zstd=${create_ps[1]:-1}, gpg=${create_ps[2]:-1})"
-    fi
+    chmod 600 -- "$KEY_PART" || die "Cannot set permissions on key bundle"
+    [[ -s "$KEY_PART" ]] || die "Encrypted key bundle is empty: $KEY_PART"
 
-    if [[ "$BACKUP_SKIP_VERIFY" != "1" ]]; then
-        log_info "Verifying new archive (GnuPG may ask for the key passphrase)..."
-        set +e
-        gpg --quiet --decrypt "$NEW_PART" | zstd --test --quiet
-        local -a verify_ps=("${PIPESTATUS[@]}")
-        set -e
-        if ((${verify_ps[0]:-1} != 0 || ${verify_ps[1]:-1} != 0)); then
-            die "Verification of new archive failed (gpg=${verify_ps[0]:-1}, zstd=${verify_ps[1]:-1})"
-        fi
-    fi
+    key_size="$(stat -c '%s' -- "$KEY_PART")" || die "Cannot get size of key bundle"
+    key_sha="$(sha256_of_file "$KEY_PART")" || die "Cannot compute sha256 of key bundle"
 
-    if [[ -e "$new_final" ]]; then
-        die "New archive already exists: $new_final"
-    fi
-    mv -f -- "$NEW_PART" "$new_final" || die "Cannot move new archive to final path: $new_final"
-    NEW_PART=""
-    sync "$new_final" 2>/dev/null || log_warn "sync failed for $new_final"
+    log_info "Verifying new LUKS2 image..."
+    verify_luks_image "$IMAGE_PART" "$key_hex" "$KEY_PART" "$BUNDLE_TMP" "$mapper" ||
+        die "Verification of new LUKS2 image failed"
 
-    local new_size new_sha
-    new_size="$(stat -c '%s' -- "$new_final")" || die "Cannot get size of $new_final"
-    new_sha="$(sha256_of_file "$new_final")" || die "Cannot compute sha256 of $new_final"
-    [[ -n "$new_sha" ]] || die "Empty sha256 for $new_final"
-    write_manifest_full "$new_name" "$repack_datetime" "$new_size" "$new_sha"
+    for final_path in "$image_final" "$key_final" "$header_final"; do
+        [[ -e "$final_path" ]] && die "New archive already exists: $final_path"
+    done
+
+    mv -f -- "$IMAGE_PART" "$image_final" || die "Cannot move LUKS2 image to final path: $image_final"
+    IMAGE_PART=""
+    PUBLISHED_FILES+=("$image_final")
+    mv -f -- "$KEY_PART" "$key_final" || die "Cannot move key bundle to final path: $key_final"
+    KEY_PART=""
+    PUBLISHED_FILES+=("$key_final")
+    mv -f -- "$HEADER_PART" "$header_final" || die "Cannot move LUKS2 header backup to final path: $header_final"
+    HEADER_PART=""
+    PUBLISHED_FILES+=("$header_final")
+
+    sync "$image_final" 2>/dev/null || log_warn "sync failed for $image_final"
+    sync "$key_final" 2>/dev/null || log_warn "sync failed for $key_final"
+    sync "$header_final" 2>/dev/null || log_warn "sync failed for $header_final"
+
+    write_manifest_image "$repack_datetime" \
+        "$image_name" "$image_size" "$image_sha" \
+        "$key_name" "$key_size" "$key_sha" \
+        "$header_name" "$header_size" "$header_sha"
+    commit_manifest
 
     local delete_failed=0
     local old_file
@@ -638,7 +926,7 @@ main() {
         delete_failed=1
     fi
 
-    log_info "Done: ${new_final} (${new_size} bytes, removed ${#MANIFEST_FILES[@]} old archive(s))"
+    log_info "Done: ${image_final} (${image_size} bytes, removed ${#MANIFEST_FILES[@]} old archive(s))"
     if ((delete_failed)); then
         log_error "Some old files could not be removed; see warnings above"
         return 1
