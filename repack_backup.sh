@@ -314,6 +314,12 @@ parse_args() {
     fi
 }
 
+require_config_value() {
+    local name="$1"
+    [[ -n "${!name:-}" ]] ||
+        die "Required setting '$name' is missing (set it in ${BACKUP_CONFIG} or environment)"
+}
+
 load_config() {
     local var
     local -a keys=(BACKUP_DIR BACKUP_GPG_KEYS)
@@ -338,8 +344,8 @@ load_config() {
         fi
     done
 
-    [[ -n "${BACKUP_DIR:-}" ]] ||
-        die "BACKUP_DIR is not configured in ${BACKUP_CONFIG} or environment"
+    require_config_value BACKUP_DIR
+    require_config_value BACKUP_GPG_KEYS
 }
 
 require_command() {

@@ -137,7 +137,7 @@ assert_not_contains() {
 assert_no_residue() {
     local root="$1" msg="$2"
     local found
-    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' \) -print -quit 2>/dev/null || true)"
+    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' -o -name '.help.md.*' \) -print -quit 2>/dev/null || true)"
     if [[ -z "$found" ]]; then
         pass "$msg"
     else
@@ -958,8 +958,10 @@ EOF
     assert_status 0 "$rc" "create uses settings from BACKUP_CONFIG"
     assert_file_exists "$T/config-backup/$mnow/system/manifest.txt" \
         "config BACKUP_DIR is used for backup root"
+    assert_true "help.md is copied into backup directory" \
+        cmp -s "$REPO_DIR/help.md" "$T/config-backup/$mnow/system/help.md"
     assert_file_missing "$T/config-backup/$mnow/system/help.txt" \
-        "help.txt is not copied into backup directory"
+        "old help.txt name is not created"
     assert_file_missing "$T/config-backup/$mnow/system/repack_backup.sh" \
         "repack_backup.sh is not copied into backup directory"
     assert_file_missing "$T/config-backup/$mnow/system/restore_backup.sh" \
@@ -978,6 +980,45 @@ EOF
     rc=$?
     assert_status 1 "$rc" "create fails when config file is missing"
     assert_contains "$out" "Config file not found" "missing config error is reported"
+
+    grep -v '^BACKUP_DIR=' "$conf" > "$T/no-dir.conf"
+    env -u BACKUP_DIR BACKUP_CONFIG="$T/no-dir.conf" \
+        "$CREATE" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create fails when required BACKUP_DIR is missing"
+    assert_contains "$out" "Required setting 'BACKUP_DIR' is missing" \
+        "missing BACKUP_DIR error names the setting"
+
+    grep -v '^BACKUP_GPG_KEYS=' "$conf" > "$T/no-gpg.conf"
+    env -u BACKUP_GPG_KEYS BACKUP_CONFIG="$T/no-gpg.conf" \
+        "$CREATE" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create fails when required BACKUP_GPG_KEYS is missing"
+    assert_contains "$out" "Required setting 'BACKUP_GPG_KEYS' is missing" \
+        "missing BACKUP_GPG_KEYS error names the setting"
+
+    grep -v '^INCLUDE_LIST=' "$conf" > "$T/no-include.conf"
+    env -u INCLUDE_LIST BACKUP_CONFIG="$T/no-include.conf" \
+        "$CREATE" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create fails when required INCLUDE_LIST is missing"
+    assert_contains "$out" "Required setting 'INCLUDE_LIST' is missing" \
+        "missing INCLUDE_LIST error names the setting"
+
+    sed 's/^ZSTD_SYSTEM_LEVEL=.*/ZSTD_SYSTEM_LEVEL=abc/' "$conf" > "$T/bad-level.conf"
+    env -u ZSTD_SYSTEM_LEVEL BACKUP_CONFIG="$T/bad-level.conf" \
+        "$CREATE" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "create rejects non-numeric ZSTD_SYSTEM_LEVEL"
+    assert_contains "$out" "Setting 'ZSTD_SYSTEM_LEVEL' must be a non-negative integer" \
+        "invalid numeric setting error is reported"
+
+    env -u BACKUP_GPG_KEYS BACKUP_CONFIG="$T/no-gpg.conf" \
+        "$REPACK" "$T" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "repack fails when required BACKUP_GPG_KEYS is missing"
+    assert_contains "$out" "Required setting 'BACKUP_GPG_KEYS' is missing" \
+        "repack missing BACKUP_GPG_KEYS error names the setting"
 
     env BACKUP_CONFIG="$T/missing.conf" "$CREATE" --help >"$out" 2>&1
     rc=$?
@@ -1215,7 +1256,9 @@ EOF
 
     snar="$system_dir/backup_system_${mnow}.snar"
     assert_file_exists "$snar" ".snar file created"
-    assert_file_missing "$system_dir/help.txt" "help.txt is not copied to system backup directory"
+    assert_true "help.md is copied to system backup directory" \
+        cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
+    assert_file_missing "$system_dir/help.txt" "old help.txt name is not copied"
     assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is not copied to system backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is not copied to system backup directory"
 
@@ -1248,11 +1291,12 @@ EOF
     assert_not_contains "$T/full.list" "excluded.me" "full archive respects exclude list"
     assert_not_contains "$T/full.list" "not-there.txt" "missing include is not present in archive"
 
-    # Second run: incremental changes.
+    # Second run: incremental changes and refresh of help.md.
     printf 'keep-v2\n' > "$D/keep.txt"
     rm -f -- "$D/tree/remove-me.txt"
     printf 'new-file\n' > "$D/tree/new.txt"
     printf 'w3\n' > "$D/wild/w3.dat"
+    printf 'STALE\n' > "$system_dir/help.md"
     snar_sha_before="$(sha256sum -- "$snar" | awk '{print $1}')"
     sleep 1
 
@@ -1274,7 +1318,8 @@ EOF
     else
         fail "incremental archive name uses DATETIME with seconds" "got $(basename -- "$old_inc")"
     fi
-    assert_file_missing "$system_dir/help.txt" "help.txt is still not copied on incremental run"
+    assert_true "help.md is refreshed on every run" \
+        cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
     assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is still not copied on incremental run"
     assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is still not copied on incremental run"
     assert_true ".snar is updated after incremental backup" \
@@ -1409,6 +1454,8 @@ test_incus_success_after_failure() {
     run_create "$out" --only incus
     rc=$?
     assert_status 0 "$rc" "incus-only backup succeeds"
+    assert_true "help.md is copied to incus backup directory" \
+        cmp -s "$REPO_DIR/help.md" "$incus_dir/help.md"
     assert_contains "$out" "Incus backup completed successfully" "incus backup logs success"
     assert_contains "$out" "Incus:  OK" "summary reports incus success"
     assert_contains "$out" "System: skipped (--only)" "summary reports system skipped"
@@ -1955,7 +2002,8 @@ EOF
     else
         fail "repack manifest header row is readable"
     fi
-    assert_file_missing "$system_dir/help.txt" "repack does not add help.txt to backup directory"
+    assert_true "help.md remains in system backup directory" \
+        cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
     assert_file_missing "$system_dir/repack_backup.sh" "repack script is not copied into backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore script is not copied into backup directory"
 

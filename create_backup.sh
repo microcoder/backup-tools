@@ -305,6 +305,18 @@ parse_args() {
     fi
 }
 
+require_config_value() {
+    local name="$1"
+    [[ -n "${!name:-}" ]] ||
+        die "Required setting '$name' is missing (set it in ${BACKUP_CONFIG} or environment)"
+}
+
+require_config_uint() {
+    local name="$1"
+    [[ "${!name:-}" =~ ^[0-9]+$ ]] ||
+        die "Setting '$name' must be a non-negative integer (got '${!name:-}')"
+}
+
 load_config() {
     local var
     local -a keys=(
@@ -332,8 +344,18 @@ load_config() {
         fi
     done
 
-    [[ -n "${BACKUP_DIR:-}" ]] ||
-        die "BACKUP_DIR is not configured in ${BACKUP_CONFIG} or environment"
+    require_config_value BACKUP_DIR
+    require_config_uint BACKUP_MIN_FREE_MB
+    require_config_uint ZSTD_THREADS
+    if ((RUN_SYSTEM)); then
+        require_config_value BACKUP_GPG_KEYS
+        require_config_value INCLUDE_LIST
+        require_config_value EXCLUDE_LIST
+        require_config_uint ZSTD_SYSTEM_LEVEL
+    fi
+    if ((RUN_INCUS)); then
+        require_config_uint ZSTD_INCUS_LEVEL
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -370,6 +392,8 @@ check_dependencies() {
 }
 
 validate_files() {
+    [[ -f "${SCRIPT_DIR}/help.md" && -r "${SCRIPT_DIR}/help.md" ]] ||
+        die "Help file not found: ${SCRIPT_DIR}/help.md"
     if ((RUN_SYSTEM)); then
         [[ -f "$INCLUDE_LIST" && -r "$INCLUDE_LIST" ]] || die "Include list not found or unreadable: $INCLUDE_LIST"
         [[ -f "$EXCLUDE_LIST" && -r "$EXCLUDE_LIST" ]] || die "Exclude list not found or unreadable: $EXCLUDE_LIST"
@@ -610,6 +634,20 @@ expand_include_list() {
     done < "$input"
 }
 
+copy_help_file() {
+    local dir="$1"
+    local tmp
+    tmp="$(mktemp "${dir}/.help.md.XXXXXX")" || return 1
+    PART_FILES+=("$tmp")
+    if cp -f -- "${SCRIPT_DIR}/help.md" "$tmp" &&
+        chmod 644 -- "$tmp" &&
+        mv -f -- "$tmp" "${dir}/help.md"; then
+        return 0
+    fi
+    log_error "Failed to copy help.md to $dir"
+    return 1
+}
+
 manifest_path() {
     printf '%s/manifest.txt\n' "$1"
 }
@@ -671,6 +709,7 @@ backup_system() {
         log_error "Cannot create system backup directory: $system_dir"
         return 1
     }
+    copy_help_file "$system_dir" || return 1
 
     work_dir="$(mktemp -d "${BACKUP_DIR}/.tmp-system-XXXXXX")" || {
         log_error "Cannot create temporary directory under $BACKUP_DIR"
@@ -897,6 +936,7 @@ backup_incus() {
         log_error "Cannot create Incus backup directory: $containers_dir"
         return 1
     fi
+    copy_help_file "$incus_dir" || return 1
 
     work_dir="$(mktemp -d "${incus_dir}/.tmp-incus-XXXXXX")" || {
         log_error "Cannot create temporary directory under $incus_dir"
@@ -1086,6 +1126,7 @@ print_dry_run() {
     fi
     if ((RUN_SYSTEM)); then
         log_info "System: would create ${archive_type} archive ${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}_${archive_type}.tar.zst.gpg"
+        log_info "System: would copy help.md to ${BACKUP_DIR_SYSTEM}"
     else
         log_info "System: skipped (--only)"
     fi
