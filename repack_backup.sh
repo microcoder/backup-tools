@@ -7,9 +7,6 @@ umask 077
 # Configuration (can be overridden through environment variables)
 # ---------------------------------------------------------------------------
 BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
-GPG_KEY_UID="${BACKUP_GPG_UID:-Backup Key <backup@localhost>}"
-GPG_KEY_FPRS=()
-GPG_RECIPIENT_ARGS=()
 ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
 ZSTD_THREADS="${ZSTD_THREADS:-0}"
 BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
@@ -22,6 +19,7 @@ NEW_PART=""
 MANIFEST_TMP=""
 PROGRESS_PID=""
 PROGRESS_FIFO=""
+GPG_RECIPIENTS=()
 
 timestamp() {
     date '+%Y-%m-%d %H:%M:%S'
@@ -216,9 +214,9 @@ Options:
 
 Environment:
   BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
-  BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
-                        fingerprints); archive can be decrypted by any of them
+                        fingerprints; default: Backup Key <backup@localhost>);
+                        archive can be decrypted by any of them
   ZSTD_SYSTEM_LEVEL     zstd level for the new archive (default: 19)
   ZSTD_THREADS          zstd threads, 0 = auto (default: 0)
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of the new archive
@@ -299,7 +297,7 @@ gpg_encryption_fpr() {
 }
 
 gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-$GPG_KEY_UID}"
+    local raw="${BACKUP_GPG_KEYS:-Backup Key <backup@localhost>}"
     local part
     local -a parts=()
     raw="${raw//$'\r'/}"
@@ -313,14 +311,13 @@ gpg_configured_key_refs() {
     return 0
 }
 
-resolve_gpg_key() {
+resolve_gpg_keys() {
     local -a refs=()
     local ref fpr existing dup=0
     mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_UID)"
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS)"
 
-    GPG_KEY_FPRS=()
-    GPG_RECIPIENT_ARGS=()
+    GPG_RECIPIENTS=()
 
     for ref in "${refs[@]}"; do
         fpr="$(gpg_encryption_fpr "$ref" public)"
@@ -328,8 +325,8 @@ resolve_gpg_key() {
             die "GPG key not found or has no encryption capability: $ref"
         fi
         dup=0
-        if ((${#GPG_KEY_FPRS[@]})); then
-            for existing in "${GPG_KEY_FPRS[@]}"; do
+        if ((${#GPG_RECIPIENTS[@]})); then
+            for existing in "${GPG_RECIPIENTS[@]}"; do
                 if [[ "$existing" == "$fpr" ]]; then
                     dup=1
                     break
@@ -340,8 +337,7 @@ resolve_gpg_key() {
             log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
             continue
         fi
-        GPG_KEY_FPRS+=("$fpr")
-        GPG_RECIPIENT_ARGS+=(--recipient "$fpr")
+        GPG_RECIPIENTS+=("$fpr")
         log_info "Using GPG key: ${ref} (${fpr})"
     done
 }
@@ -510,7 +506,7 @@ main() {
     [[ -w "$backup_real" ]] || die "BACKUP_DIR is not writable: $backup_real"
 
     check_dependencies
-    resolve_gpg_key
+    resolve_gpg_keys
     load_and_verify_manifest
 
     local full_count=0
@@ -572,7 +568,11 @@ main() {
     log_info "Creating new full archive: $new_final"
     sudo_validate || die "sudo authentication failed"
 
-    local -a create_opts=()
+    local -a create_opts=() recipient_args=()
+    local fpr
+    for fpr in "${GPG_RECIPIENTS[@]}"; do
+        recipient_args+=(--recipient "$fpr")
+    done
     tar_err_log="${STAGING_DIR}/tar.stderr"
     : > "$tar_err_log"
     if start_progress "${STAGING_DIR}/create-progress.fifo" "Archiving"; then
@@ -586,7 +586,7 @@ main() {
         -C "$extract_dir" -f - . 2>"$tar_err_log" |
         zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
         gpg --batch --yes --trust-model always \
-            --encrypt "${GPG_RECIPIENT_ARGS[@]}" \
+            --encrypt "${recipient_args[@]}" \
             --compress-algo=none \
             --output "$NEW_PART"
     local -a create_ps=("${PIPESTATUS[@]}")

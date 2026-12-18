@@ -11,9 +11,6 @@ SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 BACKUP_DIR="${BACKUP_DIR:-/mnt/data1/@archive/backups}"
 INCLUDE_LIST="${INCLUDE_LIST:-${SCRIPT_DIR}/include_list.txt}"
 EXCLUDE_LIST="${EXCLUDE_LIST:-${SCRIPT_DIR}/exclude_list.txt}"
-GPG_KEY_UID="${BACKUP_GPG_UID:-Backup Key <backup@localhost>}"
-GPG_KEY_FPRS=()
-GPG_RECIPIENT_ARGS=()
 ZSTD_SYSTEM_LEVEL="${ZSTD_SYSTEM_LEVEL:-19}"
 ZSTD_INCUS_LEVEL="${ZSTD_INCUS_LEVEL:-10}"
 ZSTD_THREADS="${ZSTD_THREADS:-0}"
@@ -44,6 +41,7 @@ LOCK_FILE=""
 LOCK_HELD=0
 PROGRESS_PID=""
 PROGRESS_FIFO=""
+GPG_RECIPIENTS=()
 
 # ---------------------------------------------------------------------------
 # Logging, progress and cleanup
@@ -249,9 +247,9 @@ Environment:
   BACKUP_DIR            Backup root (default: /mnt/data1/@archive/backups)
   INCLUDE_LIST          Path to system include list
   EXCLUDE_LIST          Path to system exclude list
-  BACKUP_GPG_UID        GPG key UID (default: Backup Key <backup@localhost>)
   BACKUP_GPG_KEYS       Comma-separated GPG recipients (UIDs, key IDs or
-                        fingerprints); archive can be decrypted by any of them
+                        fingerprints; default: Backup Key <backup@localhost>);
+                        archive can be decrypted by any of them
   INCUS_SOCKET          Optional Incus socket override for the incus CLI
                         (incus also honors INCUS_DIR; the socket path, including
                         unix.socket.user, is resolved by incus itself)
@@ -431,7 +429,7 @@ gpg_encryption_fpr() {
 }
 
 gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-$GPG_KEY_UID}"
+    local raw="${BACKUP_GPG_KEYS:-Backup Key <backup@localhost>}"
     local part
     local -a parts=()
     raw="${raw//$'\r'/}"
@@ -447,8 +445,8 @@ gpg_configured_key_refs() {
 
 gpg_secret_recipient_available() {
     local fpr
-    ((${#GPG_KEY_FPRS[@]})) || return 1
-    for fpr in "${GPG_KEY_FPRS[@]}"; do
+    ((${#GPG_RECIPIENTS[@]})) || return 1
+    for fpr in "${GPG_RECIPIENTS[@]}"; do
         if [[ -n "$(gpg_encryption_fpr "$fpr" secret)" ]]; then
             return 0
         fi
@@ -456,30 +454,29 @@ gpg_secret_recipient_available() {
     return 1
 }
 
-resolve_gpg_key() {
+resolve_gpg_keys() {
     local -a refs=()
-    local configured_override=0 ref fpr existing dup=0
+    local using_default=0 ref fpr existing dup=0
     local answer=""
     mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS/BACKUP_GPG_UID)"
-    [[ -n "${BACKUP_GPG_KEYS:-}" ]] && configured_override=1
+    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS)"
+    [[ -z "${BACKUP_GPG_KEYS:-}" ]] && using_default=1
 
-    GPG_KEY_FPRS=()
-    GPG_RECIPIENT_ARGS=()
+    GPG_RECIPIENTS=()
 
     for ref in "${refs[@]}"; do
         fpr="$(gpg_encryption_fpr "$ref" public)"
         if [[ -z "$fpr" ]]; then
             if ((DRY_RUN)); then
-                if ((configured_override)); then
-                    log_warn "GPG key not found or has no encryption capability: $ref (dry run: no key will be created)"
-                else
+                if ((using_default)); then
                     log_warn "GPG key not found or not encryption-capable: $ref (a real run would offer to create it)"
+                else
+                    log_warn "GPG key not found or has no encryption capability: $ref (dry run: no key will be created)"
                 fi
                 continue
             fi
             log_warn "GPG key not found or has no encryption capability: $ref"
-            if ((configured_override == 0)) && [[ "$ref" == "$GPG_KEY_UID" ]]; then
+            if ((using_default)); then
                 if [[ ! -t 0 ]]; then
                     die "GPG key '$ref' is missing; run the script interactively to create it"
                 fi
@@ -500,8 +497,8 @@ resolve_gpg_key() {
         fi
 
         dup=0
-        if ((${#GPG_KEY_FPRS[@]})); then
-            for existing in "${GPG_KEY_FPRS[@]}"; do
+        if ((${#GPG_RECIPIENTS[@]})); then
+            for existing in "${GPG_RECIPIENTS[@]}"; do
                 if [[ "$existing" == "$fpr" ]]; then
                     dup=1
                     break
@@ -512,12 +509,11 @@ resolve_gpg_key() {
             log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
             continue
         fi
-        GPG_KEY_FPRS+=("$fpr")
-        GPG_RECIPIENT_ARGS+=(--recipient "$fpr")
+        GPG_RECIPIENTS+=("$fpr")
         log_info "Using GPG key: ${ref} (${fpr})"
     done
 
-    if ((${#GPG_KEY_FPRS[@]} == 0)); then
+    if ((${#GPG_RECIPIENTS[@]} == 0)); then
         ((DRY_RUN)) && return 0
         die "No usable GPG recipient keys configured"
     fi
@@ -731,6 +727,12 @@ backup_system() {
         progress_fifo="$PROGRESS_FIFO"
     fi
 
+    local -a recipient_args=()
+    local fpr
+    for fpr in "${GPG_RECIPIENTS[@]}"; do
+        recipient_args+=(--recipient "$fpr")
+    done
+
     # Run tar inside sudo; map tar exit code 1 (warnings) to 10 so it can be
     # distinguished from sudo authentication failure (exit code 1).  The tar
     # stderr log is opened by this shell (not by root) so it stays readable
@@ -761,7 +763,7 @@ backup_system() {
             2>"$tar_err_log" |
         zstd --threads="$ZSTD_THREADS" "-${ZSTD_SYSTEM_LEVEL}" |
         gpg --batch --yes --trust-model always \
-            --encrypt "${GPG_RECIPIENT_ARGS[@]}" \
+            --encrypt "${recipient_args[@]}" \
             --compress-algo=none \
             --output "$part_archive"
     ps=("${PIPESTATUS[@]}")
@@ -1110,7 +1112,7 @@ main() {
 
     if ((DRY_RUN)); then
         if ((RUN_SYSTEM)); then
-            resolve_gpg_key
+            resolve_gpg_keys
         fi
         print_dry_run
         return 0
@@ -1127,7 +1129,7 @@ main() {
     LOCK_HELD=1
 
     if ((RUN_SYSTEM)); then
-        resolve_gpg_key
+        resolve_gpg_keys
     fi
 
     if ((RUN_INCUS)) && [[ "$ONLY" == "incus" ]] && ! command -v incus >/dev/null 2>&1; then
