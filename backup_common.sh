@@ -3,7 +3,28 @@
 
 : "${SCRIPT_DIR:?backup_common.sh: SCRIPT_DIR must be set before sourcing}"
 
-BACKUP_CONFIG="${BACKUP_CONFIG:-${SCRIPT_DIR}/backup.conf}"
+# Configuration search order:
+#   1. explicit BACKUP_CONFIG;
+#   2. backup.conf next to the scripts (running from source);
+#   3. /etc/backup-tools/backup.conf (installed package).
+BACKUP_SYSTEM_CONFIG="${BACKUP_SYSTEM_CONFIG:-/etc/backup-tools/backup.conf}"
+if [[ -z "${BACKUP_CONFIG:-}" ]]; then
+    if [[ -f "${SCRIPT_DIR}/backup.conf" ]]; then
+        BACKUP_CONFIG="${SCRIPT_DIR}/backup.conf"
+    elif [[ -f "$BACKUP_SYSTEM_CONFIG" ]]; then
+        BACKUP_CONFIG="$BACKUP_SYSTEM_CONFIG"
+    fi
+fi
+
+BACKUP_CONFIG_DIR=""
+if [[ -n "${BACKUP_CONFIG:-}" ]]; then
+    BACKUP_CONFIG_DIR="$(dirname -- "$BACKUP_CONFIG")"
+    if [[ -d "$BACKUP_CONFIG_DIR" ]]; then
+        BACKUP_CONFIG_DIR="$(cd -- "$BACKUP_CONFIG_DIR" && pwd)"
+    fi
+    export BACKUP_CONFIG BACKUP_CONFIG_DIR
+fi
+
 BACKUP_SKIP_VERIFY="${BACKUP_SKIP_VERIFY:-0}"
 
 # Keep a private descriptor for diagnostics so log messages are not swallowed
@@ -199,8 +220,11 @@ load_backup_config() {
         fi
     done
 
+    if [[ -z "${BACKUP_CONFIG:-}" ]]; then
+        die "Config file not found (set BACKUP_CONFIG, create backup.conf next to the scripts, or install /etc/backup-tools/backup.conf)"
+    fi
     if [[ ! -f "$BACKUP_CONFIG" || ! -r "$BACKUP_CONFIG" ]]; then
-        die "Config file not found or unreadable: $BACKUP_CONFIG (set BACKUP_CONFIG or create backup.conf next to the scripts)"
+        die "Config file not found or unreadable: $BACKUP_CONFIG (set BACKUP_CONFIG, create backup.conf next to the scripts, or install /etc/backup-tools/backup.conf)"
     fi
     # shellcheck source=/dev/null
     source "$BACKUP_CONFIG"

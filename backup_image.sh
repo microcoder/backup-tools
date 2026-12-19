@@ -130,6 +130,10 @@ Modes:
 Options:
   -h, --help            Show this help and exit
 
+Documentation:
+  /usr/share/doc/backup-tools/help.md (installed package)
+  help.md next to the scripts (source tree)
+
 Running without arguments prints this help. Examples:
   backup_image.sh --mount IMAGE /mnt/backup
   backup_image.sh --umount /mnt/backup

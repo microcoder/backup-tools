@@ -140,7 +140,7 @@ assert_not_contains() {
 assert_no_residue() {
     local root="$1" msg="$2"
     local found
-    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' -o -name '.help.md.*' \) -print -quit 2>/dev/null || true)"
+    found="$(find "$root" \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' \) -print -quit 2>/dev/null || true)"
     if [[ -z "$found" ]]; then
         pass "$msg"
     else
@@ -670,7 +670,7 @@ init_case() {
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
         FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL FAKE_IMAGE_VERIFY_AUTH_LOG \
-        2>/dev/null || true
+        BACKUP_CONFIG_DIR BACKUP_SYSTEM_CONFIG 2>/dev/null || true
 
     # Keep tests independent from the user's real backup.conf. Individual
     # tests override BACKUP_CONFIG when they need a different configuration.
@@ -950,6 +950,12 @@ test_help_and_arguments() {
     assert_contains "$out" "BACKUP_GPG_KEYS" "create help documents BACKUP_GPG_KEYS"
     assert_contains "$out" "BACKUP_CONFIG" "create help documents BACKUP_CONFIG"
     assert_contains "$out" "backup.conf" "create help mentions backup.conf"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "create help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "create help documents installed help path"
+    assert_contains "$out" "BACKUP_CONFIG_DIR" "create help documents BACKUP_CONFIG_DIR"
+    assert_not_contains "$out" "TOOLS_DIR" "create help does not use TOOLS_DIR"
     assert_not_contains "$out" "/mnt/data1/@archive/backups" \
         "create help does not hardcode BACKUP_DIR"
 
@@ -962,6 +968,10 @@ test_help_and_arguments() {
     assert_contains "$out" "--full" "system help documents --full"
     assert_contains "$out" "BACKUP_GPG_KEYS" "system help documents BACKUP_GPG_KEYS"
     assert_contains "$out" "BACKUP_CONFIG" "system help documents BACKUP_CONFIG"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "system help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "system help documents installed help path"
 
     "$CREATE_INCUS" --help >"$out" 2>&1
     rc=$?
@@ -970,6 +980,10 @@ test_help_and_arguments() {
         "incus script help shows its own usage"
     assert_contains "$out" "--dry-run" "incus help documents --dry-run"
     assert_contains "$out" "BACKUP_CONFIG" "incus help documents BACKUP_CONFIG"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "incus help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "incus help documents installed help path"
     assert_not_contains "$out" "BACKUP_GPG_KEYS" \
         "incus help does not suggest that GPG is required"
 
@@ -987,27 +1001,23 @@ test_help_and_arguments() {
         "help.md uses the current LUKS key bundle name"
     assert_not_contains "$REPO_DIR/help.md" "squashfs.luks-header" \
         "help.md uses the current LUKS header backup name"
-    assert_contains "$REPO_DIR/help.md" "help_image.md" \
-        "help.md lists the compact image help template"
+    assert_contains "$REPO_DIR/help.md" "backup-tools" \
+        "help.md names the backup-tools project"
+    assert_contains "$REPO_DIR/help.md" "/etc/backup-tools/backup.conf" \
+        "help.md documents installed config path"
+    assert_contains "$REPO_DIR/help.md" "/usr/share/doc/backup-tools/help.md" \
+        "help.md documents installed help path"
+    assert_contains "$REPO_DIR/help.md" "BACKUP_CONFIG_DIR" \
+        "help.md documents BACKUP_CONFIG_DIR"
+    assert_not_contains "$REPO_DIR/help.md" "TOOLS_DIR" \
+        "help.md does not use TOOLS_DIR"
+    assert_not_contains "$REPO_DIR/help.md" "help_image.md" \
+        "help.md does not reference removed help_image.md"
     assert_contains "$REPO_DIR/help.md" "--umount" \
         "help.md documents the --umount option"
     assert_not_contains "$REPO_DIR/help.md" "--unmount" \
         "help.md does not use the old --unmount option"
-    assert_file_exists "$REPO_DIR/help_image.md" "compact image help template exists"
-    assert_contains "$REPO_DIR/help_image.md" "backup_image.sh" \
-        "compact image help documents backup_image.sh"
-    assert_contains "$REPO_DIR/help_image.md" "--umount" \
-        "compact image help documents --umount"
-    assert_contains "$REPO_DIR/help_image.md" ".luks-key.gpg" \
-        "compact image help documents the key bundle"
-    assert_contains "$REPO_DIR/help_image.md" ".luks-header" \
-        "compact image help documents the header backup"
-    assert_not_contains "$REPO_DIR/help_image.md" "--unmount" \
-        "compact image help does not use the old --unmount option"
-    assert_not_contains "$REPO_DIR/help_image.md" "create_system_backup.sh" \
-        "compact image help omits backup creation workflow"
-    assert_not_contains "$REPO_DIR/help_image.md" "repack_backup.sh" \
-        "compact image help omits repacking workflow"
+    assert_file_missing "$REPO_DIR/help_image.md" "separate image help template is removed"
 
     "$REPACK" --help >"$out" 2>&1
     rc=$?
@@ -1017,6 +1027,13 @@ test_help_and_arguments() {
     assert_contains "$out" "BACKUP_GPG_KEYS" "repack help documents BACKUP_GPG_KEYS"
     assert_contains "$out" "BACKUP_CONFIG" "repack help documents BACKUP_CONFIG"
     assert_contains "$out" "backup.conf" "repack help mentions backup.conf"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "repack help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "repack help documents installed help path"
+    assert_not_contains "$out" "help_image.md" \
+        "repack help does not reference removed help_image.md"
+    assert_not_contains "$out" "TOOLS_DIR" "repack help does not use TOOLS_DIR"
     assert_not_contains "$out" "/mnt/data1/@archive/backups" \
         "repack help does not hardcode BACKUP_DIR"
     assert_contains "$out" ".squashfs.luks.img" "repack help mentions SquashFS/LUKS image"
@@ -1034,6 +1051,8 @@ test_help_and_arguments() {
     assert_contains "$out" "--umount" "image tool help documents --umount"
     assert_not_contains "$out" "--unmount" "image tool help does not show old --unmount"
     assert_contains "$out" "read-only" "image tool help documents read-only salvage"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "image tool help documents installed help path"
     assert_contains "$out" "--mount IMAGE MOUNTPOINT" "image tool help uses WHAT-then-WHERE order"
     assert_contains "$out" "--extract IMAGE DEST" "extract help uses WHAT-then-WHERE order"
 
@@ -1255,8 +1274,8 @@ EOF
     assert_status 0 "$rc" "create uses settings from BACKUP_CONFIG"
     assert_file_exists "$T/config-backup/$mnow/system/manifest.txt" \
         "config BACKUP_DIR is used for backup root"
-    assert_true "help.md is copied into backup directory" \
-        cmp -s "$REPO_DIR/help.md" "$T/config-backup/$mnow/system/help.md"
+    assert_file_missing "$T/config-backup/$mnow/system/help.md" \
+        "help.md is not copied into backup directory"
     assert_file_missing "$T/config-backup/$mnow/system/help.txt" \
         "old help.txt name is not created"
     assert_file_missing "$T/config-backup/$mnow/system/repack_backup.sh" \
@@ -1326,6 +1345,124 @@ EOF
     env BACKUP_CONFIG="$T/missing.conf" "$REPACK" --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "repack --help works without config file"
+}
+
+test_config_search_and_package_layout() {
+    local out rc name
+    local src_dir pkg_lib pkg_bin sys_conf sys_dir src_conf explicit_conf
+    local no_cfg_dir
+    init_case t_config_search
+    out="$T/out"
+    sys_dir="$T/etc/backup-tools"
+    src_dir="$T/src"
+    pkg_lib="$T/pkg/usr/lib/backup-tools"
+    pkg_bin="$T/pkg/usr/bin"
+    no_cfg_dir="$T/no-config"
+    mkdir -p "$sys_dir" "$src_dir" "$pkg_lib" "$pkg_bin" "$no_cfg_dir"
+
+    # Simulate the installed package: real scripts in /usr/lib/backup-tools
+    # and command symlinks in /usr/bin.
+    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/create_backup.sh \
+        "$REPO_DIR"/create_system_backup.sh "$REPO_DIR"/create_incus_backup.sh \
+        "$REPO_DIR"/repack_backup.sh "$REPO_DIR"/backup_image.sh \
+        "$pkg_lib/"
+    chmod +x -- "$pkg_lib"/*.sh
+    for name in create_backup.sh create_system_backup.sh \
+        create_incus_backup.sh repack_backup.sh backup_image.sh; do
+        ln -s -- "../lib/backup-tools/$name" "$pkg_bin/$name"
+    done
+
+    : > "$sys_dir/include_list.txt"
+    : > "$sys_dir/exclude_list.txt"
+    sys_conf="$sys_dir/backup.conf"
+    cat > "$sys_conf" <<EOF
+BACKUP_DIR="$T/package-backup"
+BACKUP_GPG_KEYS="$GPG_UID"
+INCLUDE_LIST="\${BACKUP_CONFIG_DIR}/include_list.txt"
+EXCLUDE_LIST="\${BACKUP_CONFIG_DIR}/exclude_list.txt"
+ZSTD_SYSTEM_LEVEL=1
+ZSTD_INCUS_LEVEL=1
+ZSTD_THREADS=1
+BACKUP_MIN_FREE_MB=0
+EOF
+
+    env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
+        -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
+        -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
+        BACKUP_SYSTEM_CONFIG="$sys_conf" \
+        "$pkg_bin/create_backup.sh" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "installed-layout symlink finds system config"
+    assert_contains "$out" "Backup root: $T/package-backup" \
+        "installed-layout uses /etc/backup-tools config fallback"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "installed-layout dry-run works"
+
+    # Source layout: backup.conf next to the scripts takes precedence over the
+    # system config path.
+    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/create_backup.sh \
+        "$REPO_DIR"/create_system_backup.sh "$src_dir/"
+    chmod +x -- "$src_dir"/*.sh
+    : > "$T/src-include.txt"
+    : > "$T/src-exclude.txt"
+    src_conf="$src_dir/backup.conf"
+    cat > "$src_conf" <<EOF
+BACKUP_DIR="$T/src-backup"
+BACKUP_GPG_KEYS="$GPG_UID"
+INCLUDE_LIST="$T/src-include.txt"
+EXCLUDE_LIST="$T/src-exclude.txt"
+ZSTD_SYSTEM_LEVEL=1
+ZSTD_INCUS_LEVEL=1
+ZSTD_THREADS=1
+BACKUP_MIN_FREE_MB=0
+EOF
+    env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
+        -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
+        -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
+        BACKUP_SYSTEM_CONFIG="$sys_conf" \
+        "$src_dir/create_backup.sh" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "source-tree config next to scripts is used"
+    assert_contains "$out" "Backup root: $T/src-backup" \
+        "config next to scripts takes precedence over system config"
+
+    # Explicit BACKUP_CONFIG takes precedence over both default locations.
+    explicit_conf="$T/explicit.conf"
+    cat > "$explicit_conf" <<EOF
+BACKUP_DIR="$T/explicit-backup"
+BACKUP_GPG_KEYS="$GPG_UID"
+INCLUDE_LIST="$T/src-include.txt"
+EXCLUDE_LIST="$T/src-exclude.txt"
+ZSTD_SYSTEM_LEVEL=1
+ZSTD_INCUS_LEVEL=1
+ZSTD_THREADS=1
+BACKUP_MIN_FREE_MB=0
+EOF
+    env -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
+        -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
+        -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
+        BACKUP_CONFIG="$explicit_conf" BACKUP_SYSTEM_CONFIG="$sys_conf" \
+        "$src_dir/create_backup.sh" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "explicit BACKUP_CONFIG is used"
+    assert_contains "$out" "Backup root: $T/explicit-backup" \
+        "explicit BACKUP_CONFIG takes precedence over other configs"
+
+    # No config anywhere: fail with a message mentioning both default paths.
+    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/create_backup.sh \
+        "$REPO_DIR"/create_system_backup.sh "$no_cfg_dir/"
+    chmod +x -- "$no_cfg_dir"/*.sh
+    env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
+        -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
+        -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
+        BACKUP_SYSTEM_CONFIG="$T/missing-system.conf" \
+        "$no_cfg_dir/create_backup.sh" --dry-run --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "missing config in all locations fails"
+    assert_contains "$out" "Config file not found" \
+        "missing config error is reported for all locations"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "missing config error mentions installed config path"
 }
 
 test_dry_run() {
@@ -1555,8 +1692,7 @@ EOF
 
     snar="$system_dir/backup_system_${mnow}.snar"
     assert_file_exists "$snar" ".snar file created"
-    assert_true "help.md is copied to system backup directory" \
-        cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
+    assert_file_missing "$system_dir/help.md" "help.md is not copied to system backup directory"
     assert_file_missing "$system_dir/help.txt" "old help.txt name is not copied"
     assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is not copied to system backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is not copied to system backup directory"
@@ -1591,12 +1727,11 @@ EOF
     assert_not_contains "$T/full.list" "excluded.me" "full archive respects exclude list"
     assert_not_contains "$T/full.list" "not-there.txt" "missing include is not present in archive"
 
-    # Second run: incremental changes and refresh of help.md.
+    # Second run: incremental changes.
     printf 'keep-v2\n' > "$D/keep.txt"
     rm -f -- "$D/tree/remove-me.txt"
     printf 'new-file\n' > "$D/tree/new.txt"
     printf 'w3\n' > "$D/wild/w3.dat"
-    printf 'STALE\n' > "$system_dir/help.md"
     snar_sha_before="$(sha256sum -- "$snar" | awk '{print $1}')"
     sleep 1
 
@@ -1618,8 +1753,7 @@ EOF
     else
         fail "incremental archive name uses DATETIME with seconds" "got $(basename -- "$old_inc")"
     fi
-    assert_true "help.md is refreshed on every run" \
-        cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
+    assert_file_missing "$system_dir/help.md" "help.md is still not copied on incremental run"
     assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is still not copied on incremental run"
     assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is still not copied on incremental run"
     assert_file_missing "$system_dir/backup_image.sh" "backup_image.sh is still not copied on incremental run"
@@ -2235,9 +2369,9 @@ exec "$REAL_MKSQUASHFS" "\$@"
 EOF
     chmod +x "$T/bin/mksquashfs"
 
-    # Repack must recreate concise directory help even if an older system
-    # directory has no help.md.
-    rm -f -- "$system_dir/help.md"
+    # Repack must not copy or update documentation in backup directories, but
+    # must preserve legacy help.md files left by older versions.
+    printf 'legacy help\n' > "$system_dir/help.md"
 
     # Successful repack from the system directory without an explicit path.
     rm -f -- "$TEST_SUDO_AUTH"
@@ -2360,19 +2494,10 @@ EOF
     else
         fail "repack manifest header row is readable"
     fi
-    assert_file_exists "$system_dir/help.md" "repack keeps help.md in the system backup directory"
-    assert_true "repack installs compact image help as help.md" \
-        cmp -s "$REPO_DIR/help_image.md" "$system_dir/help.md"
-    assert_contains "$out" "Installed image help: $system_dir/help.md" \
-        "repack logs compact image help installation"
-    assert_eq "644" "$(stat -c '%a' -- "$system_dir/help.md")" \
-        "installed image help has readable permissions"
-    assert_contains "$system_dir/help.md" "backup_image.sh" \
-        "installed help documents backup_image.sh"
-    assert_contains "$system_dir/help.md" "--umount" \
-        "installed help documents --umount"
-    assert_not_contains "$system_dir/help.md" "create_system_backup.sh" \
-        "installed help does not contain the full project workflow"
+    assert_eq "legacy help" "$(cat -- "$system_dir/help.md" 2>/dev/null || true)" \
+        "repack preserves legacy help.md in the system backup directory"
+    assert_not_contains "$out" "Installed image help" \
+        "repack does not install image help into backup directory"
     assert_file_missing "$system_dir/repack_backup.sh" "repack script is not copied into backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore script is not copied into backup directory"
     assert_file_missing "$system_dir/backup_image.sh" "backup_image.sh is not copied into backup directory"
@@ -2767,8 +2892,6 @@ test_repack_failure_and_signal_cleanup() {
     old_full="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
     manifest="$system_dir/manifest.txt"
     manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
-    local help_sha
-    help_sha="$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')"
 
     export FAKE_CRYPTSETUP_FAIL="luksFormat"
     RUN_INPUT="$PASSWORD"
@@ -2780,8 +2903,7 @@ test_repack_failure_and_signal_cleanup() {
     assert_file_exists "$old_full" "old full archive kept after LUKS format failure"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after LUKS format failure"
-    assert_eq "$help_sha" "$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')" \
-        "help.md unchanged after LUKS format failure"
+    assert_file_missing "$system_dir/help.md" "help.md is not created after LUKS format failure"
     assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "no SquashFS sidecar published after LUKS format failure"
     assert_no_residue "$TEST_BACKUP_DIR" "LUKS format failure cleans temporary files"
@@ -2797,8 +2919,7 @@ test_repack_failure_and_signal_cleanup() {
     assert_file_exists "$old_full" "old full archive kept after header backup failure"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after header backup failure"
-    assert_eq "$help_sha" "$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')" \
-        "help.md unchanged after header backup failure"
+    assert_file_missing "$system_dir/help.md" "help.md is not created after header backup failure"
     assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "no SquashFS sidecar published after header backup failure"
     assert_no_residue "$TEST_BACKUP_DIR" "header backup failure cleans temporary files"
@@ -2825,8 +2946,7 @@ EOF
     assert_file_exists "$old_full" "SIGINT during repack keeps old chain"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after SIGINT during repack"
-    assert_eq "$help_sha" "$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')" \
-        "help.md unchanged after SIGINT during repack"
+    assert_file_missing "$system_dir/help.md" "help.md is not created after SIGINT during repack"
     assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "SIGINT during repack publishes no sidecars"
     assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during repack removes staging directory"
@@ -3199,6 +3319,8 @@ test_metadata_preservation() {
     run_repack "$out" "$system_dir"
     rc=$?
     assert_status 0 "$rc" "metadata setup repack succeeds"
+    assert_file_missing "$system_dir/help.md" \
+        "repack does not create help.md in backup directory"
     local image
     image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
     restore="$T/metadata-restore"
@@ -3240,6 +3362,7 @@ test_metadata_preservation() {
 test_help_and_arguments
 test_standalone_scripts_and_shared_lock
 test_config_and_script_location
+test_config_search_and_package_layout
 test_dry_run
 test_preflight_before_password
 test_system_full_inc_full

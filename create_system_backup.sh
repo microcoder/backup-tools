@@ -31,8 +31,10 @@ usage() {
 Usage: create_system_backup.sh [OPTIONS]
 
 Create system backups in monthly subdirectories of BACKUP_DIR.
-Persistent settings are read from backup.conf next to this script (or from
-BACKUP_CONFIG); environment variables override values from backup.conf.
+Persistent settings are read from backup.conf next to the scripts (source
+tree), from /etc/backup-tools/backup.conf (installed package), or from
+BACKUP_CONFIG; environment variables override values from backup.conf.
+Inside backup.conf, BACKUP_CONFIG_DIR is the directory of the selected config.
 
 Options:
   -h, --help            Show this help and exit
@@ -41,7 +43,9 @@ Options:
                         (ignores the current .snar; existing archives are kept)
 
 Environment:
-  BACKUP_CONFIG         Shared config file (default: <script_dir>/backup.conf)
+  BACKUP_CONFIG         Shared config file override (default search:
+                        backup.conf next to the scripts, then
+                        /etc/backup-tools/backup.conf)
   BACKUP_DIR            Backup root (from backup.conf)
   INCLUDE_LIST          Path to system include list (from backup.conf)
   EXCLUDE_LIST          Path to system exclude list (from backup.conf)
@@ -55,6 +59,10 @@ Environment:
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of system archive
   BACKUP_PROGRESS=0     Disable the current-file tar progress line
   NO_COLOR=1            Disable colored log prefixes in interactive terminals
+
+Documentation:
+  /usr/share/doc/backup-tools/help.md (installed package)
+  help.md next to the scripts (source tree)
 EOF
 }
 
@@ -110,8 +118,6 @@ check_dependencies() {
 }
 
 validate_files() {
-    [[ -f "${SCRIPT_DIR}/help.md" && -r "${SCRIPT_DIR}/help.md" ]] ||
-        die "Help file not found: ${SCRIPT_DIR}/help.md"
     [[ -f "$INCLUDE_LIST" && -r "$INCLUDE_LIST" ]] || die "Include list not found or unreadable: $INCLUDE_LIST"
     [[ -f "$EXCLUDE_LIST" && -r "$EXCLUDE_LIST" ]] || die "Exclude list not found or unreadable: $EXCLUDE_LIST"
 }
@@ -174,7 +180,6 @@ print_dry_run() {
     log_info "Backup root: $BACKUP_DIR"
     log_info "Month directory: ${BACKUP_DIR}/${MNOW}"
     log_info "System: would create ${archive_type} archive ${BACKUP_DIR_SYSTEM}/backup_system_${DATETIME}_${archive_type}.tar.zst.gpg"
-    log_info "System: would copy help.md to ${BACKUP_DIR_SYSTEM}"
     return 0
 }
 
@@ -211,20 +216,6 @@ expand_include_list() {
             fi
         fi
     done < "$input"
-}
-
-copy_help_file() {
-    local dir="$1"
-    local tmp
-    tmp="$(mktemp "${dir}/.help.md.XXXXXX")" || return 1
-    PART_FILES+=("$tmp")
-    if cp -f -- "${SCRIPT_DIR}/help.md" "$tmp" &&
-        chmod 644 -- "$tmp" &&
-        mv -f -- "$tmp" "${dir}/help.md"; then
-        return 0
-    fi
-    log_error "Failed to copy help.md to $dir"
-    return 1
 }
 
 manifest_path() {
@@ -288,7 +279,6 @@ backup_system() {
         log_error "Cannot create system backup directory: $system_dir"
         return 1
     }
-    copy_help_file "$system_dir" || return 1
 
     work_dir="$(mktemp -d "${BACKUP_DIR}/.tmp-system-XXXXXX")" || {
         log_error "Cannot create temporary directory under $BACKUP_DIR"

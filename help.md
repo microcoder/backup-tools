@@ -1,12 +1,13 @@
-# Резервное копирование и восстановление
+# backup-tools — резервное копирование и восстановление
 
-## Назначение и состав инструментов
+## Назначение и состав
 
-Инструменты создают резервные копии системы и Incus в `BACKUP_DIR` и позволяют
-работать с ними без распаковки всей резервной копии.
+`backup-tools` — проект и одноимённый системный пакет для создания резервных
+копий системы и Incus в `BACKUP_DIR`, перепаковки системных архивов в образ
+SquashFS внутри LUKS2 и работы с этим образом без распаковки всей резервной
+копии.
 
-Все скрипты, конфигурация и списки файлов находятся в одном каталоге
-инструментов (`TOOLS_DIR`):
+В состав входят:
 
 - `create_system_backup.sh` — создание системных архивов;
 - `create_incus_backup.sh` — создание резервных копий Incus;
@@ -20,9 +21,44 @@
 - `backup.conf` — общие постоянные настройки;
 - `include_list.txt`, `exclude_list.txt` — списки включаемых и исключаемых
   файлов для системного бэкапа;
-- `help.md` — полная справка по проекту, скриптам и рабочему процессу;
-- `help_image.md` — краткая справка по готовому системному образу; при
-  перепаковке она устанавливается как `help.md` в каталог с образом.
+- `help.md` — эта справка.
+
+### Установленный пакет
+
+Пакет `backup-tools` устанавливает команды в `/usr/bin/` (симлинки на скрипты
+в `/usr/lib/backup-tools/`), общую библиотеку и данные в следующие пути:
+
+| Назначение | Путь |
+|---|---|
+| Команды | `/usr/bin/create_backup.sh`, `/usr/bin/create_system_backup.sh`, `/usr/bin/create_incus_backup.sh`, `/usr/bin/repack_backup.sh`, `/usr/bin/backup_image.sh` |
+| Скрипты и общая библиотека | `/usr/lib/backup-tools/` |
+| Конфигурация | `/etc/backup-tools/backup.conf` |
+| Списки include/exclude | `/etc/backup-tools/include_list.txt`, `/etc/backup-tools/exclude_list.txt` |
+| Полная справка | `/usr/share/doc/backup-tools/help.md` |
+
+Команды доступны через `PATH`, поэтому запускаются без указания пути:
+
+```bash
+create_system_backup.sh --help
+backup_image.sh --mount backup_system_..._full.squashfs.luks.img /mnt/backup
+less /usr/share/doc/backup-tools/help.md
+```
+
+### Запуск из исходников
+
+Запуск из каталога проекта продолжает работать без установки: скрипты,
+`backup_common.sh`, `backup.conf`, `include_list.txt`, `exclude_list.txt` и
+`help.md` лежат рядом.
+
+```bash
+cd /path/to/backup-tools
+./create_system_backup.sh --help
+./backup_image.sh --mount backup_system_..._full.squashfs.luks.img /mnt/backup
+less help.md
+```
+
+В примерах ниже команды записаны как для установленного пакета. При запуске из
+исходников используйте `./` в каталоге проекта или полный путь к скрипту.
 
 ## Требования и доступы
 
@@ -70,8 +106,6 @@
 `BACKUP_GPG_KEYS` отсутствующий ключ считается ошибкой.
 
 ```bash
-TOOLS_DIR=/path/to/backup-tools
-
 # Найти ключ и посмотреть отпечаток:
 gpg --list-secret-keys --keyid-format long "Backup Key <backup@localhost>"
 
@@ -85,7 +119,7 @@ gpg --import recovery-public.asc
 # нужны публичные ключи обоих, для проверки архива — приватный ключ
 # хотя бы одного из них.
 BACKUP_GPG_KEYS='Backup Key <backup@localhost>,Recovery Key <recovery@localhost>' \
-  "$TOOLS_DIR/create_system_backup.sh"
+  create_system_backup.sh
 
 # Перепаковать цепочку, зашифровав ключ образа для двух получателей.
 # Для расшифровки исходных tar-архивов нужен приватный ключ хотя бы одного
@@ -93,7 +127,7 @@ BACKUP_GPG_KEYS='Backup Key <backup@localhost>,Recovery Key <recovery@localhost>
 # Вместо BACKUP_KEY_FPR и RECOVERY_KEY_FPR подставьте полные отпечатки
 # (40 hex-символов) из gpg --list-keys; допустимы также UID и key ID.
 BACKUP_GPG_KEYS='BACKUP_KEY_FPR,RECOVERY_KEY_FPR' \
-  "$TOOLS_DIR/repack_backup.sh" /path/to/BACKUP_DIR/YYYY.MM/system
+  repack_backup.sh /path/to/BACKUP_DIR/YYYY.MM/system
 ```
 
 ### sudo
@@ -109,7 +143,24 @@ device-mapper и монтирования. Пароль sudo запрашива�
 
 ## Конфигурация
 
-Постоянные параметры задаются в файле `backup.conf` рядом со скриптами:
+Постоянные параметры задаются в `backup.conf`. Скрипты ищут конфигурацию в
+следующем порядке:
+
+1. файл из переменной `BACKUP_CONFIG`, если она задана;
+2. `backup.conf` рядом со скриптами — при запуске из исходников;
+3. `/etc/backup-tools/backup.conf` — для установленного пакета.
+
+Каталог выбранного `backup.conf` доступен при чтении конфигурации как
+`BACKUP_CONFIG_DIR` (при запуске из исходников он совпадает с каталогом
+скриптов). Это позволяет хранить списки рядом с конфигурацией независимо от
+способа запуска:
+
+```bash
+INCLUDE_LIST="${BACKUP_CONFIG_DIR}/include_list.txt"
+EXCLUDE_LIST="${BACKUP_CONFIG_DIR}/exclude_list.txt"
+```
+
+Параметры конфигурации:
 
 - `BACKUP_DIR` — корень хранилища резервных копий;
 - `BACKUP_GPG_KEYS` — получатели GPG (UID, key ID или отпечатки через
@@ -142,7 +193,6 @@ device-mapper и монтирования. Пароль sudo запрашива�
 BACKUP_DIR/
   YYYY.MM/
     system/
-      help.md
       manifest.txt
       backup_system_YYYY.MM.snar
       backup_system_<дата-время>_full.tar.zst.gpg
@@ -161,10 +211,12 @@ BACKUP_DIR/
 `*_full.tar.zst.gpg`, `*_inc.tar.zst.gpg` и `.snar`. После перепаковки вместо
 неё там находятся `*.squashfs.luks.img`, `*.luks-key.gpg` и `*.luks-header`.
 Ключ и заголовок относятся к тому же моменту времени, что и образ, но не
-содержат `_full` в имени. Справка `help.md` копируется в `YYYY.MM/system/`
-при каждом системном бэкапе. После перепаковки `repack_backup.sh` заменяет её
-краткой справкой по готовому образу из `help_image.md`: в каталоге с образами
-остаётся описание только образа, ключа, заголовка и способов работы с ними.
+содержат `_full` в имени.
+
+Справка не копируется в каталоги резервных копий: она входит в пакет
+`backup-tools` (`/usr/share/doc/backup-tools/help.md`) и обновляется вместе с
+ним. В старых каталогах бэкапов могут остаться `help.md`, созданные прежними
+версиями; скрипты их не изменяют и не удаляют.
 
 ## Создание резервных копий
 
@@ -175,23 +227,21 @@ BACKUP_DIR/
 свои зависимости и берёт общую блокировку.
 
 ```bash
-TOOLS_DIR=/path/to/backup-tools
-
-"$TOOLS_DIR/create_system_backup.sh" --help
-"$TOOLS_DIR/create_incus_backup.sh" --help
+create_system_backup.sh --help
+create_incus_backup.sh --help
 
 # Создать только системный бэкап:
-"$TOOLS_DIR/create_system_backup.sh"
+create_system_backup.sh
 
 # Начать новую полную системную цепочку в текущем месяце:
-"$TOOLS_DIR/create_system_backup.sh" --full
+create_system_backup.sh --full
 
 # Создать только резервную копию Incus:
-"$TOOLS_DIR/create_incus_backup.sh"
+create_incus_backup.sh
 
 # Показать план действий без изменения файлов:
-"$TOOLS_DIR/create_system_backup.sh" --dry-run
-"$TOOLS_DIR/create_incus_backup.sh" --dry-run
+create_system_backup.sh --dry-run
+create_incus_backup.sh --dry-run
 ```
 
 ### Оркестратор
@@ -201,16 +251,16 @@ TOOLS_DIR=/path/to/backup-tools
 
 ```bash
 # Создать системный бэкап и резервную копию Incus:
-"$TOOLS_DIR/create_backup.sh"
+create_backup.sh
 
 # Создать только системный бэкап:
-"$TOOLS_DIR/create_backup.sh" --only system
+create_backup.sh --only system
 
 # Создать только резервную копию Incus:
-"$TOOLS_DIR/create_backup.sh" --only incus
+create_backup.sh --only incus
 
 # Показать план действий без изменения файлов:
-"$TOOLS_DIR/create_backup.sh" --dry-run
+create_backup.sh --dry-run
 ```
 
 `--only system` пропускает Incus, `--only incus` пропускает систему и не
@@ -279,25 +329,24 @@ SquashFS внутри LUKS2, после чего исходные tar-архив
   нового ключа образа;
 - `sudo`, `mksquashfs`, `unsquashfs`, `cryptsetup` и доступ к
   device-mapper;
-- каталог `system` месяца внутри `BACKUP_DIR`;
-- файл `help_image.md` рядом со скриптом — из него обновляется `help.md`
-  в каталоге с образом.
+- каталог `system` месяца внутри `BACKUP_DIR`.
 
 Запускать скрипт можно из каталога `system` месяца или из любого места,
 передав этот каталог аргументом:
 
 ```bash
-TOOLS_DIR=/path/to/backup-tools
-
-"$TOOLS_DIR/repack_backup.sh" --help
+repack_backup.sh --help
 
 # Из каталога system месяца (DIRECTORY по умолчанию — текущий):
 cd /mnt/data1/@archive/backups/YYYY.MM/system
-"$TOOLS_DIR/repack_backup.sh"
+repack_backup.sh
 
 # Из любого каталога с явным путём:
-"$TOOLS_DIR/repack_backup.sh" /mnt/data1/@archive/backups/YYYY.MM/system
+repack_backup.sh /mnt/data1/@archive/backups/YYYY.MM/system
 ```
+
+При запуске из исходников укажите путь к скрипту в каталоге проекта, например
+`/path/to/backup-tools/repack_backup.sh`.
 
 `repack_backup.sh` не ищет архивы по маске: он читает `manifest.txt` в
 указанном каталоге, проверяет размеры и SHA-256 перечисленных в нём
@@ -316,9 +365,7 @@ cd /mnt/data1/@archive/backups/YYYY.MM/system
 5. записывает ключ и метаданные в `*.luks-key.gpg`, шифруя его для всех
    получателей `BACKUP_GPG_KEYS`;
 6. проверяет новый образ и обновляет `manifest.txt`;
-7. заменяет `help.md` в каталоге с образом краткой справкой из
-   `help_image.md`;
-8. только после успешной проверки удаляет исходные tar-архивы и `.snar`.
+7. только после успешной проверки удаляет исходные tar-архивы и `.snar`.
 
 Промежуточные данные всё равно требуют свободного места. При реальных размерах
 полный tar занимает около 15 GB, инкременты за месяц — около 20 GB в сумме
@@ -354,28 +401,34 @@ device-mapper недоступна, можно установить `BACKUP_SKIP
 ## Работа с SquashFS/LUKS2 образом
 
 После перепаковки в каталоге `YYYY.MM/system/` находятся
-`*.squashfs.luks.img`, `*.luks-key.gpg`, `*.luks-header`, `manifest.txt` и
-краткая справка `help.md` для работы с образом. Для работы с образом нужен
-приватный GPG-ключ хотя бы одного получателя. `backup_image.sh` не использует
-общую блокировку и может работать параллельно с созданием или перепаковкой
-резервных копий.
+`*.squashfs.luks.img`, `*.luks-key.gpg`, `*.luks-header` и `manifest.txt`.
+Полная справка по проекту находится в `/usr/share/doc/backup-tools/help.md`
+(или в `help.md` рядом со скриптами при запуске из исходников).
+
+Для работы с образом нужен приватный GPG-ключ хотя бы одного получателя.
+`backup_image.sh` не использует общую блокировку и может работать параллельно
+с созданием или перепаковкой резервных копий.
+
+Краткая шпаргалка:
 
 ```bash
-TOOLS_DIR=/path/to/backup-tools
-cd /mnt/data1/@archive/backups/YYYY.MM/system
+IMG=backup_system_YYYY.MM.DD-HHMMSS_full.squashfs.luks.img
 
-# Смонтировать образ только для чтения в точку монтирования:
-"$TOOLS_DIR/backup_image.sh" --mount backup_system_..._full.squashfs.luks.img /mnt/backup
+# Показать справку по всем режимам:
+backup_image.sh --help
+
+# Посмотреть список файлов в образе (без монтирования и извлечения):
+backup_image.sh --list "$IMG"
+
+# Смонтировать образ только для чтения:
+backup_image.sh --mount "$IMG" /mnt/backup
 
 # ...работать с файлами в /mnt/backup...
 # Размонтировать и закрыть LUKS-устройство:
-"$TOOLS_DIR/backup_image.sh" --umount /mnt/backup
+backup_image.sh --umount /mnt/backup
 
-# Посмотреть список файлов в образе (без монтирования и извлечения):
-"$TOOLS_DIR/backup_image.sh" --list backup_system_..._full.squashfs.luks.img
-
-# Полностью распаковать в пустой каталог:
-"$TOOLS_DIR/backup_image.sh" --extract backup_system_..._full.squashfs.luks.img /mnt/restore
+# Полностью распаковать в отсутствующий или пустой каталог:
+backup_image.sh --extract "$IMG" /mnt/restore
 ```
 
 Режим всегда задаётся явно ключом `--mount`, `--extract`, `--list` или

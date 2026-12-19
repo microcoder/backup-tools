@@ -30,15 +30,19 @@ Usage: create_incus_backup.sh [OPTIONS]
 Create Incus backups (instances, profiles, networks and databases) in monthly
 subdirectories of BACKUP_DIR.  Incus backups do not require sudo or GPG.
 
-Persistent settings are read from backup.conf next to this script (or from
-BACKUP_CONFIG); environment variables override values from backup.conf.
+Persistent settings are read from backup.conf next to the scripts (source
+tree), from /etc/backup-tools/backup.conf (installed package), or from
+BACKUP_CONFIG; environment variables override values from backup.conf.
+Inside backup.conf, BACKUP_CONFIG_DIR is the directory of the selected config.
 
 Options:
   -h, --help            Show this help and exit
   --dry-run             Show the planned actions without changing files
 
 Environment:
-  BACKUP_CONFIG         Shared config file (default: <script_dir>/backup.conf)
+  BACKUP_CONFIG         Shared config file override (default search:
+                        backup.conf next to the scripts, then
+                        /etc/backup-tools/backup.conf)
   BACKUP_DIR            Backup root (from backup.conf)
   INCUS_SOCKET          Optional Incus socket override for the incus CLI
                         (incus also honors INCUS_DIR; the socket path, including
@@ -48,6 +52,10 @@ Environment:
   BACKUP_MIN_FREE_MB    Minimum free space on target FS (from backup.conf)
   BACKUP_SKIP_MOUNT_CHECK=1  Disable mountpoint check (for tests)
   NO_COLOR=1            Disable colored log prefixes in interactive terminals
+
+Documentation:
+  /usr/share/doc/backup-tools/help.md (installed package)
+  help.md next to the scripts (source tree)
 EOF
 }
 

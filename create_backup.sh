@@ -24,8 +24,10 @@ Run Incus and system backups in monthly subdirectories of BACKUP_DIR.
 For direct standalone use, call create_system_backup.sh or
 create_incus_backup.sh; this script is a thin wrapper that runs them in turn.
 
-Persistent settings are read from backup.conf next to this script (or from
-BACKUP_CONFIG); environment variables override values from backup.conf.
+Persistent settings are read from backup.conf next to the scripts (source
+tree), from /etc/backup-tools/backup.conf (installed package), or from
+BACKUP_CONFIG; environment variables override values from backup.conf.
+Inside backup.conf, BACKUP_CONFIG_DIR is the directory of the selected config.
 
 Options:
   -h, --help            Show this help and exit
@@ -35,7 +37,9 @@ Options:
                         (ignores the current .snar; existing archives are kept)
 
 Environment:
-  BACKUP_CONFIG         Shared config file (default: <script_dir>/backup.conf)
+  BACKUP_CONFIG         Shared config file override (default search:
+                        backup.conf next to the scripts, then
+                        /etc/backup-tools/backup.conf)
   BACKUP_DIR            Backup root (from backup.conf)
   INCLUDE_LIST          Path to system include list (from backup.conf)
   EXCLUDE_LIST          Path to system exclude list (from backup.conf)
@@ -53,6 +57,10 @@ Environment:
   BACKUP_SKIP_VERIFY=1  Skip decrypt verification of system archive
   BACKUP_PROGRESS=0     Disable the current-file tar progress line
   NO_COLOR=1            Disable colored log prefixes in interactive terminals
+
+Documentation:
+  /usr/share/doc/backup-tools/help.md (installed package)
+  help.md next to the scripts (source tree)
 EOF
 }
 
