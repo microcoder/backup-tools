@@ -967,12 +967,14 @@ test_help_and_arguments() {
     rc=$?
     assert_status 0 "$rc" "backup_image.sh --help exits 0"
     assert_contains "$out" "Usage: backup_image.sh" "image tool help shows usage"
-    assert_contains "$out" "--force" "image tool help documents --force"
+    assert_not_contains "$out" "--force" "image tool help has no --force option"
     assert_contains "$out" "--list" "image tool help documents --list"
     assert_contains "$out" "--extract" "image tool help documents --extract"
     assert_contains "$out" "--mount" "image tool help documents --mount"
     assert_contains "$out" "--unmount" "image tool help documents --unmount"
     assert_contains "$out" "read-only" "image tool help documents read-only salvage"
+    assert_contains "$out" "--mount IMAGE MOUNTPOINT" "image tool help uses WHAT-then-WHERE order"
+    assert_contains "$out" "--extract IMAGE DEST" "extract help uses WHAT-then-WHERE order"
 
     "$CREATE" --only >"$out" 2>&1
     rc=$?
@@ -1004,31 +1006,43 @@ test_help_and_arguments() {
     rc=$?
     assert_status 1 "$rc" "image tool rejects missing arguments"
 
+    "$IMAGE_TOOL" some-image.luks.img /mnt/backup >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool requires an explicit operation"
+    assert_contains "$out" "No operation specified" \
+        "missing operation error is reported"
+
+    "$IMAGE_TOOL" --mount >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool --mount requires image and mount point"
+
+    "$IMAGE_TOOL" --mount "$T/image.luks.img" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool --mount requires mount point"
+
     "$IMAGE_TOOL" --list one two >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "image tool --list rejects extra argument"
 
     "$IMAGE_TOOL" --extract >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "image tool --extract requires destination"
+    assert_status 1 "$rc" "image tool --extract requires image and destination"
 
     "$IMAGE_TOOL" --extract "$T/extract-only" >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "image tool --extract requires image"
+    assert_status 1 "$rc" "image tool --extract requires destination"
 
     "$IMAGE_TOOL" --unmount >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "image tool --unmount requires mount point"
 
-    "$IMAGE_TOOL" --list --extract "$T/extract-conflict" >"$out" 2>&1
+    "$IMAGE_TOOL" --list --extract "$T/image.luks.img" "$T/extract-conflict" >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "image tool rejects conflicting modes"
 
-    "$IMAGE_TOOL" some-image.luks.img >"$out" 2>&1
+    "$IMAGE_TOOL" --list --force "$T/image.luks.img" >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "image tool mount mode requires mount point"
-    assert_contains "$out" "Expected IMAGE and MOUNTPOINT" \
-        "missing mount point error is reported"
+    assert_status 1 "$rc" "image tool rejects removed --force option"
 }
 
 test_config_and_script_location() {
@@ -2174,7 +2188,7 @@ EOF
 
     restore="$T/repacked-restore"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$restore" "$new_image"
+    run_image "$out" --extract "$new_image" "$restore"
     rc=$?
     assert_status 0 "$rc" "backup_image.sh extracts the image"
     assert_contains "$out" "Extracted image to:" "image extraction logs result"
@@ -2615,9 +2629,9 @@ test_image_mount_and_unmount() {
     : > "$FAKE_MOUNTS_FILE"
 
     RUN_INPUT="$PASSWORD"
-    run_image "$out" "$image" "$mountpoint"
+    run_image "$out" --mount "$image" "$mountpoint"
     rc=$?
-    assert_status 0 "$rc" "backup_image.sh mounts image by default"
+    assert_status 0 "$rc" "backup_image.sh --mount mounts image"
     assert_contains "$out" "Mounted image read-only at: $mountpoint" \
         "mount mode reports mount point"
     assert_contains "$out" "Unmount and close LUKS with:" \
@@ -2635,7 +2649,7 @@ test_image_mount_and_unmount() {
 
     # An already active mount point cannot be mounted twice.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" "$image" "$mountpoint"
+    run_image "$out" --mount "$image" "$mountpoint"
     rc=$?
     assert_status 1 "$rc" "mount refuses an already mounted image"
     assert_contains "$out" "Failed to open LUKS2 image read-only" \
@@ -2660,20 +2674,23 @@ test_image_mount_and_unmount() {
     assert_contains "$out" "Nothing unmounted and no LUKS mapper closed" \
         "second unmount error is reported"
 
-    # Explicit --mount option form.
+    # If the user unmounted manually, the mapper stays open; --unmount closes it.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$mountpoint" "$image"
+    run_image "$out" --mount "$image" "$mountpoint"
     rc=$?
-    assert_status 0 "$rc" "backup_image.sh --mount option succeeds"
-    assert_contains "$out" "Mounted image read-only at: $mountpoint" \
-        "--mount option reports mount point"
+    assert_status 0 "$rc" "second mount for manual-umount case succeeds"
+    "${MOCKS}/umount" -- "$mountpoint" >/dev/null 2>&1
+    rc=$?
+    assert_status 0 "$rc" "manual umount simulation succeeds"
     mounted_name="$(find "$FAKE_MAPPER_DIR" -maxdepth 1 -name 'backup-image-*' -print -quit)"
-    assert_true "--mount keeps LUKS mapper open" test -n "$mounted_name"
+    assert_true "manual umount leaves LUKS mapper open" test -n "$mounted_name"
     RUN_INPUT="$PASSWORD"
     run_image "$out" --unmount "$mountpoint"
     rc=$?
-    assert_status 0 "$rc" "--unmount after --mount succeeds"
-    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount after --mount closes mapper"
+    assert_status 0 "$rc" "--unmount cleans up mapper after manual umount"
+    assert_contains "$out" "Mount point was not mounted; closed leftover LUKS mapper" \
+        "leftover mapper cleanup is reported"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount after manual umount closes mapper"
 
     # Non-empty mount point is rejected before the sudo password prompt.
     nonempty="$T/not-empty"
@@ -2681,7 +2698,7 @@ test_image_mount_and_unmount() {
     printf 'x\n' > "$nonempty/file"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" "$image" "$nonempty"
+    run_image "$out" --mount "$image" "$nonempty"
     rc=$?
     assert_status 1 "$rc" "mount rejects non-empty mount point"
     assert_contains "$out" "Mount point directory is not empty" \
@@ -2690,7 +2707,7 @@ test_image_mount_and_unmount() {
 
     # Mounting at / is refused.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" "$image" /
+    run_image "$out" --mount "$image" /
     rc=$?
     assert_status 1 "$rc" "mount refuses /"
     assert_contains "$out" "Refusing to mount image at /" "mount / error message"
@@ -2699,7 +2716,7 @@ test_image_mount_and_unmount() {
     failed_mount="$T/mnt/failed"
     export FAKE_MOUNT_FAIL=1
     RUN_INPUT="$PASSWORD"
-    run_image "$out" "$image" "$failed_mount"
+    run_image "$out" --mount "$image" "$failed_mount"
     rc=$?
     unset FAKE_MOUNT_FAIL
     assert_status 1 "$rc" "mount failure exits nonzero"
@@ -2708,13 +2725,15 @@ test_image_mount_and_unmount() {
     assert_file_missing "$failed_mount" "failed mount removes created mount point"
     assert_eq "" "$(cat "$FAKE_MOUNTS_FILE")" "failed mount leaves no mount state"
 
-    # A bare image is not an extraction request: mount mode needs a mount point.
+    # Implicit mount without --mount is rejected.
+    : > "$FAKE_MOUNT_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" "$image"
+    run_image "$out" "$image" "$mountpoint"
     rc=$?
-    assert_status 1 "$rc" "mount mode requires mount point"
-    assert_contains "$out" "Expected IMAGE and MOUNTPOINT" \
-        "missing mount point error is reported"
+    assert_status 1 "$rc" "implicit mount without --mount is rejected"
+    assert_contains "$out" "No operation specified" \
+        "implicit mount error says operation is required"
+    assert_eq "" "$(cat "$FAKE_MOUNT_LOG")" "implicit mount does not call mount"
 }
 
 test_restore_salvage_and_header() {
@@ -2744,46 +2763,38 @@ test_restore_salvage_and_header() {
 
     dest_ok="$T/restore-ok"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$dest_ok" "$new_image"
+    run_image "$out" --extract "$new_image" "$dest_ok"
     rc=$?
     assert_status 0 "$rc" "extract succeeds for intact image"
     assert_eq "salvage-payload" "$(cat "$dest_ok/${D#/}/salvage.txt" 2>/dev/null || true)" \
         "restore extracts intact image content"
 
-    # Corrupt image data: default restore refuses, --force salvages read-only.
+    # Corrupt image data: warn and continue transparently in read-only mode.
     printf 'X' | dd of="$new_image" bs=1 seek=$((16 * 1024 * 1024)) conv=notrunc status=none
-    dest_bad="$T/restore-refused"
-    RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$dest_bad" "$new_image"
-    rc=$?
-    assert_status 1 "$rc" "extract refuses image with SHA-256 mismatch"
-    assert_contains "$out" "Image integrity check failed" "SHA mismatch error is reported"
-    assert_contains "$out" "SHA-256 mismatch" "SHA mismatch names checksum"
-    assert_contains "$out" "--force" "SHA mismatch error suggests --force"
-    assert_file_missing "$dest_bad" "refused restore creates no destination directory"
-
+    dest_bad="$T/restore-salvage"
     : > "$FAKE_CRYPTSETUP_LOG"
-    dest_force="$T/restore-force"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --force --extract "$dest_force" "$new_image"
+    run_image "$out" --extract "$new_image" "$dest_bad"
     rc=$?
-    assert_status 0 "$rc" "extract --force salvages mismatched image"
-    assert_contains "$out" "Continuing in read-only salvage mode (--force)" \
-        "forced restore logs salvage mode"
-    assert_eq "salvage-payload" "$(cat "$dest_force/${D#/}/salvage.txt" 2>/dev/null || true)" \
-        "forced restore extracts salvageable content"
-    assert_true "forced restore opens LUKS mapping read-only" \
+    assert_status 0 "$rc" "extract salvages image with SHA-256 mismatch"
+    assert_contains "$out" "Image integrity check failed" "SHA mismatch warning is reported"
+    assert_contains "$out" "SHA-256 mismatch" "SHA mismatch names checksum"
+    assert_contains "$out" "Continuing in read-only salvage mode" \
+        "transparent read-only salvage mode is reported"
+    assert_eq "salvage-payload" "$(cat "$dest_bad/${D#/}/salvage.txt" 2>/dev/null || true)" \
+        "transparent salvage extracts readable content"
+    assert_true "salvage opens LUKS mapping read-only" \
         grep -Fq -- "--readonly" "$FAKE_CRYPTSETUP_LOG"
-    assert_no_mapper "$FAKE_MAPPER_DIR" "forced restore closes LUKS mapper"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "salvage closes LUKS mapper"
 
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --force --extract "$dest_force" "$new_image"
+    run_image "$out" --extract "$new_image" "$dest_bad"
     rc=$?
     assert_status 1 "$rc" "extract rejects non-empty destination"
     assert_contains "$out" "Destination directory is not empty" \
         "non-empty destination error message"
 
-    # Header damage: --force falls back to the unencrypted header backup.
+    # Header damage automatically falls back to the unencrypted header backup.
     copy_dir="$T/header-case"
     mkdir -p "$copy_dir"
     cp -a -- "$new_image" "$new_key" "$new_header" "$copy_dir/"
@@ -2794,9 +2805,9 @@ test_restore_salvage_and_header() {
     dest_header="$T/restore-header"
     : > "$FAKE_CRYPTSETUP_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --force --extract "$dest_header" "$copy_image"
+    run_image "$out" --extract "$copy_image" "$dest_header"
     rc=$?
-    assert_status 0 "$rc" "extract --force uses header backup for damaged header"
+    assert_status 0 "$rc" "extract uses header backup for damaged header"
     assert_contains "$out" "trying header backup" "restore logs header backup fallback"
     assert_eq "salvage-payload" "$(cat "$dest_header/${D#/}/salvage.txt" 2>/dev/null || true)" \
         "header-backup restore extracts content"
@@ -2827,7 +2838,7 @@ test_restore_salvage_and_header() {
     mkdir -p "$T/lost-key"
     cp -a -- "$new_image" "$T/lost-key/"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$T/restore-lost" "$T/lost-key/$(basename -- "$new_image")"
+    run_image "$out" --extract "$T/lost-key/$(basename -- "$new_image")" "$T/restore-lost"
     rc=$?
     assert_status 1 "$rc" "extract fails when key bundle is missing"
     assert_contains "$out" "Key bundle not found" "missing key bundle error is reported"
@@ -2835,7 +2846,7 @@ test_restore_salvage_and_header() {
     mkdir -m 700 "$T/empty-gnupg"
     RUN_INPUT="$PASSWORD"
     printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$T/empty-gnupg" \
-        "$IMAGE_TOOL" --extract "$T/restore-nokey" "$new_image" > "$out" 2>&1
+        "$IMAGE_TOOL" --extract "$new_image" "$T/restore-nokey" > "$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "extract fails without recipient private key"
     assert_contains "$out" "Failed to decrypt key bundle" "missing private key error is reported"
@@ -2849,7 +2860,7 @@ test_restore_salvage_and_header() {
     export FAKE_SUDO_HANG_CMD="unsquashfs -ll"
     export FAKE_SUDO_HANG_SECONDS=30
     rc="$(run_script_with_sigint "$IMAGE_TOOL" "$out" "$marker" "$T/input" \
-        --force --list "$new_image")"
+        --list "$new_image")"
     unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
     assert_status 130 "$rc" "SIGINT during restore --list exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
@@ -2891,7 +2902,7 @@ test_metadata_preservation() {
     image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
     restore="$T/metadata-restore"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$restore" "$image"
+    run_image "$out" --extract "$image" "$restore"
     rc=$?
     assert_status 0 "$rc" "metadata extract succeeds"
 

@@ -12,7 +12,6 @@ DEST=""
 MOUNT_POINT=""
 UNMOUNT_POINT=""
 MODE=""
-FORCE=0
 CREATED_MOUNTPOINT=""
 MAPPER_NAME=""
 LUKS_OPEN=0
@@ -111,40 +110,37 @@ trap 'handle_signal HUP 129' HUP
 
 usage() {
     cat <<'EOF'
-Usage: backup_image.sh [OPTIONS] IMAGE [MOUNTPOINT]
-       backup_image.sh [OPTIONS] --extract DEST IMAGE
-       backup_image.sh [OPTIONS] --list IMAGE
+Usage: backup_image.sh --mount IMAGE MOUNTPOINT
+       backup_image.sh --extract IMAGE DEST
+       backup_image.sh --list IMAGE
        backup_image.sh --unmount MOUNTPOINT
 
-Mount (default), list, extract, or unmount a system backup image
+Mount, extract, list, or unmount a system backup image
 (backup_system_..._full.squashfs.luks.img). The key bundle
 (*.squashfs.key.gpg) must be next to IMAGE; the LUKS2 header backup
 (*.squashfs.luks-header) is used if the image header is damaged.
 
-The image size and SHA-256 are verified against the key bundle before
-opening. The LUKS2 image is always opened read-only.
+An operation is always explicit: the image comes first, followed by the
+mount point or extraction directory. The image size and SHA-256 are verified
+against the key bundle before opening. The LUKS2 image is always opened
+read-only.
 
 Modes:
-  (default)             Mount IMAGE read-only at MOUNTPOINT. The LUKS mapper
+  -m, --mount           Mount IMAGE read-only at MOUNTPOINT. The LUKS mapper
                         stays open while mounted; use --unmount to unmount
                         and close it
-  -m, --mount DIR       Same as default, with the mount point given as an
-                        option (IMAGE is the only positional argument)
-  -x, --extract DEST    Extract IMAGE into DEST (must be absent or empty)
+  -x, --extract         Extract IMAGE into DEST (must be absent or empty)
   -l, --list            List files in IMAGE without extracting
-  -u, --unmount DIR     Unmount DIR and close its LUKS mapper
+  -u, --unmount         Unmount MOUNTPOINT and close its LUKS mapper
 
 Options:
-  -f, --force           On SHA-256/size or LUKS UUID mismatch, or a damaged
-                        LUKS2 header, skip the refusal and try a read-only
-                        salvage (uses the header backup when needed)
   -h, --help            Show this help and exit
 
 Examples:
-  backup_image.sh IMAGE /mnt/backup
+  backup_image.sh --mount IMAGE /mnt/backup
   backup_image.sh --unmount /mnt/backup
   backup_image.sh --list IMAGE
-  backup_image.sh --extract /mnt/restore IMAGE
+  backup_image.sh --extract IMAGE /mnt/restore
 EOF
 }
 
@@ -198,11 +194,6 @@ set_mode() {
     MODE="$new_mode"
 }
 
-require_option_arg() {
-    local opt="$1"
-    (($# >= 2)) || die "Option $opt requires an argument (use --help)"
-}
-
 parse_args() {
     local -a positional=()
     while (($#)); do
@@ -215,50 +206,16 @@ parse_args() {
                 set_mode list
                 shift
                 ;;
-            -f|--force)
-                FORCE=1
-                shift
-                ;;
             -m|--mount)
-                require_option_arg "$@"
-                shift
                 set_mode mount
-                MOUNT_POINT="$1"
-                shift
-                ;;
-            --mount=*)
-                set_mode mount
-                MOUNT_POINT="${1#--mount=}"
-                [[ -n "$MOUNT_POINT" ]] ||
-                    die "Option --mount requires an argument (use --help)"
                 shift
                 ;;
             -x|--extract)
-                require_option_arg "$@"
-                shift
                 set_mode extract
-                DEST="$1"
-                shift
-                ;;
-            --extract=*)
-                set_mode extract
-                DEST="${1#--extract=}"
-                [[ -n "$DEST" ]] ||
-                    die "Option --extract requires an argument (use --help)"
                 shift
                 ;;
             -u|--unmount)
-                require_option_arg "$@"
-                shift
                 set_mode unmount
-                UNMOUNT_POINT="$1"
-                shift
-                ;;
-            --unmount=*)
-                set_mode unmount
-                UNMOUNT_POINT="${1#--unmount=}"
-                [[ -n "$UNMOUNT_POINT" ]] ||
-                    die "Option --unmount requires an argument (use --help)"
                 shift
                 ;;
             --)
@@ -279,15 +236,14 @@ parse_args() {
     done
 
     if [[ -z "$MODE" ]]; then
-        MODE="mount"
+        die "No operation specified; use --mount, --extract, --list or --unmount (use --help)"
     fi
 
     case "$MODE" in
         unmount)
-            ((${#positional[@]} == 0)) ||
-                die "--unmount does not accept positional arguments (use --help)"
-            [[ -n "$UNMOUNT_POINT" ]] ||
-                die "--unmount requires MOUNTPOINT (use --help)"
+            ((${#positional[@]} == 1)) ||
+                die "--unmount requires exactly one MOUNTPOINT argument (use --help)"
+            UNMOUNT_POINT="${positional[0]}"
             ;;
         list)
             ((${#positional[@]} == 1)) ||
@@ -295,22 +251,16 @@ parse_args() {
             IMAGE="${positional[0]}"
             ;;
         extract)
-            ((${#positional[@]} == 1)) ||
-                die "--extract requires DEST and exactly one IMAGE argument (use --help)"
-            [[ -n "$DEST" ]] || die "--extract requires DEST (use --help)"
+            ((${#positional[@]} == 2)) ||
+                die "--extract requires IMAGE and DEST arguments (use --help)"
             IMAGE="${positional[0]}"
+            DEST="${positional[1]}"
             ;;
         mount)
-            if [[ -n "$MOUNT_POINT" ]]; then
-                ((${#positional[@]} == 1)) ||
-                    die "--mount requires exactly one IMAGE argument (use --help)"
-                IMAGE="${positional[0]}"
-            else
-                ((${#positional[@]} == 2)) ||
-                    die "Expected IMAGE and MOUNTPOINT arguments (use --help)"
-                IMAGE="${positional[0]}"
-                MOUNT_POINT="${positional[1]}"
-            fi
+            ((${#positional[@]} == 2)) ||
+                die "--mount requires IMAGE and MOUNTPOINT arguments (use --help)"
+            IMAGE="${positional[0]}"
+            MOUNT_POINT="${positional[1]}"
             ;;
     esac
 }
@@ -401,12 +351,8 @@ verify_image_integrity() {
     fi
 
     if ((mismatch)); then
-        if ((FORCE)); then
-            log_warn "Image integrity check failed: ${details}"
-            log_warn "Continuing in read-only salvage mode (--force)"
-        else
-            die "Image integrity check failed: ${details} (use --force for a read-only salvage attempt)"
-        fi
+        log_warn "Image integrity check failed: ${details}"
+        log_warn "Continuing in read-only salvage mode"
     fi
 }
 
@@ -419,24 +365,17 @@ check_image_header() {
         actual_uuid="${actual_uuid//$'\r'/}"
         actual_uuid="${actual_uuid//$'\n'/}"
         if [[ "${actual_uuid,,}" != "$BUNDLE_LUKS_UUID" ]]; then
-            if ((FORCE)); then
-                log_warn "LUKS UUID mismatch (bundle=${BUNDLE_LUKS_UUID}, actual=${actual_uuid,,}); continuing in salvage mode"
-            else
-                die "LUKS UUID mismatch (bundle=${BUNDLE_LUKS_UUID}, actual=${actual_uuid,,})"
-            fi
+            log_warn "LUKS UUID mismatch (bundle=${BUNDLE_LUKS_UUID}, actual=${actual_uuid,,}); continuing in read-only salvage mode"
         fi
         return 0
     fi
 
-    if ((FORCE)); then
-        if [[ -f "$HEADER_FILE" && -r "$HEADER_FILE" ]]; then
-            log_warn "Image LUKS header is damaged or invalid; trying header backup: $HEADER_FILE"
-            HEADER_MODE="backup"
-            return 0
-        fi
-        die "Image LUKS header is damaged and header backup is missing: $HEADER_FILE"
+    if [[ -f "$HEADER_FILE" && -r "$HEADER_FILE" ]]; then
+        log_warn "Image LUKS header is damaged or invalid; trying header backup: $HEADER_FILE"
+        HEADER_MODE="backup"
+        return 0
     fi
-    die "Cannot read LUKS UUID from image (header damaged? try --force to use the header backup): $image"
+    die "Cannot read LUKS UUID from image and header backup is missing: $HEADER_FILE ($image)"
 }
 
 open_luks_readonly() {
@@ -458,7 +397,7 @@ open_image() {
     else
         if open_luks_readonly "$image" "$mapper"; then
             :
-        elif ((FORCE)) && [[ -f "$HEADER_FILE" && -r "$HEADER_FILE" ]]; then
+        elif [[ -f "$HEADER_FILE" && -r "$HEADER_FILE" ]]; then
             log_warn "Could not open image with its embedded LUKS header; trying header backup: $HEADER_FILE"
             open_luks_readonly "$image" "$mapper" "$HEADER_FILE" || return 1
         else
@@ -637,11 +576,7 @@ main() {
         if ! sudo --non-interactive -- sh -c \
             'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
             sh "$DEST" "/dev/mapper/$mapper"; then
-            if ((FORCE)); then
-                log_warn "Salvage extraction was incomplete; partially restored files are in: $DEST"
-            else
-                log_error "Failed to extract image to: $DEST"
-            fi
+            log_error "Failed to extract image to: $DEST (partially restored files may remain)"
             rc=1
         else
             log_info "Extracted image to: $DEST"
