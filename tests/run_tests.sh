@@ -1945,7 +1945,7 @@ test_terminal_logging_and_progress() {
 test_repack_chain() {
     local out rc mnow system_dir D full inc new_image new_key new_header restore
     local manifest bundle key_hex luks_uuid tamper_dir tamper_inc badcrypt_dir badcrypt_full
-    local badcrypt_sha badcrypt_manifest mksquashfs_log
+    local badcrypt_sha badcrypt_manifest mksquashfs_log extract_staging
     init_case t_repack
     mksquashfs_log="$T/mksquashfs.args"
     out="$T/out"
@@ -2076,6 +2076,11 @@ EOF
         "repack reports manifest chain composition"
     assert_contains "$out" "Extraction staging directory:" "repack logs extraction staging directory"
     assert_contains "$out" "live filesystem is not modified" "repack clarifies live files are untouched"
+    extract_staging="$(sed -n 's/.*Extraction staging directory: \([^ ]*\).*/\1/p' "$out" | head -1)"
+    assert_contains "$out" "Extracting full: ${full##*/} -> ${extract_staging}" \
+        "repack shows extraction destination for full archive"
+    assert_contains "$out" "Extracting inc: ${inc##*/} -> ${extract_staging}" \
+        "repack shows extraction destination for incremental archive"
     assert_contains "$out" "Building SquashFS image:" "repack logs SquashFS build"
     assert_contains "$out" "Verified LUKS2 image and SquashFS filesystem" \
         "repack verifies LUKS2 image and filesystem"

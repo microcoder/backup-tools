@@ -843,7 +843,7 @@ main() {
     local i archive tar_err_log
     for i in "${!MANIFEST_FILES[@]}"; do
         archive="${TARGET_DIR}/${MANIFEST_FILES[$i]}"
-        log_info "Extracting ${MANIFEST_TYPES[$i]}: ${MANIFEST_FILES[$i]}"
+        log_info "Extracting ${MANIFEST_TYPES[$i]}: ${MANIFEST_FILES[$i]} -> ${extract_dir}"
         sudo_validate || die "sudo authentication failed"
 
         local -a tar_opts=()
