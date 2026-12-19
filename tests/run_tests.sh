@@ -1578,8 +1578,7 @@ test_incus_success_after_failure() {
     run_create "$out" --only incus
     rc=$?
     assert_status 0 "$rc" "incus-only backup succeeds"
-    assert_true "help.md is copied to incus backup directory" \
-        cmp -s "$REPO_DIR/help.md" "$incus_dir/help.md"
+    assert_file_missing "$incus_dir/help.md" "help.md is not copied to incus backup directory"
     assert_contains "$out" "Incus backup completed successfully" "incus backup logs success"
     assert_contains "$out" "Incus:  OK" "summary reports incus success"
     assert_contains "$out" "System: skipped (--only)" "summary reports system skipped"
@@ -1946,8 +1945,9 @@ test_terminal_logging_and_progress() {
 test_repack_chain() {
     local out rc mnow system_dir D full inc new_image new_key new_header restore
     local manifest bundle key_hex luks_uuid tamper_dir tamper_inc badcrypt_dir badcrypt_full
-    local badcrypt_sha badcrypt_manifest
+    local badcrypt_sha badcrypt_manifest mksquashfs_log
     init_case t_repack
+    mksquashfs_log="$T/mksquashfs.args"
     out="$T/out"
     mnow="$(date +%Y.%m)"
     system_dir="$TEST_BACKUP_DIR/$mnow/system"
@@ -2002,7 +2002,8 @@ EOF
     rc=$?
     assert_status 1 "$rc" "repack rejects archive with tampered contents"
     assert_contains "$out" "SHA-256 mismatch" "repack tamper error mentions SHA-256 mismatch"
-    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "manifest/archive verification happens before sudo password"
+    assert_true "sudo authentication is established before manifest verification" \
+        grep -Fq -- "--validate" "$TEST_SUDO_LOG"
     assert_eq 2 "$(find "$tamper_dir" -maxdepth 1 -name 'backup_system_*.tar.zst.gpg' -print | wc -l)" \
         "tampered chain files remain intact"
     assert_no_residue "$TEST_BACKUP_DIR" "failed tampered repack leaves no staging directory"
@@ -2040,9 +2041,22 @@ EOF
     export FAKE_SUDO_PASSWORD="$PASSWORD"
     assert_status 1 "$rc" "repack rejects wrong sudo password"
     assert_contains "$out" "Wrong sudo password" "repack wrong password message"
+    assert_not_contains "$out" "Verifying " "repack requests sudo before manifest verification"
     assert_file_exists "$full" "old full archive kept after wrong repack password"
     assert_file_exists "$inc" "old incremental archive kept after wrong repack password"
     assert_no_residue "$TEST_BACKUP_DIR" "wrong repack password leaves no staging directory"
+
+    # Simulate the sudo timestamp expiring while mksquashfs runs: the next
+    # privileged command must refresh it using the stored password.  Also
+    # record the SquashFS staging filename to check that it has no doubled
+    # .squashfs suffix.
+    cat > "$T/bin/mksquashfs" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "$mksquashfs_log"
+rm -f -- "\${FAKE_SUDO_AUTH_FILE:-}"
+exec "$REAL_MKSQUASHFS" "\$@"
+EOF
+    chmod +x "$T/bin/mksquashfs"
 
     # Successful repack from the system directory without an explicit path.
     rm -f -- "$TEST_SUDO_AUTH"
@@ -2051,7 +2065,13 @@ EOF
         printf '%s\n' "$PASSWORD" | "$REPACK"
     ) >"$out" 2>&1
     rc=$?
+    rm -f -- "$T/bin/mksquashfs"
     assert_status 0 "$rc" "repack succeeds from cwd without directory argument"
+    assert_true "repack refreshes sudo after long mksquashfs" \
+        test -e "$TEST_SUDO_AUTH"
+    assert_contains "$mksquashfs_log" ".squashfs " "SquashFS staging name has one extension"
+    assert_not_contains "$mksquashfs_log" ".squashfs.squashfs" \
+        "SquashFS staging name has no doubled extension"
     assert_contains "$out" "Loaded manifest: 2 archive(s) (full: 1, inc: 1)" \
         "repack reports manifest chain composition"
     assert_contains "$out" "Extraction staging directory:" "repack logs extraction staging directory"

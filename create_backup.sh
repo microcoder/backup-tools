@@ -238,7 +238,7 @@ Options:
   --dry-run             Show the planned actions without changing files
   --only system|incus   Back up only the selected part
   --full                Force a full system backup and start a new chain
-                        (ignores the current .snar; old archives are kept)
+                        (ignores the current .snar; existing archives are kept)
 
 Environment:
   BACKUP_CONFIG         Shared config file (default: <script_dir>/backup.conf)
@@ -936,7 +936,6 @@ backup_incus() {
         log_error "Cannot create Incus backup directory: $containers_dir"
         return 1
     fi
-    copy_help_file "$incus_dir" || return 1
 
     work_dir="$(mktemp -d "${incus_dir}/.tmp-incus-XXXXXX")" || {
         log_error "Cannot create temporary directory under $incus_dir"
