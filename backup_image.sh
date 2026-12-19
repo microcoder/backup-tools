@@ -10,7 +10,7 @@ KEY_FILE=""
 HEADER_FILE=""
 DEST=""
 MOUNT_POINT=""
-UNMOUNT_POINT=""
+UMOUNT_POINT=""
 MODE=""
 CREATED_MOUNTPOINT=""
 MAPPER_NAME=""
@@ -58,13 +58,7 @@ die() {
 close_mapper() {
     local mapper="$1"
     [[ -n "$mapper" ]] || return 0
-    if [[ -n "$PASSWORD" ]]; then
-        printf '%s\n' "$PASSWORD" |
-            sudo --stdin --prompt='' -- cryptsetup close "$mapper" >/dev/null 2>&1 ||
-            sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1
-    else
-        sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1
-    fi
+    sudo_n cryptsetup close "$mapper" >/dev/null 2>&1
 }
 
 remove_created_mountpoint() {
@@ -74,8 +68,7 @@ remove_created_mountpoint() {
         return 0
     fi
     if [[ -n "$PASSWORD" ]]; then
-        printf '%s\n' "$PASSWORD" |
-            sudo --stdin --prompt='' -- rmdir -- "$dir" >/dev/null 2>&1 || true
+        sudo_n rmdir -- "$dir" >/dev/null 2>&1 || true
     fi
 }
 
@@ -113,7 +106,7 @@ usage() {
 Usage: backup_image.sh --mount IMAGE MOUNTPOINT
        backup_image.sh --extract IMAGE DEST
        backup_image.sh --list IMAGE
-       backup_image.sh --unmount MOUNTPOINT
+       backup_image.sh --umount MOUNTPOINT
 
 Mount, extract, list, or unmount a system backup image
 (backup_system_YYYY.MM.DD-HHMMSS_full.squashfs.luks.img). The key bundle
@@ -128,18 +121,18 @@ read-only.
 
 Modes:
   -m, --mount           Mount IMAGE read-only at MOUNTPOINT. The LUKS mapper
-                        stays open while mounted; use --unmount to unmount
+                        stays open while mounted; use --umount to unmount
                         and close it
   -x, --extract         Extract IMAGE into DEST (must be absent or empty)
   -l, --list            List files in IMAGE without extracting
-  -u, --unmount         Unmount MOUNTPOINT and close its LUKS mapper
+  -u, --umount          Unmount MOUNTPOINT and close its LUKS mapper
 
 Options:
   -h, --help            Show this help and exit
 
-Examples:
+Running without arguments prints this help. Examples:
   backup_image.sh --mount IMAGE /mnt/backup
-  backup_image.sh --unmount /mnt/backup
+  backup_image.sh --umount /mnt/backup
   backup_image.sh --list IMAGE
   backup_image.sh --extract IMAGE /mnt/restore
 EOF
@@ -162,7 +155,7 @@ check_dependencies() {
     require_command cryptsetup cryptsetup
 
     case "$MODE" in
-        unmount)
+        umount)
             require_command umount util-linux
             ;;
         mount)
@@ -197,6 +190,12 @@ set_mode() {
 
 parse_args() {
     local -a positional=()
+
+    if (($# == 0)); then
+        usage
+        exit 0
+    fi
+
     while (($#)); do
         case "$1" in
             -h|--help)
@@ -215,8 +214,9 @@ parse_args() {
                 set_mode extract
                 shift
                 ;;
-            -u|--unmount)
-                set_mode unmount
+            -u|--umount|--unmount)
+                # --unmount is kept as a hidden compatibility alias.
+                set_mode umount
                 shift
                 ;;
             --)
@@ -237,14 +237,14 @@ parse_args() {
     done
 
     if [[ -z "$MODE" ]]; then
-        die "No operation specified; use --mount, --extract, --list or --unmount (use --help)"
+        die "No operation specified; use --mount, --extract, --list or --umount (use --help)"
     fi
 
     case "$MODE" in
-        unmount)
+        umount)
             ((${#positional[@]} == 1)) ||
-                die "--unmount requires exactly one MOUNTPOINT argument (use --help)"
-            UNMOUNT_POINT="${positional[0]}"
+                die "--umount requires exactly one MOUNTPOINT argument (use --help)"
+            UMOUNT_POINT="${positional[0]}"
             ;;
         list)
             ((${#positional[@]} == 1)) ||
@@ -266,6 +266,22 @@ parse_args() {
     esac
 }
 
+sudo_validate() {
+    if [[ -n "${PASSWORD:-}" ]]; then
+        printf '%s\n' "$PASSWORD" |
+            sudo --stdin --prompt='' --validate >/dev/null 2>&1
+    else
+        sudo --non-interactive --validate >/dev/null 2>&1
+    fi
+}
+
+# Refresh the sudo timestamp immediately before a privileged command.  Large
+# images can take a long time to verify, outliving the default sudo timeout.
+sudo_n() {
+    sudo_validate || return 1
+    sudo --non-interactive -- "$@"
+}
+
 get_sudo_password() {
     PASSWORD=""
     if ! IFS= read -rsp "Password for sudo: " -t 30 PASSWORD; then
@@ -276,8 +292,7 @@ get_sudo_password() {
     [[ -n "$PASSWORD" ]] || die "Empty password is not allowed"
 
     sudo -k >/dev/null 2>&1 || true
-    if ! printf '%s\n' "$PASSWORD" |
-        sudo --stdin --prompt='' --validate >/dev/null 2>&1; then
+    if ! sudo_validate; then
         PASSWORD=""
         die "Wrong sudo password"
     fi
@@ -362,7 +377,7 @@ check_image_header() {
     local actual_uuid
 
     HEADER_MODE="embedded"
-    if actual_uuid="$(sudo --non-interactive -- cryptsetup luksUUID "$image" 2>/dev/null)"; then
+    if actual_uuid="$(sudo_n cryptsetup luksUUID "$image" 2>/dev/null)"; then
         actual_uuid="${actual_uuid//$'\r'/}"
         actual_uuid="${actual_uuid//$'\n'/}"
         if [[ "${actual_uuid,,}" != "$BUNDLE_LUKS_UUID" ]]; then
@@ -386,7 +401,7 @@ open_luks_readonly() {
     if [[ -n "$header" ]]; then
         header_args=(--header "$header")
     fi
-    printf '%s' "$KEY_HEX" | sudo --non-interactive -- cryptsetup open \
+    printf '%s' "$KEY_HEX" | sudo_n cryptsetup open \
         --readonly "${header_args[@]}" --key-file - "$image" "$mapper"
 }
 
@@ -426,7 +441,7 @@ ensure_mountpoint() {
         CREATED_MOUNTPOINT="$MOUNT_POINT"
         return 0
     fi
-    if sudo --non-interactive -- mkdir -p -- "$MOUNT_POINT"; then
+    if sudo_n mkdir -p -- "$MOUNT_POINT"; then
         CREATED_MOUNTPOINT="$MOUNT_POINT"
         return 0
     fi
@@ -441,7 +456,7 @@ mount_image() {
         return 1
     fi
 
-    if ! sudo --non-interactive -- mount -t squashfs -o ro,nosuid,nodev -- \
+    if ! sudo_n mount -t squashfs -o ro,nosuid,nodev -- \
         "/dev/mapper/$mapper" "$MOUNT_POINT"; then
         log_error "Failed to mount SquashFS image at: $MOUNT_POINT"
         return 1
@@ -454,36 +469,38 @@ mount_image() {
 
     log_info "Mounted image read-only at: $MOUNT_POINT"
     log_info "LUKS mapper: /dev/mapper/$mapper"
-    log_info "Unmount and close LUKS with: $(basename -- "$0") --unmount $MOUNT_POINT"
+    log_info "Unmount and close LUKS with: $(basename -- "$0") --umount $MOUNT_POINT"
     return 0
 }
 
-unmount_image() {
-    UNMOUNT_POINT="$(realpath -m -- "$UNMOUNT_POINT" 2>/dev/null || true)"
-    [[ -n "$UNMOUNT_POINT" ]] || die "Invalid mount point path"
-    [[ "$UNMOUNT_POINT" != "/" ]] || die "Refusing to unmount /"
+umount_image() {
+    UMOUNT_POINT="$(realpath -m -- "$UMOUNT_POINT" 2>/dev/null || true)"
+    [[ -n "$UMOUNT_POINT" ]] || die "Invalid mount point path"
+    [[ "$UMOUNT_POINT" != "/" ]] || die "Refusing to unmount /"
 
     get_sudo_password
 
     local mapper umount_ok=0 close_ok=0
-    mapper="$(mapper_name_for_mountpoint "$UNMOUNT_POINT")"
+    mapper="$(mapper_name_for_mountpoint "$UMOUNT_POINT")"
 
-    if sudo --non-interactive -- umount -- "$UNMOUNT_POINT"; then
+    if sudo_n umount -- "$UMOUNT_POINT"; then
         umount_ok=1
-        log_info "Unmounted: $UNMOUNT_POINT"
+        log_info "Unmounted filesystem: $UMOUNT_POINT"
     else
-        log_warn "Failed to unmount $UNMOUNT_POINT (it may not be mounted)"
+        log_warn "Failed to unmount filesystem at $UMOUNT_POINT (it may not be mounted)"
     fi
 
     if close_mapper "$mapper"; then
         close_ok=1
-        log_info "Closed LUKS mapper: $mapper"
+        if ((umount_ok)); then
+            log_info "Closed LUKS mapper: $mapper"
+        fi
     else
         log_warn "Failed to close LUKS mapper (not open?): $mapper"
     fi
 
     if ((umount_ok && close_ok)); then
-        log_info "Unmounted image: $UNMOUNT_POINT"
+        log_info "Unmount complete: $UMOUNT_POINT"
         return 0
     fi
     if ((!umount_ok && close_ok)); then
@@ -491,10 +508,10 @@ unmount_image() {
         return 0
     fi
     if ((umount_ok && !close_ok)); then
-        log_error "Unmounted $UNMOUNT_POINT but failed to close LUKS mapper: $mapper"
+        log_error "Unmounted filesystem $UMOUNT_POINT but failed to close LUKS mapper: $mapper"
         return 1
     fi
-    log_error "Nothing unmounted and no LUKS mapper closed: $UNMOUNT_POINT"
+    log_error "Nothing unmounted and no LUKS mapper closed: $UMOUNT_POINT"
     return 1
 }
 
@@ -502,8 +519,8 @@ main() {
     parse_args "$@"
     check_dependencies
 
-    if [[ "$MODE" == "unmount" ]]; then
-        if unmount_image; then
+    if [[ "$MODE" == "umount" ]]; then
+        if umount_image; then
             return 0
         else
             return 1
@@ -519,9 +536,6 @@ main() {
     KEY_FILE="${sidecar_base}.luks-key.gpg"
     HEADER_FILE="${sidecar_base}.luks-header"
     [[ -f "$KEY_FILE" && -r "$KEY_FILE" ]] || die "Key bundle not found or not readable: $KEY_FILE"
-
-    read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")"
-    verify_image_integrity "$IMAGE"
 
     if [[ "$MODE" == "extract" ]]; then
         DEST="$(realpath -m -- "$DEST" 2>/dev/null || true)"
@@ -541,7 +555,13 @@ main() {
         fi
     fi
 
+    # Ask for sudo before key decryption and the potentially long SHA-256
+    # verification so the prompt is not missed and does not time out.
     get_sudo_password
+    log_info "Reading key bundle: $KEY_FILE"
+    read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")"
+    log_info "Verifying image integrity (size and SHA-256): $IMAGE"
+    verify_image_integrity "$IMAGE"
     check_image_header "$IMAGE"
 
     local mapper
@@ -550,6 +570,7 @@ main() {
     else
         mapper="backup-image-$$-${RANDOM}"
     fi
+    log_info "Opening LUKS2 image read-only..."
     if ! open_image "$IMAGE" "$mapper"; then
         die "Failed to open LUKS2 image read-only: $IMAGE"
     fi
@@ -568,14 +589,14 @@ main() {
 
     local rc=0
     if [[ "$MODE" == "list" ]]; then
-        if ! sudo --non-interactive -- unsquashfs -ll "/dev/mapper/$mapper"; then
+        if ! sudo_n unsquashfs -ll "/dev/mapper/$mapper"; then
             log_warn "Failed to list SquashFS filesystem"
             rc=1
         fi
     else
         # sudo normally applies its own umask; clear it inside the child so
         # unsquashfs restores the exact file modes stored in SquashFS.
-        if ! sudo --non-interactive -- sh -c \
+        if ! sudo_n sh -c \
             'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
             sh "$DEST" "/dev/mapper/$mapper"; then
             log_error "Failed to extract image to: $DEST (partially restored files may remain)"

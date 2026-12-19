@@ -23,6 +23,7 @@ REAL_TAR="$(type -P tar)"
 REAL_GPG="$(type -P gpg)"
 REAL_CRYPTSETUP="$(type -P cryptsetup)"
 REAL_MKSQUASHFS="$(type -P mksquashfs)"
+REAL_SHA256SUM="$(type -P sha256sum)"
 if [[ -z "$REAL_CRYPTSETUP" || -z "$REAL_MKSQUASHFS" ]]; then
     echo "cryptsetup and squashfs-tools are required for tests" >&2
     exit 1
@@ -668,7 +669,8 @@ init_case() {
         FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS \
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
-        FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL 2>/dev/null || true
+        FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL FAKE_IMAGE_VERIFY_AUTH_LOG \
+        2>/dev/null || true
 
     # Keep tests independent from the user's real backup.conf. Individual
     # tests override BACKUP_CONFIG when they need a different configuration.
@@ -985,6 +987,27 @@ test_help_and_arguments() {
         "help.md uses the current LUKS key bundle name"
     assert_not_contains "$REPO_DIR/help.md" "squashfs.luks-header" \
         "help.md uses the current LUKS header backup name"
+    assert_contains "$REPO_DIR/help.md" "help_image.md" \
+        "help.md lists the compact image help template"
+    assert_contains "$REPO_DIR/help.md" "--umount" \
+        "help.md documents the --umount option"
+    assert_not_contains "$REPO_DIR/help.md" "--unmount" \
+        "help.md does not use the old --unmount option"
+    assert_file_exists "$REPO_DIR/help_image.md" "compact image help template exists"
+    assert_contains "$REPO_DIR/help_image.md" "backup_image.sh" \
+        "compact image help documents backup_image.sh"
+    assert_contains "$REPO_DIR/help_image.md" "--umount" \
+        "compact image help documents --umount"
+    assert_contains "$REPO_DIR/help_image.md" ".luks-key.gpg" \
+        "compact image help documents the key bundle"
+    assert_contains "$REPO_DIR/help_image.md" ".luks-header" \
+        "compact image help documents the header backup"
+    assert_not_contains "$REPO_DIR/help_image.md" "--unmount" \
+        "compact image help does not use the old --unmount option"
+    assert_not_contains "$REPO_DIR/help_image.md" "create_system_backup.sh" \
+        "compact image help omits backup creation workflow"
+    assert_not_contains "$REPO_DIR/help_image.md" "repack_backup.sh" \
+        "compact image help omits repacking workflow"
 
     "$REPACK" --help >"$out" 2>&1
     rc=$?
@@ -1008,7 +1031,8 @@ test_help_and_arguments() {
     assert_contains "$out" "--list" "image tool help documents --list"
     assert_contains "$out" "--extract" "image tool help documents --extract"
     assert_contains "$out" "--mount" "image tool help documents --mount"
-    assert_contains "$out" "--unmount" "image tool help documents --unmount"
+    assert_contains "$out" "--umount" "image tool help documents --umount"
+    assert_not_contains "$out" "--unmount" "image tool help does not show old --unmount"
     assert_contains "$out" "read-only" "image tool help documents read-only salvage"
     assert_contains "$out" "--mount IMAGE MOUNTPOINT" "image tool help uses WHAT-then-WHERE order"
     assert_contains "$out" "--extract IMAGE DEST" "extract help uses WHAT-then-WHERE order"
@@ -1039,9 +1063,14 @@ test_help_and_arguments() {
     rc=$?
     assert_status 1 "$rc" "image tool rejects unknown option"
 
-    "$IMAGE_TOOL" >"$out" 2>&1
+    "$IMAGE_TOOL" >"$T/noargs" 2>&1
     rc=$?
-    assert_status 1 "$rc" "image tool rejects missing arguments"
+    assert_status 0 "$rc" "image tool without arguments exits 0"
+    "$IMAGE_TOOL" --help >"$T/helpout" 2>&1
+    assert_true "image tool without arguments prints the same output as --help" \
+        cmp -s "$T/noargs" "$T/helpout"
+    assert_not_contains "$T/noargs" "[ERROR]" \
+        "image tool without arguments does not report an error"
 
     "$IMAGE_TOOL" some-image.luks.img /mnt/backup >"$out" 2>&1
     rc=$?
@@ -1069,9 +1098,17 @@ test_help_and_arguments() {
     rc=$?
     assert_status 1 "$rc" "image tool --extract requires destination"
 
+    "$IMAGE_TOOL" --umount >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool --umount requires mount point"
+    assert_contains "$out" "--umount requires exactly one MOUNTPOINT" \
+        "--umount error uses the renamed option"
+
     "$IMAGE_TOOL" --unmount >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "image tool --unmount requires mount point"
+    assert_status 1 "$rc" "image tool --unmount compatibility alias is accepted"
+    assert_contains "$out" "--umount requires exactly one MOUNTPOINT" \
+        "--unmount alias maps to --umount"
 
     "$IMAGE_TOOL" --list --extract "$T/image.luks.img" "$T/extract-conflict" >"$out" 2>&1
     rc=$?
@@ -2198,6 +2235,10 @@ exec "$REAL_MKSQUASHFS" "\$@"
 EOF
     chmod +x "$T/bin/mksquashfs"
 
+    # Repack must recreate concise directory help even if an older system
+    # directory has no help.md.
+    rm -f -- "$system_dir/help.md"
+
     # Successful repack from the system directory without an explicit path.
     rm -f -- "$TEST_SUDO_AUTH"
     : > "$TEST_SUDO_LOG"
@@ -2319,8 +2360,19 @@ EOF
     else
         fail "repack manifest header row is readable"
     fi
-    assert_true "help.md remains in system backup directory" \
-        cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
+    assert_file_exists "$system_dir/help.md" "repack keeps help.md in the system backup directory"
+    assert_true "repack installs compact image help as help.md" \
+        cmp -s "$REPO_DIR/help_image.md" "$system_dir/help.md"
+    assert_contains "$out" "Installed image help: $system_dir/help.md" \
+        "repack logs compact image help installation"
+    assert_eq "644" "$(stat -c '%a' -- "$system_dir/help.md")" \
+        "installed image help has readable permissions"
+    assert_contains "$system_dir/help.md" "backup_image.sh" \
+        "installed help documents backup_image.sh"
+    assert_contains "$system_dir/help.md" "--umount" \
+        "installed help documents --umount"
+    assert_not_contains "$system_dir/help.md" "create_system_backup.sh" \
+        "installed help does not contain the full project workflow"
     assert_file_missing "$system_dir/repack_backup.sh" "repack script is not copied into backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore script is not copied into backup directory"
     assert_file_missing "$system_dir/backup_image.sh" "backup_image.sh is not copied into backup directory"
@@ -2715,6 +2767,8 @@ test_repack_failure_and_signal_cleanup() {
     old_full="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
     manifest="$system_dir/manifest.txt"
     manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+    local help_sha
+    help_sha="$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')"
 
     export FAKE_CRYPTSETUP_FAIL="luksFormat"
     RUN_INPUT="$PASSWORD"
@@ -2726,6 +2780,8 @@ test_repack_failure_and_signal_cleanup() {
     assert_file_exists "$old_full" "old full archive kept after LUKS format failure"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after LUKS format failure"
+    assert_eq "$help_sha" "$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')" \
+        "help.md unchanged after LUKS format failure"
     assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "no SquashFS sidecar published after LUKS format failure"
     assert_no_residue "$TEST_BACKUP_DIR" "LUKS format failure cleans temporary files"
@@ -2741,6 +2797,8 @@ test_repack_failure_and_signal_cleanup() {
     assert_file_exists "$old_full" "old full archive kept after header backup failure"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after header backup failure"
+    assert_eq "$help_sha" "$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')" \
+        "help.md unchanged after header backup failure"
     assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "no SquashFS sidecar published after header backup failure"
     assert_no_residue "$TEST_BACKUP_DIR" "header backup failure cleans temporary files"
@@ -2767,6 +2825,8 @@ EOF
     assert_file_exists "$old_full" "SIGINT during repack keeps old chain"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after SIGINT during repack"
+    assert_eq "$help_sha" "$(sha256sum -- "$system_dir/help.md" | awk '{print $1}')" \
+        "help.md unchanged after SIGINT during repack"
     assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "SIGINT during repack publishes no sidecars"
     assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during repack removes staging directory"
@@ -2796,7 +2856,7 @@ EOF
 
 test_image_mount_and_unmount() {
     local out rc mnow system_dir D image mountpoint nonempty failed_mount
-    local mounted_name
+    local mounted_name verify_auth_log
     init_case t_image_mount
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -2821,15 +2881,41 @@ test_image_mount_and_unmount() {
     : > "$FAKE_UMOUNT_LOG"
     : > "$FAKE_MOUNTS_FILE"
 
+    # Record whether sudo was already validated when the image SHA-256 starts.
+    verify_auth_log="$T/verify-auth.log"
+    rm -f -- "$TEST_SUDO_AUTH"
+    cat > "$T/bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *"$image"* && -n "\${FAKE_IMAGE_VERIFY_AUTH_LOG:-}" ]]; then
+    if [[ -n "\${FAKE_SUDO_AUTH_FILE:-}" && -e "\$FAKE_SUDO_AUTH_FILE" ]]; then
+        echo auth-present >> "\$FAKE_IMAGE_VERIFY_AUTH_LOG"
+    else
+        echo auth-missing >> "\$FAKE_IMAGE_VERIFY_AUTH_LOG"
+    fi
+fi
+exec "$REAL_SHA256SUM" "\$@"
+EOF
+    chmod +x "$T/bin/sha256sum"
+    : > "$verify_auth_log"
+    export FAKE_IMAGE_VERIFY_AUTH_LOG="$verify_auth_log"
+
     RUN_INPUT="$PASSWORD"
     run_image "$out" --mount "$image" "$mountpoint"
     rc=$?
+    unset FAKE_IMAGE_VERIFY_AUTH_LOG
+    rm -f -- "$T/bin/sha256sum"
     assert_status 0 "$rc" "backup_image.sh --mount mounts image"
+    assert_eq "auth-present" "$(cat "$verify_auth_log" 2>/dev/null)" \
+        "sudo password is validated before image integrity verification"
+    assert_contains "$out" "Reading key bundle:" \
+        "mount mode reports key bundle reading"
+    assert_contains "$out" "Verifying image integrity (size and SHA-256): $image" \
+        "mount mode reports image verification progress"
     assert_contains "$out" "Mounted image read-only at: $mountpoint" \
         "mount mode reports mount point"
     assert_contains "$out" "Unmount and close LUKS with:" \
         "mount mode prints unmount hint"
-    assert_contains "$out" "--unmount $mountpoint" "unmount hint names mount point"
+    assert_contains "$out" "--umount $mountpoint" "umount hint names mount point"
     assert_contains "$FAKE_MOUNT_LOG" "-t squashfs -o ro,nosuid,nodev" \
         "mount uses read-only SquashFS options"
     assert_contains "$FAKE_MOUNT_LOG" "$mountpoint" "mount command targets mount point"
@@ -2851,23 +2937,30 @@ test_image_mount_and_unmount() {
     # Unmount closes both the filesystem and the LUKS mapper.
     : > "$FAKE_UMOUNT_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --unmount "$mountpoint"
+    run_image "$out" --umount "$mountpoint"
     rc=$?
-    assert_status 0 "$rc" "backup_image.sh --unmount succeeds"
-    assert_contains "$out" "Unmounted image: $mountpoint" "--unmount reports success"
-    assert_contains "$FAKE_UMOUNT_LOG" "$mountpoint" "unmount command targets mount point"
-    assert_eq "" "$(cat "$FAKE_MOUNTS_FILE")" "unmount removes mount state"
-    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount closes LUKS mapper"
+    assert_status 0 "$rc" "backup_image.sh --umount succeeds"
+    assert_contains "$out" "Unmounted filesystem: $mountpoint" \
+        "--umount reports filesystem unmount"
+    assert_contains "$out" "Closed LUKS mapper:" \
+        "--umount reports closing the LUKS mapper"
+    assert_contains "$out" "Unmount complete: $mountpoint" \
+        "--umount reports overall completion"
+    assert_not_contains "$out" "Unmounted image: $mountpoint" \
+        "--umount does not duplicate the success message"
+    assert_contains "$FAKE_UMOUNT_LOG" "$mountpoint" "umount command targets mount point"
+    assert_eq "" "$(cat "$FAKE_MOUNTS_FILE")" "umount removes mount state"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "--umount closes LUKS mapper"
 
-    # A second unmount fails cleanly when nothing is mounted.
+    # A second umount fails cleanly when nothing is mounted.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --unmount "$mountpoint"
+    run_image "$out" --umount "$mountpoint"
     rc=$?
-    assert_status 1 "$rc" "--unmount fails when nothing is mounted"
+    assert_status 1 "$rc" "--umount fails when nothing is mounted"
     assert_contains "$out" "Nothing unmounted and no LUKS mapper closed" \
-        "second unmount error is reported"
+        "second umount error is reported"
 
-    # If the user unmounted manually, the mapper stays open; --unmount closes it.
+    # If the user unmounted manually, the mapper stays open; --umount closes it.
     RUN_INPUT="$PASSWORD"
     run_image "$out" --mount "$image" "$mountpoint"
     rc=$?
@@ -2878,12 +2971,27 @@ test_image_mount_and_unmount() {
     mounted_name="$(find "$FAKE_MAPPER_DIR" -maxdepth 1 -name 'backup-image-*' -print -quit)"
     assert_true "manual umount leaves LUKS mapper open" test -n "$mounted_name"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --unmount "$mountpoint"
+    run_image "$out" --umount "$mountpoint"
     rc=$?
-    assert_status 0 "$rc" "--unmount cleans up mapper after manual umount"
+    assert_status 0 "$rc" "--umount cleans up mapper after manual umount"
+    assert_contains "$out" "Failed to unmount filesystem at $mountpoint" \
+        "manual umount is reported as not mounted"
     assert_contains "$out" "Mount point was not mounted; closed leftover LUKS mapper" \
         "leftover mapper cleanup is reported"
-    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount after manual umount closes mapper"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "--umount after manual umount closes mapper"
+
+    # Hidden compatibility alias --unmount still maps to --umount.
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --mount "$image" "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "mount for --unmount alias test succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --unmount "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "--unmount compatibility alias unmounts image"
+    assert_contains "$out" "Unmounted filesystem: $mountpoint" \
+        "--unmount alias reports filesystem unmount"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount alias closes LUKS mapper"
 
     # Non-empty mount point is rejected before the sudo password prompt.
     nonempty="$T/not-empty"

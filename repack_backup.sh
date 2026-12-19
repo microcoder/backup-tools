@@ -19,6 +19,7 @@ PASSWORD=""
 TARGET_DIR=""
 STAGING_DIR=""
 MANIFEST_TMP=""
+HELP_TMP=""
 GPG_RECIPIENTS=()
 SQFS_FILE=""
 BUNDLE_TMP=""
@@ -72,7 +73,7 @@ cleanup() {
             remove_path "$f"
         done
     fi
-    for f in "$IMAGE_PART" "$KEY_PART" "$HEADER_PART" "$MANIFEST_TMP"; do
+    for f in "$IMAGE_PART" "$KEY_PART" "$HEADER_PART" "$MANIFEST_TMP" "$HELP_TMP"; do
         remove_path "$f"
     done
     if [[ -n "$STAGING_DIR" && -e "$STAGING_DIR" ]]; then
@@ -105,7 +106,8 @@ Creates:
   backup_system_YYYY.MM.DD-HHMMSS.luks-key.gpg
   backup_system_YYYY.MM.DD-HHMMSS.luks-header
 Source tar archives and .snar are deleted only after the new image is created
-and verified.
+and verified. On success, help.md in DIRECTORY is replaced by the concise image
+help from help_image.md next to this script.
 
 DIRECTORY must be inside BACKUP_DIR and defaults to the current directory
 (usually .../YYYY.MM/system). The script lives with backup.conf and
@@ -308,6 +310,23 @@ commit_manifest() {
     trap 'handle_signal TERM 143' TERM
     trap 'handle_signal HUP 129' HUP
     sync "$mpath" 2>/dev/null || true
+}
+
+prepare_image_help() {
+    local dir="$1"
+    HELP_TMP="$(mktemp "${dir}/.help.md.XXXXXX")" || {
+        log_error "Cannot create temporary image help file in $dir"
+        return 1
+    }
+    if ! cp -f -- "${SCRIPT_DIR}/help_image.md" "$HELP_TMP"; then
+        log_error "Failed to copy image help: ${SCRIPT_DIR}/help_image.md"
+        return 1
+    fi
+    if ! chmod 644 -- "$HELP_TMP"; then
+        log_error "Failed to set permissions on image help: $HELP_TMP"
+        return 1
+    fi
+    return 0
 }
 
 remove_snar_files() {
@@ -515,6 +534,9 @@ main() {
     [[ -w "$TARGET_DIR" ]] || die "Target directory is not writable: $TARGET_DIR"
     [[ -w "$backup_real" ]] || die "BACKUP_DIR is not writable: $backup_real"
 
+    [[ -f "${SCRIPT_DIR}/help_image.md" && -r "${SCRIPT_DIR}/help_image.md" ]] ||
+        die "Image help file not found or unreadable: ${SCRIPT_DIR}/help_image.md"
+
     check_dependencies
     acquire_backup_lock "$backup_real"
     resolve_gpg_keys
@@ -678,6 +700,8 @@ main() {
         [[ -e "$final_path" ]] && die "New archive already exists: $final_path"
     done
 
+    prepare_image_help "$TARGET_DIR" || die "Failed to prepare image help"
+
     mv -f -- "$IMAGE_PART" "$image_final" || die "Cannot move LUKS2 image to final path: $image_final"
     IMAGE_PART=""
     PUBLISHED_FILES+=("$image_final")
@@ -698,6 +722,16 @@ main() {
         "$header_name" "$header_size" "$header_sha"
     commit_manifest
 
+    local help_failed=0
+    if ! mv -f -- "$HELP_TMP" "${TARGET_DIR}/help.md"; then
+        log_error "Failed to install image help: ${TARGET_DIR}/help.md"
+        help_failed=1
+    else
+        HELP_TMP=""
+        sync "${TARGET_DIR}/help.md" 2>/dev/null || log_warn "sync failed for ${TARGET_DIR}/help.md"
+        log_info "Installed image help: ${TARGET_DIR}/help.md"
+    fi
+
     local delete_failed=0
     local old_file
     for old_file in "${MANIFEST_FILES[@]}"; do
@@ -714,6 +748,9 @@ main() {
     log_info "Done: ${image_final} (${image_size} bytes, removed ${#MANIFEST_FILES[@]} source archive(s))"
     if ((delete_failed)); then
         log_error "Some source files could not be removed; see warnings above"
+        return 1
+    fi
+    if ((help_failed)); then
         return 1
     fi
     return 0
