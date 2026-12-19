@@ -9,8 +9,11 @@ IMAGE=""
 KEY_FILE=""
 HEADER_FILE=""
 DEST=""
-LIST_MODE=0
+MOUNT_POINT=""
+UNMOUNT_POINT=""
+MODE=""
 FORCE=0
+CREATED_MOUNTPOINT=""
 MAPPER_NAME=""
 LUKS_OPEN=0
 
@@ -65,6 +68,18 @@ close_mapper() {
     fi
 }
 
+remove_created_mountpoint() {
+    local dir="$1"
+    [[ -n "$dir" && -d "$dir" ]] || return 0
+    if rmdir -- "$dir" 2>/dev/null; then
+        return 0
+    fi
+    if [[ -n "$PASSWORD" ]]; then
+        printf '%s\n' "$PASSWORD" |
+            sudo --stdin --prompt='' -- rmdir -- "$dir" >/dev/null 2>&1 || true
+    fi
+}
+
 cleanup() {
     local rc=$?
     trap - EXIT INT TERM HUP
@@ -73,6 +88,10 @@ cleanup() {
         close_mapper "$MAPPER_NAME" || true
         LUKS_OPEN=0
         MAPPER_NAME=""
+    fi
+    if [[ -n "$CREATED_MOUNTPOINT" && -d "$CREATED_MOUNTPOINT" ]]; then
+        remove_created_mountpoint "$CREATED_MOUNTPOINT"
+        CREATED_MOUNTPOINT=""
     fi
     unset PASSWORD KEY_HEX BUNDLE_IMAGE_SIZE BUNDLE_IMAGE_SHA BUNDLE_LUKS_UUID 2>/dev/null || true
     exit "$rc"
@@ -92,9 +111,12 @@ trap 'handle_signal HUP 129' HUP
 
 usage() {
     cat <<'EOF'
-Usage: restore_backup.sh [OPTIONS] IMAGE [DEST]
+Usage: backup_image.sh [OPTIONS] IMAGE [MOUNTPOINT]
+       backup_image.sh [OPTIONS] --extract DEST IMAGE
+       backup_image.sh [OPTIONS] --list IMAGE
+       backup_image.sh --unmount MOUNTPOINT
 
-List or extract a system backup image
+Mount (default), list, extract, or unmount a system backup image
 (backup_system_..._full.squashfs.luks.img). The key bundle
 (*.squashfs.key.gpg) must be next to IMAGE; the LUKS2 header backup
 (*.squashfs.luks-header) is used if the image header is damaged.
@@ -102,15 +124,27 @@ List or extract a system backup image
 The image size and SHA-256 are verified against the key bundle before
 opening. The LUKS2 image is always opened read-only.
 
+Modes:
+  (default)             Mount IMAGE read-only at MOUNTPOINT. The LUKS mapper
+                        stays open while mounted; use --unmount to unmount
+                        and close it
+  -m, --mount DIR       Same as default, with the mount point given as an
+                        option (IMAGE is the only positional argument)
+  -x, --extract DEST    Extract IMAGE into DEST (must be absent or empty)
+  -l, --list            List files in IMAGE without extracting
+  -u, --unmount DIR     Unmount DIR and close its LUKS mapper
+
 Options:
-  -l, --list            List files in the image instead of extracting
   -f, --force           On SHA-256/size or LUKS UUID mismatch, or a damaged
                         LUKS2 header, skip the refusal and try a read-only
                         salvage (uses the header backup when needed)
   -h, --help            Show this help and exit
 
-IMAGE is the .squashfs.luks.img path. DEST is the extraction directory
-(required unless --list is used; it must be absent or empty).
+Examples:
+  backup_image.sh IMAGE /mnt/backup
+  backup_image.sh --unmount /mnt/backup
+  backup_image.sh --list IMAGE
+  backup_image.sh --extract /mnt/restore IMAGE
 EOF
 }
 
@@ -124,14 +158,49 @@ require_command() {
 
 check_dependencies() {
     local cmd
-    for cmd in date realpath basename mkdir ls stat sha256sum; do
+    for cmd in date realpath sha256sum; do
         require_command "$cmd" coreutils
     done
-    require_command gpg gnupg
     require_command sudo sudo
     require_command cryptsetup cryptsetup
-    require_command unsquashfs squashfs-tools
-    require_command sh bash
+
+    case "$MODE" in
+        unmount)
+            require_command umount util-linux
+            ;;
+        mount)
+            for cmd in basename mkdir ls stat; do
+                require_command "$cmd" coreutils
+            done
+            require_command mount util-linux
+            ;;
+        extract)
+            for cmd in basename mkdir ls stat; do
+                require_command "$cmd" coreutils
+            done
+            require_command unsquashfs squashfs-tools
+            require_command sh coreutils
+            ;;
+        list)
+            for cmd in basename ls stat; do
+                require_command "$cmd" coreutils
+            done
+            require_command unsquashfs squashfs-tools
+            ;;
+    esac
+}
+
+set_mode() {
+    local new_mode="$1"
+    if [[ -n "$MODE" && "$MODE" != "$new_mode" ]]; then
+        die "Conflicting operation modes: $MODE and $new_mode (use --help)"
+    fi
+    MODE="$new_mode"
+}
+
+require_option_arg() {
+    local opt="$1"
+    (($# >= 2)) || die "Option $opt requires an argument (use --help)"
 }
 
 parse_args() {
@@ -143,11 +212,53 @@ parse_args() {
                 exit 0
                 ;;
             -l|--list)
-                LIST_MODE=1
+                set_mode list
                 shift
                 ;;
             -f|--force)
                 FORCE=1
+                shift
+                ;;
+            -m|--mount)
+                require_option_arg "$@"
+                shift
+                set_mode mount
+                MOUNT_POINT="$1"
+                shift
+                ;;
+            --mount=*)
+                set_mode mount
+                MOUNT_POINT="${1#--mount=}"
+                [[ -n "$MOUNT_POINT" ]] ||
+                    die "Option --mount requires an argument (use --help)"
+                shift
+                ;;
+            -x|--extract)
+                require_option_arg "$@"
+                shift
+                set_mode extract
+                DEST="$1"
+                shift
+                ;;
+            --extract=*)
+                set_mode extract
+                DEST="${1#--extract=}"
+                [[ -n "$DEST" ]] ||
+                    die "Option --extract requires an argument (use --help)"
+                shift
+                ;;
+            -u|--unmount)
+                require_option_arg "$@"
+                shift
+                set_mode unmount
+                UNMOUNT_POINT="$1"
+                shift
+                ;;
+            --unmount=*)
+                set_mode unmount
+                UNMOUNT_POINT="${1#--unmount=}"
+                [[ -n "$UNMOUNT_POINT" ]] ||
+                    die "Option --unmount requires an argument (use --help)"
                 shift
                 ;;
             --)
@@ -167,14 +278,41 @@ parse_args() {
         esac
     done
 
-    if ((LIST_MODE)); then
-        ((${#positional[@]} == 1)) || die "--list requires exactly one IMAGE argument (use --help)"
-        IMAGE="${positional[0]}"
-    else
-        ((${#positional[@]} == 2)) || die "Expected IMAGE and DEST arguments (use --help)"
-        IMAGE="${positional[0]}"
-        DEST="${positional[1]}"
+    if [[ -z "$MODE" ]]; then
+        MODE="mount"
     fi
+
+    case "$MODE" in
+        unmount)
+            ((${#positional[@]} == 0)) ||
+                die "--unmount does not accept positional arguments (use --help)"
+            [[ -n "$UNMOUNT_POINT" ]] ||
+                die "--unmount requires MOUNTPOINT (use --help)"
+            ;;
+        list)
+            ((${#positional[@]} == 1)) ||
+                die "--list requires exactly one IMAGE argument (use --help)"
+            IMAGE="${positional[0]}"
+            ;;
+        extract)
+            ((${#positional[@]} == 1)) ||
+                die "--extract requires DEST and exactly one IMAGE argument (use --help)"
+            [[ -n "$DEST" ]] || die "--extract requires DEST (use --help)"
+            IMAGE="${positional[0]}"
+            ;;
+        mount)
+            if [[ -n "$MOUNT_POINT" ]]; then
+                ((${#positional[@]} == 1)) ||
+                    die "--mount requires exactly one IMAGE argument (use --help)"
+                IMAGE="${positional[0]}"
+            else
+                ((${#positional[@]} == 2)) ||
+                    die "Expected IMAGE and MOUNTPOINT arguments (use --help)"
+                IMAGE="${positional[0]}"
+                MOUNT_POINT="${positional[1]}"
+            fi
+            ;;
+    esac
 }
 
 get_sudo_password() {
@@ -332,9 +470,105 @@ open_image() {
     return 0
 }
 
+mapper_name_for_mountpoint() {
+    local point="$1"
+    local hash
+    hash="$(printf '%s' "$point" | sha256sum)"
+    hash="${hash%% *}"
+    printf 'backup-image-%s\n' "${hash:0:16}"
+}
+
+ensure_mountpoint() {
+    if [[ -d "$MOUNT_POINT" ]]; then
+        return 0
+    fi
+    if mkdir -p -- "$MOUNT_POINT" 2>/dev/null; then
+        CREATED_MOUNTPOINT="$MOUNT_POINT"
+        return 0
+    fi
+    if sudo --non-interactive -- mkdir -p -- "$MOUNT_POINT"; then
+        CREATED_MOUNTPOINT="$MOUNT_POINT"
+        return 0
+    fi
+    return 1
+}
+
+mount_image() {
+    local mapper="$1"
+
+    if ! ensure_mountpoint; then
+        log_error "Cannot create mount point: $MOUNT_POINT"
+        return 1
+    fi
+
+    if ! sudo --non-interactive -- mount -t squashfs -o ro,nosuid,nodev -- \
+        "/dev/mapper/$mapper" "$MOUNT_POINT"; then
+        log_error "Failed to mount SquashFS image at: $MOUNT_POINT"
+        return 1
+    fi
+
+    # Keep the mount and its LUKS mapper alive after this script exits.
+    LUKS_OPEN=0
+    MAPPER_NAME=""
+    CREATED_MOUNTPOINT=""
+
+    log_info "Mounted image read-only at: $MOUNT_POINT"
+    log_info "LUKS mapper: /dev/mapper/$mapper"
+    log_info "Unmount and close LUKS with: $(basename -- "$0") --unmount $MOUNT_POINT"
+    return 0
+}
+
+unmount_image() {
+    UNMOUNT_POINT="$(realpath -m -- "$UNMOUNT_POINT" 2>/dev/null || true)"
+    [[ -n "$UNMOUNT_POINT" ]] || die "Invalid mount point path"
+    [[ "$UNMOUNT_POINT" != "/" ]] || die "Refusing to unmount /"
+
+    get_sudo_password
+
+    local mapper umount_ok=0 close_ok=0
+    mapper="$(mapper_name_for_mountpoint "$UNMOUNT_POINT")"
+
+    if sudo --non-interactive -- umount -- "$UNMOUNT_POINT"; then
+        umount_ok=1
+        log_info "Unmounted: $UNMOUNT_POINT"
+    else
+        log_warn "Failed to unmount $UNMOUNT_POINT (it may not be mounted)"
+    fi
+
+    if close_mapper "$mapper"; then
+        close_ok=1
+        log_info "Closed LUKS mapper: $mapper"
+    else
+        log_warn "Failed to close LUKS mapper (not open?): $mapper"
+    fi
+
+    if ((umount_ok && close_ok)); then
+        log_info "Unmounted image: $UNMOUNT_POINT"
+        return 0
+    fi
+    if ((!umount_ok && close_ok)); then
+        log_warn "Mount point was not mounted; closed leftover LUKS mapper: $mapper"
+        return 0
+    fi
+    if ((umount_ok && !close_ok)); then
+        log_error "Unmounted $UNMOUNT_POINT but failed to close LUKS mapper: $mapper"
+        return 1
+    fi
+    log_error "Nothing unmounted and no LUKS mapper closed: $UNMOUNT_POINT"
+    return 1
+}
+
 main() {
     parse_args "$@"
     check_dependencies
+
+    if [[ "$MODE" == "unmount" ]]; then
+        if unmount_image; then
+            return 0
+        else
+            return 1
+        fi
+    fi
 
     [[ -f "$IMAGE" && -r "$IMAGE" ]] || die "Image not found or not readable: $IMAGE"
     IMAGE="$(realpath -- "$IMAGE")" || die "Cannot resolve image path"
@@ -348,7 +582,7 @@ main() {
     read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")"
     verify_image_integrity "$IMAGE"
 
-    if ((!LIST_MODE)); then
+    if [[ "$MODE" == "extract" ]]; then
         DEST="$(realpath -m -- "$DEST" 2>/dev/null || true)"
         [[ -n "$DEST" ]] || die "Invalid destination path"
         [[ "$DEST" != "/" ]] || die "Refusing to extract directly into /; choose an empty directory"
@@ -356,22 +590,43 @@ main() {
             [[ -d "$DEST" ]] || die "Destination exists and is not a directory: $DEST"
             [[ -z "$(ls -A -- "$DEST")" ]] || die "Destination directory is not empty: $DEST"
         fi
+    elif [[ "$MODE" == "mount" ]]; then
+        MOUNT_POINT="$(realpath -m -- "$MOUNT_POINT" 2>/dev/null || true)"
+        [[ -n "$MOUNT_POINT" ]] || die "Invalid mount point path"
+        [[ "$MOUNT_POINT" != "/" ]] || die "Refusing to mount image at /; choose another directory"
+        if [[ -e "$MOUNT_POINT" ]]; then
+            [[ -d "$MOUNT_POINT" ]] || die "Mount point exists and is not a directory: $MOUNT_POINT"
+            [[ -z "$(ls -A -- "$MOUNT_POINT")" ]] || die "Mount point directory is not empty: $MOUNT_POINT"
+        fi
     fi
 
     get_sudo_password
     check_image_header "$IMAGE"
 
-    local mapper="backup-restore-$$-${RANDOM}"
+    local mapper
+    if [[ "$MODE" == "mount" ]]; then
+        mapper="$(mapper_name_for_mountpoint "$MOUNT_POINT")"
+    else
+        mapper="backup-image-$$-${RANDOM}"
+    fi
     if ! open_image "$IMAGE" "$mapper"; then
         die "Failed to open LUKS2 image read-only: $IMAGE"
     fi
 
-    if ((!LIST_MODE)) && [[ ! -e "$DEST" ]]; then
+    if [[ "$MODE" == "mount" ]]; then
+        if mount_image "$mapper"; then
+            return 0
+        else
+            return 1
+        fi
+    fi
+
+    if [[ "$MODE" == "extract" ]] && [[ ! -e "$DEST" ]]; then
         mkdir -p -- "$DEST" || die "Cannot create destination directory: $DEST"
     fi
 
     local rc=0
-    if ((LIST_MODE)); then
+    if [[ "$MODE" == "list" ]]; then
         if ! sudo --non-interactive -- unsquashfs -ll "/dev/mapper/$mapper"; then
             log_warn "Failed to list SquashFS filesystem"
             rc=1
@@ -389,7 +644,7 @@ main() {
             fi
             rc=1
         else
-            log_info "Restored image to: $DEST"
+            log_info "Extracted image to: $DEST"
         fi
     fi
 
@@ -400,7 +655,7 @@ main() {
     LUKS_OPEN=0
     MAPPER_NAME=""
     if ((rc == 0)); then
-        if ((LIST_MODE)); then
+        if [[ "$MODE" == "list" ]]; then
             log_info "Listed image: $IMAGE"
         fi
     fi

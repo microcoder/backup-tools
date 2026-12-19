@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Integration tests for create_backup.sh, repack_backup.sh and restore_backup.sh.
+# Integration tests for create_backup.sh, repack_backup.sh and backup_image.sh.
 # All backup data is written to temporary directories; external commands that
 # would need real privileges or services (sudo, incus, jq) are replaced
 # with local stubs.  GnuPG and tar/zstd are real.
@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 CREATE="$REPO_DIR/create_backup.sh"
 REPACK="$REPO_DIR/repack_backup.sh"
-RESTORE="$REPO_DIR/restore_backup.sh"
+IMAGE_TOOL="$REPO_DIR/backup_image.sh"
 
 GPG_UID='Backup Key <backup@localhost>'
 GPG_UID_2='Recovery Key <recovery@localhost>'
@@ -415,7 +415,11 @@ if [[ "$action" == "close" ]]; then
     fi
     mapper="${args[$((action_idx + 1))]:-}"
     [[ -n "$mapper" ]] || exit 1
-    if [[ -n "${FAKE_MAPPER_DIR:-}" && -f "$FAKE_MAPPER_DIR/maps/$mapper" ]]; then
+    if [[ -n "${FAKE_MAPPER_DIR:-}" ]]; then
+        if [[ ! -f "$FAKE_MAPPER_DIR/maps/$mapper" ]]; then
+            echo "mock cryptsetup: mapper is not open: $mapper" >&2
+            exit 1
+        fi
         bname="$(cat -- "$FAKE_MAPPER_DIR/maps/$mapper")"
         if [[ -f "$FAKE_MAPPER_DIR/$mapper" ]]; then
             mkdir -p -- "$FAKE_MAPPER_DIR/plain"
@@ -525,6 +529,10 @@ if [[ -z "${FAKE_MAPPER_DIR:-}" ]]; then
     exit 1
 fi
 mkdir -p -- "$FAKE_MAPPER_DIR/plain" "$FAKE_MAPPER_DIR/maps"
+if [[ -f "$FAKE_MAPPER_DIR/maps/$mapper" ]]; then
+    echo "mock cryptsetup: mapper already exists: $mapper" >&2
+    exit 1
+fi
 mapper_path="$FAKE_MAPPER_DIR/$mapper"
 bname="$(basename -- "$image")"
 bname="${bname#.}"
@@ -540,7 +548,57 @@ exit 0
 EOF_MOCK_CRYPTSETUP
 sed -i "s|@REAL_CRYPTSETUP@|$REAL_CRYPTSETUP|g" "$MOCKS/cryptsetup"
 
-chmod +x "$MOCKS/sudo" "$MOCKS/incus" "$MOCKS/jq" "$MOCKS/cryptsetup"
+cat > "$MOCKS/mount" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_MOUNT_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$FAKE_MOUNT_LOG"
+fi
+if [[ "${FAKE_MOUNT_FAIL:-0}" == "1" ]]; then
+    echo "mock mount: failed" >&2
+    exit 1
+fi
+args=("$@")
+count=${#args[@]}
+if ((count < 2)); then
+    echo "mock mount: missing source/target" >&2
+    exit 1
+fi
+source_path="${args[$((count - 2))]}"
+target_path="${args[$((count - 1))]}"
+if [[ ! -e "$source_path" ]]; then
+    echo "mock mount: source not found: $source_path" >&2
+    exit 1
+fi
+if [[ -n "${FAKE_MOUNTS_FILE:-}" ]]; then
+    printf '%s\t%s\n' "$source_path" "$target_path" >> "$FAKE_MOUNTS_FILE"
+fi
+exit 0
+EOF
+
+cat > "$MOCKS/umount" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${FAKE_UMOUNT_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$FAKE_UMOUNT_LOG"
+fi
+if [[ "${FAKE_UMOUNT_FAIL:-0}" == "1" ]]; then
+    echo "mock umount: failed" >&2
+    exit 1
+fi
+args=("$@")
+count=${#args[@]}
+target="${args[$((count - 1))]:-}"
+if [[ -n "${FAKE_MOUNTS_FILE:-}" && -f "$FAKE_MOUNTS_FILE" ]] &&
+    grep -Fq -- $'\t'"$target" "$FAKE_MOUNTS_FILE"; then
+    grep -Fv -- $'\t'"$target" "$FAKE_MOUNTS_FILE" > "$FAKE_MOUNTS_FILE.tmp" || true
+    mv -f -- "$FAKE_MOUNTS_FILE.tmp" "$FAKE_MOUNTS_FILE"
+    exit 0
+fi
+echo "mock umount: not mounted: $target" >&2
+exit 32
+EOF
+
+chmod +x "$MOCKS/sudo" "$MOCKS/incus" "$MOCKS/jq" "$MOCKS/cryptsetup" \
+    "$MOCKS/mount" "$MOCKS/umount"
 
 # Generate one shared test key (empty passphrase to keep tests non-interactive).
 if ! GNUPGHOME="$SHARED_GNUPGHOME" gpg --batch --passphrase '' \
@@ -567,6 +625,8 @@ init_case() {
     ln -s "$MOCKS/sudo" "$T/bin/sudo"
     ln -s "$MOCKS/jq" "$T/bin/jq"
     ln -s "$MOCKS/cryptsetup" "$T/bin/cryptsetup"
+    ln -s "$MOCKS/mount" "$T/bin/mount"
+    ln -s "$MOCKS/umount" "$T/bin/umount"
 
     TEST_BACKUP_DIR="$T/backup"
     TEST_SUDO_LOG="$T/sudo.log"
@@ -593,13 +653,34 @@ init_case() {
     export FAKE_MAPPER_DIR="$T/mapper"
     export FAKE_CRYPTSETUP_LOG="$T/cryptsetup.log"
     : > "$FAKE_CRYPTSETUP_LOG"
+    export FAKE_MOUNT_LOG="$T/mount.log"
+    export FAKE_UMOUNT_LOG="$T/umount.log"
+    export FAKE_MOUNTS_FILE="$T/mounts"
+    : > "$FAKE_MOUNT_LOG"
+    : > "$FAKE_UMOUNT_LOG"
+    : > "$FAKE_MOUNTS_FILE"
     unset BACKUP_CONFIG BACKUP_SKIP_VERIFY FAKE_INCUS_FAIL FAKE_INCUS_LOG \
         FAKE_INCUS_SOCKET_LOG FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH \
         FAKE_INCUS_HANG_SECONDS FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS \
         FAKE_SUDO_HANG_CMD FAKE_SUDO_FAIL_TAR INCUS_SOCKET BACKUP_GPG_KEYS \
         FAKE_TAR_FORCE_EXIT1 NO_COLOR BACKUP_PROGRESS \
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
-        FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS 2>/dev/null || true
+        FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
+        FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL 2>/dev/null || true
+
+    # Keep tests independent from the user's real backup.conf. Individual
+    # tests override BACKUP_CONFIG when they need a different configuration.
+    export BACKUP_CONFIG="$T/backup.conf"
+    cat > "$BACKUP_CONFIG" <<EOF
+BACKUP_DIR="$TEST_BACKUP_DIR"
+BACKUP_GPG_KEYS="$GPG_UID"
+INCLUDE_LIST="$TEST_INCLUDE"
+EXCLUDE_LIST="$TEST_EXCLUDE"
+ZSTD_SYSTEM_LEVEL=1
+ZSTD_INCUS_LEVEL=1
+ZSTD_THREADS=1
+BACKUP_MIN_FREE_MB=0
+EOF
     rm -f -- "$TEST_SUDO_AUTH"
 }
 
@@ -621,10 +702,10 @@ run_repack() {
     printf '%s\n' "$RUN_INPUT" | "$REPACK" "$@" >"$out" 2>&1
 }
 
-run_restore() {
+run_image() {
     local out="$1"
     shift
-    printf '%s\n' "$RUN_INPUT" | "$RESTORE" "$@" >"$out" 2>&1
+    printf '%s\n' "$RUN_INPUT" | "$IMAGE_TOOL" "$@" >"$out" 2>&1
 }
 
 run_in_pty() {
@@ -815,7 +896,7 @@ bundle_field() {
 assert_no_mapper() {
     local dir="$1" msg="$2"
     local found
-    found="$(find "$dir" -maxdepth 1 \( -name 'backup-repack-*' -o -name 'backup-restore-*' \) -print -quit 2>/dev/null || true)"
+    found="$(find "$dir" -maxdepth 1 \( -name 'backup-repack-*' -o -name 'backup-restore-*' -o -name 'backup-image-*' \) -print -quit 2>/dev/null || true)"
     if [[ -z "$found" ]] && [[ -z "$(find "$dir/maps" -type f -print -quit 2>/dev/null || true)" ]]; then
         pass "$msg"
     else
@@ -882,13 +963,16 @@ test_help_and_arguments() {
     assert_contains "$out" ".squashfs.key.gpg" "repack help mentions key bundle"
     assert_contains "$out" ".squashfs.luks-header" "repack help mentions header backup"
 
-    "$RESTORE" --help >"$out" 2>&1
+    "$IMAGE_TOOL" --help >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "restore_backup.sh --help exits 0"
-    assert_contains "$out" "Usage: restore_backup.sh" "restore help shows usage"
-    assert_contains "$out" "--force" "restore help documents --force"
-    assert_contains "$out" "--list" "restore help documents --list"
-    assert_contains "$out" "read-only" "restore help documents read-only salvage"
+    assert_status 0 "$rc" "backup_image.sh --help exits 0"
+    assert_contains "$out" "Usage: backup_image.sh" "image tool help shows usage"
+    assert_contains "$out" "--force" "image tool help documents --force"
+    assert_contains "$out" "--list" "image tool help documents --list"
+    assert_contains "$out" "--extract" "image tool help documents --extract"
+    assert_contains "$out" "--mount" "image tool help documents --mount"
+    assert_contains "$out" "--unmount" "image tool help documents --unmount"
+    assert_contains "$out" "read-only" "image tool help documents read-only salvage"
 
     "$CREATE" --only >"$out" 2>&1
     rc=$?
@@ -912,17 +996,39 @@ test_help_and_arguments() {
     rc=$?
     assert_status 1 "$rc" "repack rejects more than one directory argument"
 
-    "$RESTORE" --unknown >"$out" 2>&1
+    "$IMAGE_TOOL" --unknown >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "restore rejects unknown option"
+    assert_status 1 "$rc" "image tool rejects unknown option"
 
-    "$RESTORE" >"$out" 2>&1
+    "$IMAGE_TOOL" >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "restore rejects missing arguments"
+    assert_status 1 "$rc" "image tool rejects missing arguments"
 
-    "$RESTORE" --list one two >"$out" 2>&1
+    "$IMAGE_TOOL" --list one two >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "restore --list rejects destination argument"
+    assert_status 1 "$rc" "image tool --list rejects extra argument"
+
+    "$IMAGE_TOOL" --extract >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool --extract requires destination"
+
+    "$IMAGE_TOOL" --extract "$T/extract-only" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool --extract requires image"
+
+    "$IMAGE_TOOL" --unmount >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool --unmount requires mount point"
+
+    "$IMAGE_TOOL" --list --extract "$T/extract-conflict" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool rejects conflicting modes"
+
+    "$IMAGE_TOOL" some-image.luks.img >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "image tool mount mode requires mount point"
+    assert_contains "$out" "Expected IMAGE and MOUNTPOINT" \
+        "missing mount point error is reported"
 }
 
 test_config_and_script_location() {
@@ -966,6 +1072,8 @@ EOF
         "repack_backup.sh is not copied into backup directory"
     assert_file_missing "$T/config-backup/$mnow/system/restore_backup.sh" \
         "restore_backup.sh is not copied into backup directory"
+    assert_file_missing "$T/config-backup/$mnow/system/backup_image.sh" \
+        "backup_image.sh is not copied into backup directory"
     assert_no_residue "$T/config-backup" "config-driven backup leaves no residue"
 
     env BACKUP_CONFIG="$conf" BACKUP_DIR="$env_backup" \
@@ -1261,6 +1369,7 @@ EOF
     assert_file_missing "$system_dir/help.txt" "old help.txt name is not copied"
     assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is not copied to system backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is not copied to system backup directory"
+    assert_file_missing "$system_dir/backup_image.sh" "backup_image.sh is not copied to system backup directory"
 
     local manifest="$system_dir/manifest.txt"
     assert_file_exists "$manifest" "manifest.txt created"
@@ -1322,6 +1431,7 @@ EOF
         cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
     assert_file_missing "$system_dir/repack_backup.sh" "repack_backup.sh is still not copied on incremental run"
     assert_file_missing "$system_dir/restore_backup.sh" "restore_backup.sh is still not copied on incremental run"
+    assert_file_missing "$system_dir/backup_image.sh" "backup_image.sh is still not copied on incremental run"
     assert_true ".snar is updated after incremental backup" \
         test "$(sha256sum -- "$snar" | awk '{print $1}')" != "$snar_sha_before"
 
@@ -2006,6 +2116,7 @@ EOF
         cmp -s "$REPO_DIR/help.md" "$system_dir/help.md"
     assert_file_missing "$system_dir/repack_backup.sh" "repack script is not copied into backup directory"
     assert_file_missing "$system_dir/restore_backup.sh" "restore script is not copied into backup directory"
+    assert_file_missing "$system_dir/backup_image.sh" "backup_image.sh is not copied into backup directory"
 
     bundle="$T/bundle.txt"
     if gpg --quiet --decrypt "$new_key" > "$bundle"; then
@@ -2055,18 +2166,18 @@ EOF
     fi
 
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" --list "$new_image"
+    run_image "$out" --list "$new_image"
     rc=$?
-    assert_status 0 "$rc" "restore_backup.sh --list succeeds"
-    assert_contains "$out" "${D#/}/keep.txt" "restore list contains archived file"
-    assert_no_mapper "$FAKE_MAPPER_DIR" "restore --list closes LUKS mapper"
+    assert_status 0 "$rc" "backup_image.sh --list succeeds"
+    assert_contains "$out" "${D#/}/keep.txt" "image list contains archived file"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "image --list closes LUKS mapper"
 
     restore="$T/repacked-restore"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" "$new_image" "$restore"
+    run_image "$out" --extract "$restore" "$new_image"
     rc=$?
-    assert_status 0 "$rc" "restore_backup.sh extracts the image"
-    assert_contains "$out" "Restored image to:" "restore logs extraction result"
+    assert_status 0 "$rc" "backup_image.sh extracts the image"
+    assert_contains "$out" "Extracted image to:" "image extraction logs result"
     assert_eq "keep-v2" "$(cat "$restore/${D#/}/keep.txt" 2>/dev/null || true)" \
         "restored image has latest file content"
     assert_eq "new-file" "$(cat "$restore/${D#/}/tree/new.txt" 2>/dev/null || true)" \
@@ -2370,7 +2481,7 @@ test_multi_recipient_gpg() {
     assert_eq "$(basename -- "$pub_image")" "$(bundle_field "$T/bundle-public" image)" \
         "public-only key bundle names the image"
     RUN_INPUT="$PASSWORD"
-    printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$pub_home" "$RESTORE" --list "$pub_image" > "$out_repack" 2>&1
+    printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$pub_home" "$IMAGE_TOOL" --list "$pub_image" > "$out_repack" 2>&1
     rc=$?
     assert_status 0 "$rc" "public-only image lists with recipient private key"
     assert_contains "$out_repack" "${D#/}/multi.txt" \
@@ -2476,6 +2587,136 @@ EOF
     assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during verification closes LUKS mapper"
 }
 
+test_image_mount_and_unmount() {
+    local out rc mnow system_dir D image mountpoint nonempty failed_mount
+    local mounted_name
+    init_case t_image_mount
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    printf 'mount-payload\n' > "$D/mount.txt"
+    printf '%s\n' "$D/mount.txt" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "mount test setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    assert_status 0 "$rc" "mount test setup repack succeeds"
+    image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    assert_file_exists "$image" "mount test image exists"
+
+    mountpoint="$T/mnt/backup"
+    : > "$FAKE_MOUNT_LOG"
+    : > "$FAKE_UMOUNT_LOG"
+    : > "$FAKE_MOUNTS_FILE"
+
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" "$image" "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "backup_image.sh mounts image by default"
+    assert_contains "$out" "Mounted image read-only at: $mountpoint" \
+        "mount mode reports mount point"
+    assert_contains "$out" "Unmount and close LUKS with:" \
+        "mount mode prints unmount hint"
+    assert_contains "$out" "--unmount $mountpoint" "unmount hint names mount point"
+    assert_contains "$FAKE_MOUNT_LOG" "-t squashfs -o ro,nosuid,nodev" \
+        "mount uses read-only SquashFS options"
+    assert_contains "$FAKE_MOUNT_LOG" "$mountpoint" "mount command targets mount point"
+    assert_contains "$FAKE_MOUNT_LOG" "backup-image-" \
+        "mount command uses deterministic mapper name"
+    assert_true "mount point is kept after mounting" test -d "$mountpoint"
+    mounted_name="$(find "$FAKE_MAPPER_DIR" -maxdepth 1 -name 'backup-image-*' -print -quit)"
+    assert_true "mount keeps LUKS mapper open" test -n "$mounted_name"
+    assert_true "mount state is recorded" test -s "$FAKE_MOUNTS_FILE"
+
+    # An already active mount point cannot be mounted twice.
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" "$image" "$mountpoint"
+    rc=$?
+    assert_status 1 "$rc" "mount refuses an already mounted image"
+    assert_contains "$out" "Failed to open LUKS2 image read-only" \
+        "already mounted image reports mapper conflict"
+
+    # Unmount closes both the filesystem and the LUKS mapper.
+    : > "$FAKE_UMOUNT_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --unmount "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "backup_image.sh --unmount succeeds"
+    assert_contains "$out" "Unmounted image: $mountpoint" "--unmount reports success"
+    assert_contains "$FAKE_UMOUNT_LOG" "$mountpoint" "unmount command targets mount point"
+    assert_eq "" "$(cat "$FAKE_MOUNTS_FILE")" "unmount removes mount state"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount closes LUKS mapper"
+
+    # A second unmount fails cleanly when nothing is mounted.
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --unmount "$mountpoint"
+    rc=$?
+    assert_status 1 "$rc" "--unmount fails when nothing is mounted"
+    assert_contains "$out" "Nothing unmounted and no LUKS mapper closed" \
+        "second unmount error is reported"
+
+    # Explicit --mount option form.
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --mount "$mountpoint" "$image"
+    rc=$?
+    assert_status 0 "$rc" "backup_image.sh --mount option succeeds"
+    assert_contains "$out" "Mounted image read-only at: $mountpoint" \
+        "--mount option reports mount point"
+    mounted_name="$(find "$FAKE_MAPPER_DIR" -maxdepth 1 -name 'backup-image-*' -print -quit)"
+    assert_true "--mount keeps LUKS mapper open" test -n "$mounted_name"
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --unmount "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "--unmount after --mount succeeds"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount after --mount closes mapper"
+
+    # Non-empty mount point is rejected before the sudo password prompt.
+    nonempty="$T/not-empty"
+    mkdir -p "$nonempty"
+    printf 'x\n' > "$nonempty/file"
+    : > "$TEST_SUDO_LOG"
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" "$image" "$nonempty"
+    rc=$?
+    assert_status 1 "$rc" "mount rejects non-empty mount point"
+    assert_contains "$out" "Mount point directory is not empty" \
+        "non-empty mount point error is reported"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "mount point check happens before sudo"
+
+    # Mounting at / is refused.
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" "$image" /
+    rc=$?
+    assert_status 1 "$rc" "mount refuses /"
+    assert_contains "$out" "Refusing to mount image at /" "mount / error message"
+
+    # Mount failure closes the mapper and removes a created mount point.
+    failed_mount="$T/mnt/failed"
+    export FAKE_MOUNT_FAIL=1
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" "$image" "$failed_mount"
+    rc=$?
+    unset FAKE_MOUNT_FAIL
+    assert_status 1 "$rc" "mount failure exits nonzero"
+    assert_contains "$out" "Failed to mount SquashFS image" "mount failure is reported"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "failed mount closes LUKS mapper"
+    assert_file_missing "$failed_mount" "failed mount removes created mount point"
+    assert_eq "" "$(cat "$FAKE_MOUNTS_FILE")" "failed mount leaves no mount state"
+
+    # A bare image is not an extraction request: mount mode needs a mount point.
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" "$image"
+    rc=$?
+    assert_status 1 "$rc" "mount mode requires mount point"
+    assert_contains "$out" "Expected IMAGE and MOUNTPOINT" \
+        "missing mount point error is reported"
+}
+
 test_restore_salvage_and_header() {
     local out rc mnow system_dir D new_image new_key new_header
     local dest_ok dest_force dest_header dest_bad bundle key_hex
@@ -2503,9 +2744,9 @@ test_restore_salvage_and_header() {
 
     dest_ok="$T/restore-ok"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" "$new_image" "$dest_ok"
+    run_image "$out" --extract "$dest_ok" "$new_image"
     rc=$?
-    assert_status 0 "$rc" "restore succeeds for intact image"
+    assert_status 0 "$rc" "extract succeeds for intact image"
     assert_eq "salvage-payload" "$(cat "$dest_ok/${D#/}/salvage.txt" 2>/dev/null || true)" \
         "restore extracts intact image content"
 
@@ -2513,9 +2754,9 @@ test_restore_salvage_and_header() {
     printf 'X' | dd of="$new_image" bs=1 seek=$((16 * 1024 * 1024)) conv=notrunc status=none
     dest_bad="$T/restore-refused"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" "$new_image" "$dest_bad"
+    run_image "$out" --extract "$dest_bad" "$new_image"
     rc=$?
-    assert_status 1 "$rc" "restore refuses image with SHA-256 mismatch"
+    assert_status 1 "$rc" "extract refuses image with SHA-256 mismatch"
     assert_contains "$out" "Image integrity check failed" "SHA mismatch error is reported"
     assert_contains "$out" "SHA-256 mismatch" "SHA mismatch names checksum"
     assert_contains "$out" "--force" "SHA mismatch error suggests --force"
@@ -2524,9 +2765,9 @@ test_restore_salvage_and_header() {
     : > "$FAKE_CRYPTSETUP_LOG"
     dest_force="$T/restore-force"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" --force "$new_image" "$dest_force"
+    run_image "$out" --force --extract "$dest_force" "$new_image"
     rc=$?
-    assert_status 0 "$rc" "restore --force salvages mismatched image"
+    assert_status 0 "$rc" "extract --force salvages mismatched image"
     assert_contains "$out" "Continuing in read-only salvage mode (--force)" \
         "forced restore logs salvage mode"
     assert_eq "salvage-payload" "$(cat "$dest_force/${D#/}/salvage.txt" 2>/dev/null || true)" \
@@ -2536,9 +2777,9 @@ test_restore_salvage_and_header() {
     assert_no_mapper "$FAKE_MAPPER_DIR" "forced restore closes LUKS mapper"
 
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" --force "$new_image" "$dest_force"
+    run_image "$out" --force --extract "$dest_force" "$new_image"
     rc=$?
-    assert_status 1 "$rc" "restore rejects non-empty destination"
+    assert_status 1 "$rc" "extract rejects non-empty destination"
     assert_contains "$out" "Destination directory is not empty" \
         "non-empty destination error message"
 
@@ -2553,9 +2794,9 @@ test_restore_salvage_and_header() {
     dest_header="$T/restore-header"
     : > "$FAKE_CRYPTSETUP_LOG"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" --force "$copy_image" "$dest_header"
+    run_image "$out" --force --extract "$dest_header" "$copy_image"
     rc=$?
-    assert_status 0 "$rc" "restore --force uses header backup for damaged header"
+    assert_status 0 "$rc" "extract --force uses header backup for damaged header"
     assert_contains "$out" "trying header backup" "restore logs header backup fallback"
     assert_eq "salvage-payload" "$(cat "$dest_header/${D#/}/salvage.txt" 2>/dev/null || true)" \
         "header-backup restore extracts content"
@@ -2586,17 +2827,17 @@ test_restore_salvage_and_header() {
     mkdir -p "$T/lost-key"
     cp -a -- "$new_image" "$T/lost-key/"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" "$T/lost-key/$(basename -- "$new_image")" "$T/restore-lost"
+    run_image "$out" --extract "$T/restore-lost" "$T/lost-key/$(basename -- "$new_image")"
     rc=$?
-    assert_status 1 "$rc" "restore fails when key bundle is missing"
+    assert_status 1 "$rc" "extract fails when key bundle is missing"
     assert_contains "$out" "Key bundle not found" "missing key bundle error is reported"
 
     mkdir -m 700 "$T/empty-gnupg"
     RUN_INPUT="$PASSWORD"
     printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$T/empty-gnupg" \
-        "$RESTORE" "$new_image" "$T/restore-nokey" > "$out" 2>&1
+        "$IMAGE_TOOL" --extract "$T/restore-nokey" "$new_image" > "$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "restore fails without recipient private key"
+    assert_status 1 "$rc" "extract fails without recipient private key"
     assert_contains "$out" "Failed to decrypt key bundle" "missing private key error is reported"
     assert_file_missing "$T/restore-nokey" "failed restore creates no destination directory"
 
@@ -2607,7 +2848,7 @@ test_restore_salvage_and_header() {
     export FAKE_SUDO_HANG_MARKER="$marker"
     export FAKE_SUDO_HANG_CMD="unsquashfs -ll"
     export FAKE_SUDO_HANG_SECONDS=30
-    rc="$(run_script_with_sigint "$RESTORE" "$out" "$marker" "$T/input" \
+    rc="$(run_script_with_sigint "$IMAGE_TOOL" "$out" "$marker" "$T/input" \
         --force --list "$new_image")"
     unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
     assert_status 130 "$rc" "SIGINT during restore --list exits 130"
@@ -2650,9 +2891,9 @@ test_metadata_preservation() {
     image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
     restore="$T/metadata-restore"
     RUN_INPUT="$PASSWORD"
-    run_restore "$out" "$image" "$restore"
+    run_image "$out" --extract "$restore" "$image"
     rc=$?
-    assert_status 0 "$rc" "metadata restore succeeds"
+    assert_status 0 "$rc" "metadata extract succeeds"
 
     local rdir="$restore/${D#/}/tree"
     local rfile="$rdir/meta.txt"
@@ -2700,6 +2941,7 @@ test_system_verification_failure_cleanup
 test_tar_stderr_capture_with_progress
 test_multi_recipient_gpg
 test_repack_failure_and_signal_cleanup
+test_image_mount_and_unmount
 test_restore_salvage_and_header
 test_metadata_preservation
 

@@ -20,7 +20,7 @@
 - `backup_system_YYYY.MM.snar` — служебный файл инкрементов (до repack).
 
 Скрипты и конфиг в каталоги бэкапов не копируются: `create_backup.sh`,
-`repack_backup.sh`, `restore_backup.sh`, `backup.conf`, `include_list.txt` и
+`repack_backup.sh`, `backup_image.sh`, `backup.conf`, `include_list.txt` и
 `exclude_list.txt` лежат в одном каталоге инструментов рядом друг с другом.
 Поэтому обновление скриптов сразу действует для всех месяцев. Справка
 `help.md` копируется в каждый созданный каталог бэкапа (`YYYY.MM/system/` и
@@ -87,42 +87,56 @@ BACKUP_GPG_KEYS='FPR1,FPR2' ./repack_backup.sh
 `BACKUP_SKIP_VERIFY=1` пропускаются расшифровка `*.key.gpg` и проверка
 SquashFS через LUKS, но ключ всё равно проверяется на заголовке образа.
 
-## Просмотр и восстановление из SquashFS/LUKS2 образа
+## Монтирование, просмотр и восстановление из SquashFS/LUKS2 образа
 
 После repack в каталоге месяца остаются `*.squashfs.luks.img`, `*.key.gpg`,
-`*.luks-header` и `manifest.txt`. Для просмотра или распаковки нужен приватный
+`*.luks-header` и `manifest.txt`. Для работы с образом нужен приватный
 GPG-ключ хотя бы одного получателя.
 
 ```bash
 TOOLS_DIR=/path/to/backup-tools   # каталог, где лежат скрипты и backup.conf
 cd /mnt/data1/@archive/backups/YYYY.MM/system
 
-# Посмотреть список файлов в образе (без извлечения):
-"$TOOLS_DIR/restore_backup.sh" --list backup_system_..._full.squashfs.luks.img
+# Основной режим: смонтировать образ только для чтения в точку монтирования:
+"$TOOLS_DIR/backup_image.sh" backup_system_..._full.squashfs.luks.img /mnt/backup
 
-# Распаковать в пустой каталог (затем можно копировать в /):
-"$TOOLS_DIR/restore_backup.sh" backup_system_..._full.squashfs.luks.img /mnt/restore
+# ...работать с файлами в /mnt/backup...
+# Размонтировать и закрыть LUKS-устройство:
+"$TOOLS_DIR/backup_image.sh" --unmount /mnt/backup
+
+# Посмотреть список файлов в образе (без монтирования и извлечения):
+"$TOOLS_DIR/backup_image.sh" --list backup_system_..._full.squashfs.luks.img
+
+# Полностью распаковать в пустой каталог (не интерактивно):
+"$TOOLS_DIR/backup_image.sh" --extract /mnt/restore backup_system_..._full.squashfs.luks.img
 ```
 
-`--list` только показывает содержимое образа (`unsquashfs -ll`) и ничего не
-распаковывает. Команда восстановления не монтирует образ в целевую точку, а
-извлекает файлы в `DEST`; LUKS2-устройство открывается скриптом только на
-время операции в режиме `--readonly` и автоматически закрывается после
-завершения или ошибки. Поэтому `umount` или ручной `cryptsetup close` после
-`restore_backup.sh` не нужны.
+Без ключей режим по умолчанию — монтирование (`IMAGE MOUNTPOINT`); также
+можно явно указать `--mount MOUNTPOINT IMAGE`. Точка монтирования должна
+отсутствовать или быть пустым каталогом. Образ монтируется только для чтения
+(`ro,nosuid,nodev`). Пока образ смонтирован, LUKS2-устройство
+`/dev/mapper/backup-image-...` остаётся открытым; команда `--unmount MOUNTPOINT`
+выполняет `umount` и закрывает соответствующий LUKS mapper. Если размонтировать
+вручную через `umount`, LUKS-устройство останется открытым — закройте его через
+`backup_image.sh --unmount MOUNTPOINT` или `sudo cryptsetup close <mapper>`.
 
-`restore_backup.sh` проверяет размер и SHA-256 образа по расшифрованному
-`*.key.gpg`, открывает LUKS2 только в режиме `--readonly` и извлекает
-SquashFS через `unsquashfs` (с сохранением владельцев, прав, xattrs,
-hardlinks, symlinks и FIFO; POSIX ACL SquashFS не поддерживает, поэтому
-ACL из старых tar-архивов при перепаковке не сохраняются).
-Если SHA-256, размер или LUKS UUID не совпадают, скрипт отказывается
-работать. С `--force` он продолжает в аварийном read-only режиме, чтобы
-попытаться спасти уцелевшие файлы; при повреждённом заголовке LUKS2
-автоматически пробует `*.squashfs.luks-header`. Повреждённый образ лучше сначала скопировать
+`--list` только показывает содержимое образа (`unsquashfs -ll`) и ничего не
+распаковывает. `--extract DEST` полностью извлекает SquashFS через `unsquashfs`
+в `DEST` (каталог должен отсутствовать или быть пустым) и автоматически
+закрывает LUKS-устройство после завершения или ошибки. При распаковке
+сохраняются владельцы, права, xattrs, hardlinks, symlinks и FIFO; POSIX ACL
+SquashFS не поддерживает, поэтому ACL из старых tar-архивов при перепаковке не
+сохраняются.
+
+`backup_image.sh` проверяет размер и SHA-256 образа по расшифрованному
+`*.key.gpg` до открытия LUKS2. Если SHA-256, размер или LUKS UUID не совпадают,
+скрипт отказывается работать. С `--force` он продолжает в аварийном read-only
+режиме, чтобы попытаться спасти уцелевшие файлы (в режиме монтирования или
+распаковки); при повреждённом заголовке LUKS2 автоматически пробует
+`*.squashfs.luks-header`. Повреждённый образ лучше сначала скопировать
 (`cp -a` / `ddrescue`), чтобы не потерять уцелевшие данные.
 
-Ручной вариант открытия образа (например, без `restore_backup.sh`):
+Ручной вариант открытия и монтирования (например, без `backup_image.sh`):
 
 ```bash
 img=backup_system_..._full.squashfs.luks.img
@@ -131,15 +145,19 @@ sha256sum "$img"
 
 # Открыть только для чтения (при повреждённом заголовке добавить
 # --header "${img%.luks.img}.luks-header"):
-printf '%s' "$key_hex" | sudo cryptsetup open --readonly --key-file - "$img" backup-restore
+printf '%s' "$key_hex" | sudo cryptsetup open --readonly --key-file - "$img" backup-image
 
-# Посмотреть/распаковать (umask 000 сохраняет точные права файлов):
-sudo unsquashfs -ll /dev/mapper/backup-restore
+# Смонтировать только для чтения:
+sudo mount -t squashfs -o ro,nosuid,nodev /dev/mapper/backup-image /mnt/backup
+
+# Посмотреть список или распаковать (umask 000 сохраняет точные права файлов):
+sudo unsquashfs -ll /dev/mapper/backup-image
 sudo sh -c 'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
-  sh /mnt/restore /dev/mapper/backup-restore
+  sh /mnt/restore /dev/mapper/backup-image
 
-# Закрыть:
-sudo cryptsetup close backup-restore
+# Размонтировать и закрыть:
+sudo umount /mnt/backup
+sudo cryptsetup close backup-image
 unset key_hex
 ```
 
