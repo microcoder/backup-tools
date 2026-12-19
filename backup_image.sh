@@ -116,9 +116,10 @@ Usage: backup_image.sh --mount IMAGE MOUNTPOINT
        backup_image.sh --unmount MOUNTPOINT
 
 Mount, extract, list, or unmount a system backup image
-(backup_system_..._full.squashfs.luks.img). The key bundle
-(*.squashfs.key.gpg) must be next to IMAGE; the LUKS2 header backup
-(*.squashfs.luks-header) is used if the image header is damaged.
+(backup_system_YYYY.MM.DD-HHMMSS_full.squashfs.luks.img). The key bundle
+(backup_system_YYYY.MM.DD-HHMMSS.luks-key.gpg) must be next to IMAGE; the
+LUKS2 header backup (backup_system_YYYY.MM.DD-HHMMSS.luks-header) is used if
+the image header is damaged.
 
 An operation is always explicit: the image comes first, followed by the
 mount point or extraction directory. The image size and SHA-256 are verified
@@ -511,11 +512,12 @@ main() {
 
     [[ -f "$IMAGE" && -r "$IMAGE" ]] || die "Image not found or not readable: $IMAGE"
     IMAGE="$(realpath -- "$IMAGE")" || die "Cannot resolve image path"
-    [[ "$IMAGE" == *.luks.img ]] ||
-        die "Image name must end with .luks.img: $IMAGE"
-    local base="${IMAGE%.luks.img}"
-    KEY_FILE="${base}.key.gpg"
-    HEADER_FILE="${base}.luks-header"
+    [[ "$IMAGE" == *.squashfs.luks.img ]] ||
+        die "Image name must end with .squashfs.luks.img: $IMAGE"
+    local base="${IMAGE%.squashfs.luks.img}"
+    local sidecar_base="${base%_full}"
+    KEY_FILE="${sidecar_base}.luks-key.gpg"
+    HEADER_FILE="${sidecar_base}.luks-header"
     [[ -f "$KEY_FILE" && -r "$KEY_FILE" ]] || die "Key bundle not found or not readable: $KEY_FILE"
 
     read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")"

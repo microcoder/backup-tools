@@ -3,11 +3,10 @@
 set -Eeuo pipefail
 umask 077
 
-# Preserve the original stderr so diagnostics and signal messages are not
-# swallowed when a helper command temporarily redirects its own output.
-exec {LOG_STDERR_FD}>&2
-
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
+
+# shellcheck source=backup_common.sh
+source "${SCRIPT_DIR}/backup_common.sh"
 
 # ---------------------------------------------------------------------------
 # Configuration (persistent settings live in backup.conf)
@@ -20,8 +19,6 @@ PASSWORD=""
 TARGET_DIR=""
 STAGING_DIR=""
 MANIFEST_TMP=""
-PROGRESS_PID=""
-PROGRESS_FIFO=""
 GPG_RECIPIENTS=()
 SQFS_FILE=""
 BUNDLE_TMP=""
@@ -33,147 +30,6 @@ PUBLISHED_FILES=()
 MAPPER_NAME=""
 LUKS_OPEN=0
 COMMITTED=0
-
-timestamp() {
-    date '+%Y-%m-%d %H:%M:%S'
-}
-
-log_info() {
-    local ts
-    ts="$(timestamp)"
-    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[2m[%s]\033[0m \033[1;32m[INFO]\033[0m %s\n' "$ts" "$*"
-    else
-        printf '[%s] [INFO] %s\n' "$ts" "$*"
-    fi
-}
-
-log_warn() {
-    local ts
-    ts="$(timestamp)"
-    if [[ -t "$LOG_STDERR_FD" && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[2m[%s]\033[0m \033[1;33m[WARN]\033[0m %s\n' "$ts" "$*" >&"$LOG_STDERR_FD"
-    else
-        printf '[%s] [WARN] %s\n' "$ts" "$*" >&"$LOG_STDERR_FD"
-    fi
-}
-
-log_error() {
-    local ts
-    ts="$(timestamp)"
-    if [[ -t "$LOG_STDERR_FD" && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[2m[%s]\033[0m \033[1;31m[ERROR]\033[0m %s\n' "$ts" "$*" >&"$LOG_STDERR_FD"
-    else
-        printf '[%s] [ERROR] %s\n' "$ts" "$*" >&"$LOG_STDERR_FD"
-    fi
-}
-
-progress_enabled() {
-    [[ "${BACKUP_PROGRESS:-1}" != "0" && -t 2 ]]
-}
-
-terminal_columns() {
-    local cols="${COLUMNS:-}" size=""
-    if [[ -t 2 ]] && command -v stty >/dev/null 2>&1; then
-        size="$(stty size < /dev/tty 2>/dev/null || true)"
-        if [[ "$size" =~ ^[0-9]+[[:space:]]+([0-9]+)$ ]]; then
-            cols="${BASH_REMATCH[1]}"
-        fi
-    fi
-    if [[ ! "$cols" =~ ^[0-9]+$ ]] || ((cols < 30)); then
-        cols=80
-    fi
-    printf '%s\n' "$cols"
-}
-
-clear_progress_line() {
-    if [[ -n "${PROGRESS_PID:-}" && -t "$LOG_STDERR_FD" ]]; then
-        printf '\r\033[2K' >&"$LOG_STDERR_FD" 2>/dev/null || true
-    fi
-}
-
-start_progress() {
-    local fifo="$1" label="${2:-Working}"
-    local width use_color
-    PROGRESS_PID=""
-    PROGRESS_FIFO=""
-
-    progress_enabled || return 1
-    mkfifo -- "$fifo" 2>/dev/null || return 1
-    width="$(terminal_columns)"
-    use_color=0
-    [[ -z "${NO_COLOR:-}" ]] && use_color=1
-
-    (
-        local file prefix="${label}: " max prev_len=0 line_len
-        max=$((width - ${#prefix} - 1))
-        ((max < 16)) && max=16
-        while IFS= read -r file; do
-            file="${file#./}"
-            if ((${#file} > max)); then
-                file="...${file: -$((max - 3))}"
-            fi
-            line_len=$((${#prefix} + ${#file}))
-            if ((prev_len > 0)); then
-                printf '\r%*s\r' "$prev_len" '' >&2
-            fi
-            if ((use_color)); then
-                printf '\r\033[36m%s:\033[0m %s' "$label" "$file" >&2
-            else
-                printf '\r%s %s' "$label:" "$file" >&2
-            fi
-            if ((prev_len > line_len)); then
-                printf '%*s' $((prev_len - line_len)) '' >&2
-            fi
-            prev_len=$line_len
-        done < "$fifo"
-        if ((prev_len > 0)); then
-            printf '\r%*s\r' "$prev_len" '' >&2
-        fi
-    ) &
-    PROGRESS_PID=$!
-
-    if ! exec 8>"$fifo"; then
-        kill "$PROGRESS_PID" 2>/dev/null || true
-        wait "$PROGRESS_PID" 2>/dev/null || true
-        PROGRESS_PID=""
-        rm -f -- "$fifo" 2>/dev/null || true
-        return 1
-    fi
-    PROGRESS_FIFO="$fifo"
-    return 0
-}
-
-stop_progress() {
-    if [[ -n "${PROGRESS_PID:-}" ]]; then
-        exec 8>&- || true
-        wait "$PROGRESS_PID" 2>/dev/null || true
-        PROGRESS_PID=""
-    fi
-    if [[ -n "${PROGRESS_FIFO:-}" ]]; then
-        rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
-        PROGRESS_FIFO=""
-    fi
-}
-
-abort_progress() {
-    if [[ -n "${PROGRESS_PID:-}" ]]; then
-        clear_progress_line
-        kill "$PROGRESS_PID" 2>/dev/null || true
-        exec 8>&- || true
-        wait "$PROGRESS_PID" 2>/dev/null || true
-        PROGRESS_PID=""
-    fi
-    if [[ -n "${PROGRESS_FIFO:-}" ]]; then
-        rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
-        PROGRESS_FIFO=""
-    fi
-}
-
-die() {
-    log_error "$*"
-    exit 1
-}
 
 remove_path() {
     local path="$1"
@@ -229,14 +85,7 @@ cleanup() {
         fi
     fi
     unset PASSWORD || true
-    exit "$rc"
-}
-
-handle_signal() {
-    local name="$1"
-    local rc="$2"
-    clear_progress_line
-    log_warn "Interrupted by SIG${name}; cleaning up..."
+    release_backup_lock
     exit "$rc"
 }
 
@@ -252,15 +101,15 @@ Usage: repack_backup.sh [OPTIONS] [DIRECTORY]
 Repack a full system archive and its incremental archives described in
 manifest.txt into one mountable SquashFS image inside a LUKS2 container.
 Creates:
-  backup_system_..._full.squashfs.luks.img
-  backup_system_..._full.squashfs.key.gpg
-  backup_system_..._full.squashfs.luks-header
+  backup_system_YYYY.MM.DD-HHMMSS_full.squashfs.luks.img
+  backup_system_YYYY.MM.DD-HHMMSS.luks-key.gpg
+  backup_system_YYYY.MM.DD-HHMMSS.luks-header
 Source tar archives and .snar are deleted only after the new image is created
 and verified.
 
 DIRECTORY must be inside BACKUP_DIR and defaults to the current directory
-(usually .../YYYY.MM/system). The script lives with create_backup.sh and
-backup.conf; it is not copied into backup directories, so run it from the
+(usually .../YYYY.MM/system). The script lives with backup.conf and
+backup_common.sh; it is not copied into backup directories, so run it from the
 system directory or pass that directory explicitly:
   repack_backup.sh /path/to/BACKUP_DIR/YYYY.MM/system
 
@@ -318,46 +167,10 @@ parse_args() {
     fi
 }
 
-require_config_value() {
-    local name="$1"
-    [[ -n "${!name:-}" ]] ||
-        die "Required setting '$name' is missing (set it in ${BACKUP_CONFIG} or environment)"
-}
-
 load_config() {
-    local var
-    local -a keys=(BACKUP_DIR BACKUP_GPG_KEYS)
-    local -A from_env=()
-
-    for var in "${keys[@]}"; do
-        if [[ -v "$var" ]]; then
-            from_env["$var"]="${!var}"
-        fi
-    done
-
-    if [[ ! -f "$BACKUP_CONFIG" || ! -r "$BACKUP_CONFIG" ]]; then
-        die "Config file not found or unreadable: $BACKUP_CONFIG (set BACKUP_CONFIG or create backup.conf next to the scripts)"
-    fi
-    # shellcheck source=/dev/null
-    source "$BACKUP_CONFIG"
-
-    # Environment variables always override values from backup.conf.
-    for var in "${keys[@]}"; do
-        if [[ -n "${from_env[$var]+x}" ]]; then
-            printf -v "$var" '%s' "${from_env[$var]}"
-        fi
-    done
-
+    load_backup_config BACKUP_DIR BACKUP_GPG_KEYS
     require_config_value BACKUP_DIR
     require_config_value BACKUP_GPG_KEYS
-}
-
-require_command() {
-    local cmd="$1"
-    local pkg="${2:-$1}"
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        die "Command '$cmd' is not installed. Please install package: sudo pacman -S $pkg"
-    fi
 }
 
 check_dependencies() {
@@ -367,6 +180,7 @@ check_dependencies() {
     done
     require_command awk gawk
     require_command find findutils
+    require_command flock util-linux
     require_command tar tar
     require_command zstd zstd
     require_command gpg gnupg
@@ -375,118 +189,6 @@ check_dependencies() {
     require_command mksquashfs squashfs-tools
     require_command unsquashfs squashfs-tools
     require_command cryptsetup cryptsetup
-}
-
-gpg_encryption_fpr() {
-    local ref="$1" mode="${2:-public}"
-    local list_opt="--list-keys" primary_type="pub" sub_type="sub"
-    if [[ "$mode" == "secret" ]]; then
-        list_opt="--list-secret-keys"
-        primary_type="sec"
-        sub_type="ssb"
-    fi
-    gpg --batch --with-colons "$list_opt" "$ref" 2>/dev/null |
-        awk -F: -v primary="$primary_type" -v subrec="$sub_type" '
-            $1==primary || $1==subrec { enc = ($12 ~ /[eE]/); next }
-            $1=="fpr" && enc { print $10; exit }
-        ' || true
-}
-
-gpg_configured_key_refs() {
-    local raw="${BACKUP_GPG_KEYS:-}"
-    local part
-    local -a parts=()
-    raw="${raw//$'\r'/}"
-    raw="${raw//$'\n'/,}"
-    IFS=',' read -r -a parts <<< "$raw" || true
-    for part in "${parts[@]}"; do
-        part="${part#"${part%%[![:space:]]*}"}"
-        part="${part%"${part##*[![:space:]]}"}"
-        [[ -n "$part" ]] && printf '%s\n' "$part"
-    done
-    return 0
-}
-
-resolve_gpg_keys() {
-    local -a refs=()
-    local ref fpr existing dup=0
-    mapfile -t refs < <(gpg_configured_key_refs)
-    ((${#refs[@]})) || die "No GPG recipient keys configured (check BACKUP_GPG_KEYS in backup.conf)"
-
-    GPG_RECIPIENTS=()
-
-    for ref in "${refs[@]}"; do
-        fpr="$(gpg_encryption_fpr "$ref" public)"
-        if [[ -z "$fpr" ]]; then
-            die "GPG key not found or has no encryption capability: $ref"
-        fi
-        dup=0
-        if ((${#GPG_RECIPIENTS[@]})); then
-            for existing in "${GPG_RECIPIENTS[@]}"; do
-                if [[ "$existing" == "$fpr" ]]; then
-                    dup=1
-                    break
-                fi
-            done
-        fi
-        if ((dup)); then
-            log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
-            continue
-        fi
-        GPG_RECIPIENTS+=("$fpr")
-        log_info "Using GPG key: ${ref} (${fpr})"
-    done
-}
-
-gpg_secret_recipient_available() {
-    local fpr
-    ((${#GPG_RECIPIENTS[@]})) || return 1
-    for fpr in "${GPG_RECIPIENTS[@]}"; do
-        if [[ -n "$(gpg_encryption_fpr "$fpr" secret)" ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-get_sudo_password() {
-    PASSWORD=""
-    if ! IFS= read -rsp "Password for sudo: " -t 30 PASSWORD; then
-        echo ""
-        die "Password input failed (timeout, EOF or Ctrl+D)"
-    fi
-    echo ""
-    [[ -n "$PASSWORD" ]] || die "Empty password is not allowed"
-
-    # Drop cached sudo credentials, validate the password and start a fresh
-    # sudo timestamp for later commands. Prompt output is suppressed.
-    sudo -k >/dev/null 2>&1 || true
-    if ! sudo_validate; then
-        PASSWORD=""
-        die "Wrong sudo password"
-    fi
-}
-
-sudo_validate() {
-    if [[ -n "$PASSWORD" ]]; then
-        printf '%s\n' "$PASSWORD" |
-            sudo --stdin --prompt='' --validate >/dev/null 2>&1
-    else
-        sudo --non-interactive --validate >/dev/null 2>&1
-    fi
-}
-
-# Refresh the sudo timestamp immediately before a privileged command.  A
-# repack can spend a long time in tar/mksquashfs/dd, so relying on a timestamp
-# obtained at script start is not enough: it can expire before the next sudo
-# call and turn a successful long step into a confusing permission error.
-sudo_n() {
-    sudo_validate || return 1
-    sudo --non-interactive -- "$@"
-}
-
-sha256_of_file() {
-    sha256sum -- "$1" | awk '{print $1}'
 }
 
 # ---------------------------------------------------------------------------
@@ -814,6 +516,7 @@ main() {
     [[ -w "$backup_real" ]] || die "BACKUP_DIR is not writable: $backup_real"
 
     check_dependencies
+    acquire_backup_lock "$backup_real"
     resolve_gpg_keys
     if [[ "$BACKUP_SKIP_VERIFY" != "1" ]] && ! gpg_secret_recipient_available; then
         die "No recipient GPG key has a usable secret key for key bundle verification (import the private key or set BACKUP_SKIP_VERIFY=1)"
@@ -879,10 +582,10 @@ main() {
     local image_size image_sha key_size key_sha header_size header_sha
     local luks_uuid key_hex mapper
     repack_datetime="$(date '+%Y.%m.%d-%H%M%S')"
-    base="backup_system_${repack_datetime}_full"
-    image_name="${base}.squashfs.luks.img"
-    key_name="${base}.squashfs.key.gpg"
-    header_name="${base}.squashfs.luks-header"
+    base="backup_system_${repack_datetime}"
+    image_name="${base}_full.squashfs.luks.img"
+    key_name="${base}.luks-key.gpg"
+    header_name="${base}.luks-header"
     image_final="${TARGET_DIR}/${image_name}"
     key_final="${TARGET_DIR}/${key_name}"
     header_final="${TARGET_DIR}/${header_name}"
@@ -895,7 +598,7 @@ main() {
     IMAGE_PART="${TARGET_DIR}/.${image_name}.part"
     KEY_PART="${TARGET_DIR}/.${key_name}.part"
     HEADER_PART="${TARGET_DIR}/.${header_name}.part"
-    SQFS_FILE="${STAGING_DIR}/${base}.squashfs"
+    SQFS_FILE="${STAGING_DIR}/${base}_full.squashfs"
     BUNDLE_TMP="${STAGING_DIR}/key-bundle.txt"
     local mksq_log="${STAGING_DIR}/mksquashfs.log"
     mapper="backup-repack-$$"
@@ -905,12 +608,29 @@ main() {
     build_squashfs "$extract_dir" "$SQFS_FILE" "$mksq_log" ||
         die "Failed to create SquashFS image"
 
+    # The extracted tree is no longer needed after SquashFS is verified.
+    # Remove it before creating the LUKS2 image to keep disk usage bounded.
+    log_info "Removing extracted files to free space: ${extract_dir}"
+    if ! sudo_n rm -rf -- "$extract_dir"; then
+        die "Failed to remove extraction directory: $extract_dir"
+    fi
+    extract_dir=""
+
     key_hex="$(generate_luks_key)" || die "Failed to generate LUKS key"
     [[ "$key_hex" =~ ^[0-9a-f]{64}$ ]] || die "Generated LUKS key has invalid format"
 
     log_info "Creating LUKS2 image: ${image_final}"
     create_luks_image "$SQFS_FILE" "$IMAGE_PART" "$key_hex" "$mapper" ||
         die "Failed to create LUKS2 image"
+
+    # SquashFS has been copied into LUKS2; free it before header backup and
+    # verification so the staging area does not keep an extra full copy.
+    log_info "Removing SquashFS staging file to free space: ${SQFS_FILE}"
+    if ! sudo_n rm -f -- "$SQFS_FILE"; then
+        log_warn "Failed to remove SquashFS staging file: $SQFS_FILE"
+    else
+        SQFS_FILE=""
+    fi
 
     log_info "Backing up LUKS2 header..."
     create_header_backup "$IMAGE_PART" "$HEADER_PART" "$key_hex" ||

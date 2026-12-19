@@ -10,6 +10,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 CREATE="$REPO_DIR/create_backup.sh"
+CREATE_SYSTEM="$REPO_DIR/create_system_backup.sh"
+CREATE_INCUS="$REPO_DIR/create_incus_backup.sh"
 REPACK="$REPO_DIR/repack_backup.sh"
 IMAGE_TOOL="$REPO_DIR/backup_image.sh"
 
@@ -949,6 +951,41 @@ test_help_and_arguments() {
     assert_not_contains "$out" "/mnt/data1/@archive/backups" \
         "create help does not hardcode BACKUP_DIR"
 
+    "$CREATE_SYSTEM" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "create_system_backup.sh --help exits 0"
+    assert_contains "$out" "Usage: create_system_backup.sh" \
+        "system script help shows its own usage"
+    assert_contains "$out" "--dry-run" "system help documents --dry-run"
+    assert_contains "$out" "--full" "system help documents --full"
+    assert_contains "$out" "BACKUP_GPG_KEYS" "system help documents BACKUP_GPG_KEYS"
+    assert_contains "$out" "BACKUP_CONFIG" "system help documents BACKUP_CONFIG"
+
+    "$CREATE_INCUS" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "create_incus_backup.sh --help exits 0"
+    assert_contains "$out" "Usage: create_incus_backup.sh" \
+        "incus script help shows its own usage"
+    assert_contains "$out" "--dry-run" "incus help documents --dry-run"
+    assert_contains "$out" "BACKUP_CONFIG" "incus help documents BACKUP_CONFIG"
+    assert_not_contains "$out" "BACKUP_GPG_KEYS" \
+        "incus help does not suggest that GPG is required"
+
+    assert_contains "$REPO_DIR/help.md" "create_system_backup.sh" \
+        "help.md lists create_system_backup.sh"
+    assert_contains "$REPO_DIR/help.md" "create_incus_backup.sh" \
+        "help.md lists create_incus_backup.sh"
+    assert_contains "$REPO_DIR/help.md" "backup_common.sh" \
+        "help.md lists backup_common.sh"
+    assert_contains "$REPO_DIR/help.md" ".luks-key.gpg" \
+        "help.md documents the LUKS key bundle name"
+    assert_contains "$REPO_DIR/help.md" ".luks-header" \
+        "help.md documents the LUKS header backup name"
+    assert_not_contains "$REPO_DIR/help.md" "squashfs.key.gpg" \
+        "help.md uses the current LUKS key bundle name"
+    assert_not_contains "$REPO_DIR/help.md" "squashfs.luks-header" \
+        "help.md uses the current LUKS header backup name"
+
     "$REPACK" --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "repack_backup.sh --help exits 0"
@@ -960,8 +997,8 @@ test_help_and_arguments() {
     assert_not_contains "$out" "/mnt/data1/@archive/backups" \
         "repack help does not hardcode BACKUP_DIR"
     assert_contains "$out" ".squashfs.luks.img" "repack help mentions SquashFS/LUKS image"
-    assert_contains "$out" ".squashfs.key.gpg" "repack help mentions key bundle"
-    assert_contains "$out" ".squashfs.luks-header" "repack help mentions header backup"
+    assert_contains "$out" ".luks-key.gpg" "repack help mentions key bundle"
+    assert_contains "$out" ".luks-header" "repack help mentions header backup"
 
     "$IMAGE_TOOL" --help >"$out" 2>&1
     rc=$?
@@ -1043,6 +1080,109 @@ test_help_and_arguments() {
     "$IMAGE_TOOL" --list --force "$T/image.luks.img" >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "image tool rejects removed --force option"
+}
+
+test_standalone_scripts_and_shared_lock() {
+    local out rc mnow system_dir incus_dir image D lock_pid i
+    init_case t_standalone_system
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo standalone > "$D/standalone.txt"
+    printf '%s\n' "$D/standalone.txt" > "$TEST_INCLUDE"
+
+    printf '%s\n' "$PASSWORD" | "$CREATE_SYSTEM" >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "create_system_backup.sh runs standalone"
+    assert_contains "$out" "System: OK" "standalone system summary reports success"
+    assert_file_exists "$system_dir/manifest.txt" "standalone system backup writes manifest"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
+        "standalone system backup removes the common lock"
+
+    init_case t_standalone_incus
+    out="$T/out"
+    use_incus
+    "$CREATE_INCUS" >"$out" 2>&1 </dev/null
+    rc=$?
+    assert_status 0 "$rc" "create_incus_backup.sh runs standalone"
+    assert_contains "$out" "Incus:  OK" "standalone incus summary reports success"
+    assert_not_contains "$out" "Using GPG key" "standalone incus backup does not use GPG"
+    assert_eq "" "$(find "$TEST_BACKUP_DIR" -name '*.gpg' -print -quit 2>/dev/null)" \
+        "standalone incus backup writes no encrypted files"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
+        "standalone incus backup removes the common lock"
+    incus_dir="$TEST_BACKUP_DIR/$mnow/incus"
+    assert_no_residue "$incus_dir" "standalone incus backup leaves no temporary residue"
+
+    # System, Incus and repack all take the same common lock.  backup_image.sh
+    # deliberately does not take it and must stay usable while it is held.
+    init_case t_shared_lock
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    echo locked > "$D/locked.txt"
+    printf '%s\n' "$D/locked.txt" > "$TEST_INCLUDE"
+    use_incus
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --only system
+    rc=$?
+    assert_status 0 "$rc" "shared-lock setup system backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$system_dir"
+    rc=$?
+    assert_status 0 "$rc" "shared-lock setup repack succeeds"
+    image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    assert_file_exists "$image" "shared-lock setup image exists"
+
+    mkdir -p "$TEST_BACKUP_DIR"
+    (
+        exec 9>"$TEST_BACKUP_DIR/.backup.lock"
+        flock -n 9 || exit 9
+        : > "$T/lock_held"
+        sleep 10
+    ) &
+    lock_pid=$!
+    for i in {1..50}; do
+        [[ -e "$T/lock_held" ]] && break
+        sleep 0.1
+    done
+
+    : > "$TEST_SUDO_LOG"
+    printf '%s\n' "$PASSWORD" | "$CREATE_SYSTEM" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "system backup rejects the shared lock"
+    assert_contains "$out" "Another backup process is already running" \
+        "system shared-lock error is reported"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "system shared-lock check happens before sudo"
+
+    : > "$TEST_SUDO_LOG"
+    "$CREATE_INCUS" >"$out" 2>&1 </dev/null
+    rc=$?
+    assert_status 1 "$rc" "incus backup rejects the shared lock"
+    assert_contains "$out" "Another backup process is already running" \
+        "incus shared-lock error is reported"
+
+    : > "$TEST_SUDO_LOG"
+    printf '%s\n' "$PASSWORD" | "$REPACK" "$system_dir" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "repack rejects the shared lock"
+    assert_contains "$out" "Another backup process is already running" \
+        "repack shared-lock error is reported"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "repack shared-lock check happens before sudo"
+    assert_file_exists "$image" "repack lock failure keeps the existing image"
+
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" --list "$image"
+    rc=$?
+    assert_status 0 "$rc" "image tool ignores the backup lock"
+    assert_contains "$out" "${D#/}/locked.txt" "image tool works while the backup lock is held"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "image tool lock-free run closes its mapper"
+
+    kill "$lock_pid" 2>/dev/null || true
+    wait "$lock_pid" 2>/dev/null || true
 }
 
 test_config_and_script_location() {
@@ -2060,6 +2200,7 @@ EOF
 
     # Successful repack from the system directory without an explicit path.
     rm -f -- "$TEST_SUDO_AUTH"
+    : > "$TEST_SUDO_LOG"
     (
         cd "$system_dir" || exit 1
         printf '%s\n' "$PASSWORD" | "$REPACK"
@@ -2082,17 +2223,36 @@ EOF
     assert_contains "$out" "Extracting inc: ${inc##*/} -> ${extract_staging}" \
         "repack shows extraction destination for incremental archive"
     assert_contains "$out" "Building SquashFS image:" "repack logs SquashFS build"
+    assert_contains "$out" "Removing extracted files to free space:" \
+        "repack removes the extracted tree after SquashFS creation"
+    assert_contains "$out" "Removing SquashFS staging file to free space:" \
+        "repack removes the SquashFS staging file after LUKS creation"
     assert_contains "$out" "Verified LUKS2 image and SquashFS filesystem" \
         "repack verifies LUKS2 image and filesystem"
     assert_contains "$out" "Done:" "repack logs completion"
+    local mksq_line rm_extract_line luks_format_line rm_sqfs_line header_line
+    mksq_line="$(grep -n 'mksquashfs ' "$TEST_SUDO_LOG" | head -1 | cut -d: -f1)"
+    rm_extract_line="$(grep -n 'rm -rf -- .*\.tmp-repack-.*/extract' "$TEST_SUDO_LOG" | head -1 | cut -d: -f1)"
+    luks_format_line="$(grep -n 'cryptsetup luksFormat' "$TEST_SUDO_LOG" | head -1 | cut -d: -f1)"
+    rm_sqfs_line="$(grep -n 'rm -f -- .*\.squashfs' "$TEST_SUDO_LOG" | head -1 | cut -d: -f1)"
+    header_line="$(grep -n 'cryptsetup luksHeaderBackup' "$TEST_SUDO_LOG" | head -1 | cut -d: -f1)"
+    if [[ -n "$mksq_line" && -n "$rm_extract_line" && -n "$luks_format_line" &&
+        -n "$rm_sqfs_line" && -n "$header_line" ]] &&
+        ((mksq_line < rm_extract_line && rm_extract_line < luks_format_line &&
+            luks_format_line < rm_sqfs_line && rm_sqfs_line < header_line)); then
+        pass "repack frees extraction and SquashFS staging before the next disk-heavy step"
+    else
+        fail "repack frees extraction and SquashFS staging before the next disk-heavy step" \
+            "mksquashfs=$mksq_line rm_extract=$rm_extract_line luks_format=$luks_format_line rm_sqfs=$rm_sqfs_line header=$header_line"
+    fi
     assert_not_contains "$out" "[sudo] password" "repack does not show a repeated sudo prompt"
     assert_not_contains "$out" $'\033[' "non-interactive repack log has no ANSI colors"
     assert_not_contains "$out" $'\r' "non-interactive repack log has no progress updates"
 
     shopt -s nullglob
     local images=("$system_dir"/backup_system_*_full.squashfs.luks.img)
-    local keys=("$system_dir"/backup_system_*_full.squashfs.key.gpg)
-    local headers=("$system_dir"/backup_system_*_full.squashfs.luks-header)
+    local keys=("$system_dir"/backup_system_*.luks-key.gpg)
+    local headers=("$system_dir"/backup_system_*.luks-header)
     local old_archives=("$system_dir"/backup_system_*.tar.zst.gpg)
     shopt -u nullglob
     assert_eq 1 "${#images[@]}" "repack creates exactly one SquashFS/LUKS image"
@@ -2107,10 +2267,18 @@ EOF
     else
         fail "repack creates a new image name" "new_image=$new_image"
     fi
-    assert_eq "$(basename -- "${new_image%.luks.img}").key.gpg" "$(basename -- "$new_key")" \
+    local sidecar_base
+    sidecar_base="$(basename -- "$new_image")"
+    sidecar_base="${sidecar_base%_full.squashfs.luks.img}"
+    assert_eq "${sidecar_base}.luks-key.gpg" "$(basename -- "$new_key")" \
         "key bundle name matches image sidecar naming"
-    assert_eq "$(basename -- "${new_image%.luks.img}").luks-header" "$(basename -- "$new_header")" \
+    assert_eq "${sidecar_base}.luks-header" "$(basename -- "$new_header")" \
         "header backup name matches image sidecar naming"
+    if [[ "$sidecar_base" =~ ^backup_system_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}$ ]]; then
+        pass "key and header timestamps match the image timestamp"
+    else
+        fail "key and header timestamps match the image timestamp" "base=$sidecar_base"
+    fi
     assert_file_missing "$full" "repack removes old full archive"
     assert_file_missing "$inc" "repack removes old incremental archive"
     assert_file_missing "$system_dir/backup_system_${mnow}.snar" "repack removes .snar file"
@@ -2424,7 +2592,7 @@ test_multi_recipient_gpg() {
         "repack resolves both GPG recipients"
     new_archive="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
     local new_key
-    new_key="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.key.gpg' -print -quit)"
+    new_key="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*.luks-key.gpg' -print -quit)"
     assert_file_exists "$new_archive" "repacked multi-recipient image exists"
     assert_file_exists "$new_key" "repacked multi-recipient key bundle exists"
     if decrypt_bundle_in_home "$new_key" "$T/home-key1" "$T/repack-bundle-key1"; then
@@ -2509,7 +2677,7 @@ test_multi_recipient_gpg() {
         "public-only repack reports skipped verification"
     local pub_image pub_key
     pub_image="$(find "$pub_system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
-    pub_key="$(find "$pub_system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.key.gpg' -print -quit)"
+    pub_key="$(find "$pub_system_dir" -maxdepth 1 -name 'backup_system_*.luks-key.gpg' -print -quit)"
     assert_file_exists "$pub_image" "public-only repacked image exists"
     assert_file_exists "$pub_key" "public-only repacked key bundle exists"
     if decrypt_bundle_in_home "$pub_key" "$pub_home" "$T/bundle-public"; then
@@ -2558,7 +2726,7 @@ test_repack_failure_and_signal_cleanup() {
     assert_file_exists "$old_full" "old full archive kept after LUKS format failure"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after LUKS format failure"
-    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "no SquashFS sidecar published after LUKS format failure"
     assert_no_residue "$TEST_BACKUP_DIR" "LUKS format failure cleans temporary files"
     assert_no_mapper "$FAKE_MAPPER_DIR" "LUKS format failure leaves no mapper"
@@ -2573,7 +2741,7 @@ test_repack_failure_and_signal_cleanup() {
     assert_file_exists "$old_full" "old full archive kept after header backup failure"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after header backup failure"
-    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "no SquashFS sidecar published after header backup failure"
     assert_no_residue "$TEST_BACKUP_DIR" "header backup failure cleans temporary files"
     assert_no_mapper "$FAKE_MAPPER_DIR" "header backup failure leaves no mapper"
@@ -2599,7 +2767,7 @@ EOF
     assert_file_exists "$old_full" "SIGINT during repack keeps old chain"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after SIGINT during repack"
-    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "SIGINT during repack publishes no sidecars"
     assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during repack removes staging directory"
     assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during repack leaves no mapper"
@@ -2620,7 +2788,7 @@ EOF
     assert_file_exists "$old_full" "SIGINT during verification keeps old chain"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after SIGINT during verification"
-    assert_eq 0 "$(find "$system_dir" -maxdepth 1 -name '*.squashfs.*' -print | wc -l)" \
+    assert_eq 0 "$(find "$system_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
         "SIGINT during verification publishes no sidecars"
     assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during verification cleans temporary files"
     assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during verification closes LUKS mapper"
@@ -2782,8 +2950,8 @@ test_restore_salvage_and_header() {
     rc=$?
     assert_status 0 "$rc" "restore test setup repack succeeds"
     new_image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
-    new_key="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.key.gpg' -print -quit)"
-    new_header="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks-header' -print -quit)"
+    new_key="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*.luks-key.gpg' -print -quit)"
+    new_header="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*.luks-header' -print -quit)"
     assert_file_exists "$new_image" "restore setup image exists"
 
     dest_ok="$T/restore-ok"
@@ -2962,6 +3130,7 @@ test_metadata_preservation() {
 # Run all tests
 # ---------------------------------------------------------------------------
 test_help_and_arguments
+test_standalone_scripts_and_shared_lock
 test_config_and_script_location
 test_dry_run
 test_preflight_before_password
