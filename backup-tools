@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+umask 077
+
+SCRIPT_DIR="$(dirname "$(realpath "$0")")"
+
+# shellcheck source=backup_common.sh
+source "${SCRIPT_DIR}/backup_common.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: backup-tools [--help] [--version] COMMAND [OPTIONS]
+
+Unified command-line interface for backup-tools.
+
+Commands:
+  create [--system] [--incus] [--full] [--dry-run]
+      Create system and/or Incus backups. Without --system or --incus, both
+      available parts are processed. --full starts a new full system chain
+      and cannot be combined with --incus.
+  repack [DIRECTORY]
+      Repack a monthly system tar chain into a SquashFS image inside LUKS2.
+      DIRECTORY defaults to the current directory.
+  mount IMAGE MOUNTPOINT
+      Mount a backup image read-only at MOUNTPOINT.
+  umount MOUNTPOINT
+      Unmount a mounted backup image and close its LUKS2 mapper.
+  list IMAGE
+      List files in a backup image without extracting it.
+  extract IMAGE DEST
+      Extract a backup image into an absent or empty DEST directory.
+  help [COMMAND]
+      Show this help or help for a command.
+
+Global options:
+  -h, --help            Show this help and exit
+  -v, --version         Show version and exit
+
+Configuration:
+  Settings are read from BACKUP_CONFIG, backup.conf next to the scripts,
+  or /etc/backup-tools/backup.conf (in that order). Inside backup.conf,
+  BACKUP_CONFIG_DIR is the directory of the selected configuration.
+  Environment variables override values from backup.conf.
+
+Documentation:
+  /usr/share/doc/backup-tools/help.md (installed package)
+  help.md next to the scripts (source tree)
+
+The standalone commands create_backup.sh, create_system_backup.sh,
+create_incus_backup.sh, repack_backup.sh and backup_image.sh remain available.
+EOF
+}
+
+usage_create() {
+    cat <<'EOF'
+Usage: backup-tools create [OPTIONS]
+
+Create system and/or Incus backups in monthly subdirectories of BACKUP_DIR.
+Without --system or --incus, both available parts are processed.
+
+Options:
+  --system              Back up only the system
+  --incus               Back up only Incus
+  --full                Force a full system backup and start a new chain
+                        (ignores the current .snar; existing archives are kept).
+                        Cannot be combined with --incus
+  --dry-run             Show the planned actions without changing files
+  -h, --help            Show this help and exit
+
+Environment:
+  BACKUP_CONFIG         Shared config file override (default search:
+                        backup.conf next to the scripts, then
+                        /etc/backup-tools/backup.conf)
+  BACKUP_DIR            Backup root (from backup.conf)
+  BACKUP_GPG_KEYS       Comma-separated GPG recipients (from backup.conf)
+  BACKUP_SKIP_VERIFY=1  Skip decrypt verification of system archive
+  BACKUP_SKIP_MOUNT_CHECK=1  Disable mountpoint check (for tests)
+
+Documentation:
+  /usr/share/doc/backup-tools/help.md (installed package)
+  help.md next to the scripts (source tree)
+EOF
+}
+
+command_help() {
+    local cmd="${1:-}"
+    case "$cmd" in
+        "")
+            usage
+            ;;
+        create)
+            usage_create
+            ;;
+        repack)
+            exec "${SCRIPT_DIR}/repack_backup.sh" --help
+            ;;
+        mount|umount|list|extract)
+            exec "${SCRIPT_DIR}/backup_image.sh" --help
+            ;;
+        help)
+            usage
+            ;;
+        *)
+            die "Unknown command: $cmd (use --help)"
+            ;;
+    esac
+}
+
+cmd_help() {
+    if (($# > 1)); then
+        die "backup-tools help accepts at most one COMMAND (use --help)"
+    fi
+    command_help "${1:-}"
+}
+
+cmd_create() {
+    local only_system=0
+    local only_incus=0
+    local force_full=0
+    local dry_run=0
+    local -a child_args=()
+
+    while (($#)); do
+        case "$1" in
+            -h|--help)
+                usage_create
+                return 0
+                ;;
+            --system)
+                only_system=1
+                shift
+                ;;
+            --incus)
+                only_incus=1
+                shift
+                ;;
+            --full)
+                force_full=1
+                shift
+                ;;
+            --dry-run)
+                dry_run=1
+                shift
+                ;;
+            *)
+                die "Unknown argument for create: $1 (use 'backup-tools help create')"
+                ;;
+        esac
+    done
+
+    if ((force_full && only_incus)); then
+        die "--full cannot be combined with --incus (use --system --full for a full system backup)"
+    fi
+
+    if ((only_system && !only_incus)); then
+        if ((dry_run)); then
+            child_args+=(--dry-run)
+        fi
+        if ((force_full)); then
+            child_args+=(--full)
+        fi
+        exec "${SCRIPT_DIR}/create_system_backup.sh" "${child_args[@]}"
+    fi
+
+    if ((only_incus && !only_system)); then
+        export BACKUP_REQUIRE_INCUS=1
+        if ((dry_run)); then
+            child_args+=(--dry-run)
+        fi
+        exec "${SCRIPT_DIR}/create_incus_backup.sh" "${child_args[@]}"
+    fi
+
+    if ((dry_run)); then
+        child_args+=(--dry-run)
+    fi
+    if ((force_full)); then
+        child_args+=(--full)
+    fi
+    exec "${SCRIPT_DIR}/create_backup.sh" "${child_args[@]}"
+}
+
+cmd_repack() {
+    if (($# > 1)); then
+        die "backup-tools repack accepts at most one DIRECTORY (use 'backup-tools help repack')"
+    fi
+    if (($# == 1)); then
+        case "$1" in
+            -h|--help)
+                exec "${SCRIPT_DIR}/repack_backup.sh" --help
+                ;;
+            -*)
+                exec "${SCRIPT_DIR}/repack_backup.sh" "$1"
+                ;;
+            *)
+                exec "${SCRIPT_DIR}/repack_backup.sh" -- "$1"
+                ;;
+        esac
+    fi
+    exec "${SCRIPT_DIR}/repack_backup.sh"
+}
+
+cmd_image() {
+    local action="$1"
+    local expected
+    shift
+
+    if (($# == 1)) && [[ "$1" == "-h" || "$1" == "--help" ]]; then
+        exec "${SCRIPT_DIR}/backup_image.sh" --help
+    fi
+
+    case "$action" in
+        mount)
+            expected=2
+            (($# == expected)) ||
+                die "backup-tools mount requires IMAGE and MOUNTPOINT (use 'backup-tools help mount')"
+            ;;
+        extract)
+            expected=2
+            (($# == expected)) ||
+                die "backup-tools extract requires IMAGE and DEST (use 'backup-tools help extract')"
+            ;;
+        list)
+            expected=1
+            (($# == expected)) ||
+                die "backup-tools list requires IMAGE (use 'backup-tools help list')"
+            ;;
+        umount)
+            expected=1
+            (($# == expected)) ||
+                die "backup-tools umount requires MOUNTPOINT (use 'backup-tools help umount')"
+            ;;
+        *)
+            die "Unknown image action: $action"
+            ;;
+    esac
+
+    exec "${SCRIPT_DIR}/backup_image.sh" "--${action}" -- "$@"
+}
+
+main() {
+    if (($# == 0)); then
+        die "No command specified (use --help)"
+    fi
+
+    local cmd="$1"
+    shift
+
+    case "$cmd" in
+        -h|--help)
+            usage
+            ;;
+        -v|--version)
+            print_version backup-tools
+            ;;
+        help)
+            cmd_help "$@"
+            ;;
+        create)
+            cmd_create "$@"
+            ;;
+        repack)
+            cmd_repack "$@"
+            ;;
+        mount|umount|list|extract)
+            cmd_image "$cmd" "$@"
+            ;;
+        *)
+            die "Unknown command: $cmd (use --help)"
+            ;;
+    esac
+}
+
+main "$@"

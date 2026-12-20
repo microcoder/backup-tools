@@ -3,6 +3,11 @@
 set -Eeuo pipefail
 umask 077
 
+SCRIPT_DIR="$(dirname "$(realpath "$0")")"
+
+# shellcheck source=backup_common.sh
+source "${SCRIPT_DIR}/backup_common.sh"
+
 # Runtime state
 PASSWORD=""
 IMAGE=""
@@ -129,6 +134,7 @@ Modes:
 
 Options:
   -h, --help            Show this help and exit
+  -v, --version         Show version and exit
 
 Documentation:
   /usr/share/doc/backup-tools/help.md (installed package)
@@ -204,6 +210,10 @@ parse_args() {
         case "$1" in
             -h|--help)
                 usage
+                exit 0
+                ;;
+            -v|--version)
+                print_version "$(basename -- "$0")"
                 exit 0
                 ;;
             -l|--list)

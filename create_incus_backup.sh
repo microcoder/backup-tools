@@ -37,6 +37,7 @@ Inside backup.conf, BACKUP_CONFIG_DIR is the directory of the selected config.
 
 Options:
   -h, --help            Show this help and exit
+  -v, --version         Show version and exit
   --dry-run             Show the planned actions without changing files
 
 Environment:
@@ -64,6 +65,10 @@ parse_args() {
         case "$1" in
             -h|--help)
                 usage
+                exit 0
+                ;;
+            -v|--version)
+                print_version "$(basename -- "$0")"
                 exit 0
                 ;;
             --dry-run)

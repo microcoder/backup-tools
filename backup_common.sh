@@ -3,6 +3,17 @@
 
 : "${SCRIPT_DIR:?backup_common.sh: SCRIPT_DIR must be set before sourcing}"
 
+BACKUP_TOOLS_VERSION="0.6.0"
+
+print_version() {
+    local name="${1:-backup-tools}"
+    if [[ "$name" == "backup-tools" ]]; then
+        printf '%s %s\n' "$name" "$BACKUP_TOOLS_VERSION"
+    else
+        printf '%s (backup-tools) %s\n' "$name" "$BACKUP_TOOLS_VERSION"
+    fi
+}
+
 # Configuration search order:
 #   1. explicit BACKUP_CONFIG;
 #   2. backup.conf next to the scripts (running from source);

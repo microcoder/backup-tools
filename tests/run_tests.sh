@@ -9,6 +9,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+CLI="$REPO_DIR/backup-tools"
 CREATE="$REPO_DIR/create_backup.sh"
 CREATE_SYSTEM="$REPO_DIR/create_system_backup.sh"
 CREATE_INCUS="$REPO_DIR/create_incus_backup.sh"
@@ -670,7 +671,7 @@ init_case() {
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
         FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL FAKE_IMAGE_VERIFY_AUTH_LOG \
-        BACKUP_CONFIG_DIR BACKUP_SYSTEM_CONFIG 2>/dev/null || true
+        BACKUP_CONFIG_DIR BACKUP_SYSTEM_CONFIG BACKUP_REQUIRE_INCUS 2>/dev/null || true
 
     # Keep tests independent from the user's real backup.conf. Individual
     # tests override BACKUP_CONFIG when they need a different configuration.
@@ -693,6 +694,12 @@ use_incus() {
 }
 
 RUN_INPUT="$PASSWORD"
+
+run_cli() {
+    local out="$1"
+    shift
+    printf '%s\n' "$RUN_INPUT" | "$CLI" "$@" >"$out" 2>&1
+}
 
 run_create() {
     local out="$1"
@@ -937,9 +944,76 @@ manifest_row_count() {
 # Tests
 # ---------------------------------------------------------------------------
 test_help_and_arguments() {
-    local out rc
+    local out rc tool
     init_case t_help
     out="$T/out"
+
+    "$CLI" --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools --help exits 0"
+    assert_contains "$out" "Usage: backup-tools" "backup-tools help shows usage"
+    assert_contains "$out" "create [--system] [--incus] [--full] [--dry-run]" \
+        "backup-tools help documents create"
+    assert_contains "$out" "repack [DIRECTORY]" "backup-tools help documents repack"
+    assert_contains "$out" "mount IMAGE MOUNTPOINT" "backup-tools help documents mount"
+    assert_contains "$out" "umount MOUNTPOINT" "backup-tools help documents umount"
+    assert_contains "$out" "list IMAGE" "backup-tools help documents list"
+    assert_contains "$out" "extract IMAGE DEST" "backup-tools help documents extract"
+    assert_contains "$out" "help [COMMAND]" "backup-tools help documents help command"
+    assert_contains "$out" "--version" "backup-tools help documents --version"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "backup-tools help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "backup-tools help documents installed help path"
+    assert_contains "$out" "BACKUP_CONFIG_DIR" \
+        "backup-tools help documents BACKUP_CONFIG_DIR"
+    assert_not_contains "$out" "TOOLS_DIR" "backup-tools help does not use TOOLS_DIR"
+
+    "$CLI" --version >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools --version exits 0"
+    assert_eq "backup-tools 0.6.0" "$(cat "$out")" \
+        "backup-tools --version prints project version"
+    "$CLI" -v >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools -v exits 0"
+    assert_eq "backup-tools 0.6.0" "$(cat "$out")" \
+        "backup-tools -v prints project version"
+
+    "$CLI" help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools help exits 0"
+    "$CLI" --help >"$T/cli-help" 2>&1
+    assert_true "backup-tools help matches --help" cmp -s "$out" "$T/cli-help"
+    "$CLI" help create >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools help create exits 0"
+    assert_contains "$out" "Usage: backup-tools create" \
+        "backup-tools help create shows create usage"
+    assert_contains "$out" "--system" "backup-tools help create documents --system"
+    assert_contains "$out" "--incus" "backup-tools help create documents --incus"
+    "$CLI" help repack >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools help repack exits 0"
+    assert_contains "$out" "Usage: repack_backup.sh" \
+        "backup-tools help repack shows repack usage"
+    "$CLI" help mount >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools help mount exits 0"
+    assert_contains "$out" "Usage: backup_image.sh" \
+        "backup-tools help mount shows image usage"
+
+    for tool in "$CREATE" "$CREATE_SYSTEM" "$CREATE_INCUS" "$REPACK" "$IMAGE_TOOL"; do
+        "$tool" --version >"$out" 2>&1
+        rc=$?
+        assert_status 0 "$rc" "$(basename -- "$tool") --version exits 0"
+        assert_contains "$out" "backup-tools) 0.6.0" \
+            "$(basename -- "$tool") --version names backup-tools version"
+        "$tool" -v >"$out" 2>&1
+        rc=$?
+        assert_status 0 "$rc" "$(basename -- "$tool") -v exits 0"
+        assert_contains "$out" "0.6.0" "$(basename -- "$tool") -v prints version"
+    done
 
     "$CREATE" --help >"$out" 2>&1
     rc=$?
@@ -1017,6 +1091,26 @@ test_help_and_arguments() {
         "help.md documents the --umount option"
     assert_not_contains "$REPO_DIR/help.md" "--unmount" \
         "help.md does not use the old --unmount option"
+    assert_contains "$REPO_DIR/help.md" "backup-tools create" \
+        "help.md documents backup-tools create"
+    assert_contains "$REPO_DIR/help.md" "backup-tools repack" \
+        "help.md documents backup-tools repack"
+    assert_contains "$REPO_DIR/help.md" "backup-tools mount" \
+        "help.md documents backup-tools mount"
+    assert_contains "$REPO_DIR/help.md" "backup-tools umount" \
+        "help.md documents backup-tools umount"
+    assert_contains "$REPO_DIR/help.md" "backup-tools list" \
+        "help.md documents backup-tools list"
+    assert_contains "$REPO_DIR/help.md" "backup-tools extract" \
+        "help.md documents backup-tools extract"
+    assert_contains "$REPO_DIR/help.md" "backup-tools --version" \
+        "help.md documents backup-tools --version"
+    assert_contains "$REPO_DIR/help.md" "backup-tools help" \
+        "help.md documents backup-tools help"
+    assert_contains "$REPO_DIR/backup.conf" "BACKUP_CONFIG_DIR" \
+        "backup.conf documents BACKUP_CONFIG_DIR in comments and list paths"
+    assert_contains "$REPO_DIR/backup.conf" "Configuration search order:" \
+        "backup.conf documents configuration search order"
     assert_file_missing "$REPO_DIR/help_image.md" "separate image help template is removed"
 
     "$REPACK" --help >"$out" 2>&1
@@ -1136,6 +1230,92 @@ test_help_and_arguments() {
     "$IMAGE_TOOL" --list --force "$T/image.luks.img" >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "image tool rejects removed --force option"
+
+    "$CLI" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools without command fails"
+    assert_contains "$out" "No command specified" \
+        "backup-tools missing command error is reported"
+
+    "$CLI" bogus >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools rejects unknown command"
+    assert_contains "$out" "Unknown command: bogus" \
+        "backup-tools unknown command error names command"
+
+    "$CLI" help bogus >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools help rejects unknown command"
+    assert_contains "$out" "Unknown command: bogus" \
+        "backup-tools help unknown command error names command"
+
+    "$CLI" help create extra >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools help rejects extra argument"
+
+    "$CLI" create --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools create --help exits 0"
+    assert_contains "$out" "Usage: backup-tools create" \
+        "backup-tools create --help shows create usage"
+
+    "$CLI" create --incus --full >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools create rejects --incus --full"
+    assert_contains "$out" "--full cannot be combined with --incus" \
+        "backup-tools create explains --incus --full conflict"
+
+    "$CLI" create --system --incus --full --dry-run >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools create rejects --full with --incus and --system"
+    assert_contains "$out" "--full cannot be combined with --incus" \
+        "backup-tools create explains mixed --full conflict"
+
+    "$CLI" create --bogus >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools create rejects unknown argument"
+    assert_contains "$out" "Unknown argument for create: --bogus" \
+        "backup-tools create unknown argument error is reported"
+
+    "$CLI" repack one two >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools repack rejects extra directory"
+    assert_contains "$out" "accepts at most one DIRECTORY" \
+        "backup-tools repack extra argument error is reported"
+
+    "$CLI" mount --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "backup-tools mount --help exits 0"
+    assert_contains "$out" "Usage: backup_image.sh" \
+        "backup-tools mount --help shows image usage"
+
+    "$CLI" mount >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools mount requires arguments"
+    assert_contains "$out" "backup-tools mount requires IMAGE and MOUNTPOINT" \
+        "backup-tools mount error reports required arguments"
+
+    "$CLI" mount "$T/image.luks.img" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools mount rejects missing mount point"
+
+    "$CLI" umount >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools umount requires argument"
+    assert_contains "$out" "backup-tools umount requires MOUNTPOINT" \
+        "backup-tools umount error reports required argument"
+
+    "$CLI" list >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools list requires argument"
+    assert_contains "$out" "backup-tools list requires IMAGE" \
+        "backup-tools list error reports required argument"
+
+    "$CLI" extract "$T/image.luks.img" >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools extract requires destination"
+    assert_contains "$out" "backup-tools extract requires IMAGE and DEST" \
+        "backup-tools extract error reports required arguments"
 }
 
 test_standalone_scripts_and_shared_lock() {
@@ -1362,12 +1542,12 @@ test_config_search_and_package_layout() {
 
     # Simulate the installed package: real scripts in /usr/lib/backup-tools
     # and command symlinks in /usr/bin.
-    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/create_backup.sh \
-        "$REPO_DIR"/create_system_backup.sh "$REPO_DIR"/create_incus_backup.sh \
-        "$REPO_DIR"/repack_backup.sh "$REPO_DIR"/backup_image.sh \
-        "$pkg_lib/"
-    chmod +x -- "$pkg_lib"/*.sh
-    for name in create_backup.sh create_system_backup.sh \
+    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/backup-tools \
+        "$REPO_DIR"/create_backup.sh "$REPO_DIR"/create_system_backup.sh \
+        "$REPO_DIR"/create_incus_backup.sh "$REPO_DIR"/repack_backup.sh \
+        "$REPO_DIR"/backup_image.sh "$pkg_lib/"
+    chmod +x -- "$pkg_lib"/*.sh "$pkg_lib/backup-tools"
+    for name in backup-tools create_backup.sh create_system_backup.sh \
         create_incus_backup.sh repack_backup.sh backup_image.sh; do
         ln -s -- "../lib/backup-tools/$name" "$pkg_bin/$name"
     done
@@ -1397,6 +1577,18 @@ EOF
         "installed-layout uses /etc/backup-tools config fallback"
     assert_contains "$out" "Dry run: no files will be created or changed" \
         "installed-layout dry-run works"
+
+    env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
+        -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
+        -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
+        BACKUP_SYSTEM_CONFIG="$sys_conf" \
+        "$pkg_bin/backup-tools" create --system --dry-run >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "installed-layout backup-tools symlink finds system config"
+    assert_contains "$out" "Backup root: $T/package-backup" \
+        "installed-layout backup-tools uses /etc/backup-tools config fallback"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "installed-layout backup-tools dry-run works"
 
     # Source layout: backup.conf next to the scripts takes precedence over the
     # system config path.
@@ -1449,8 +1641,9 @@ EOF
         "explicit BACKUP_CONFIG takes precedence over other configs"
 
     # No config anywhere: fail with a message mentioning both default paths.
-    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/create_backup.sh \
-        "$REPO_DIR"/create_system_backup.sh "$no_cfg_dir/"
+    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/backup-tools \
+        "$REPO_DIR"/create_backup.sh "$REPO_DIR"/create_system_backup.sh \
+        "$no_cfg_dir/"
     chmod +x -- "$no_cfg_dir"/*.sh
     env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
         -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
@@ -1519,6 +1712,86 @@ test_dry_run() {
     rc=$?
     assert_status 0 "$rc" "dry-run --only incus does not require system include lists"
     assert_contains "$out" "Incus: not installed" "dry-run --only incus reports missing Incus"
+}
+
+test_unified_cli_dispatch() {
+    local out rc mnow system_dir D image restore mountpoint
+    init_case t_cli_dispatch
+    use_incus
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    system_dir="$TEST_BACKUP_DIR/$mnow/system"
+    D="$T/data"
+    printf 'cli-payload\n' > "$D/cli.txt"
+    printf '%s\n' "$D/cli.txt" > "$TEST_INCLUDE"
+
+    RUN_INPUT=""
+    run_cli "$out" create --incus --dry-run
+    rc=$?
+    assert_status 0 "$rc" "backup-tools create --incus --dry-run succeeds"
+    assert_contains "$out" "Incus: would create separate archives" \
+        "backup-tools create --incus dispatches to Incus backup"
+    assert_not_contains "$out" "System: would create" \
+        "backup-tools create --incus does not dispatch to system backup"
+
+    RUN_INPUT=""
+    run_cli "$out" create --dry-run
+    rc=$?
+    assert_status 0 "$rc" "backup-tools create --dry-run succeeds"
+    assert_contains "$out" "Incus: would create separate archives" \
+        "backup-tools create without selectors includes Incus"
+    assert_contains "$out" "System: would create" \
+        "backup-tools create without selectors includes system"
+
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" create --system
+    rc=$?
+    assert_status 0 "$rc" "backup-tools create --system succeeds"
+    assert_file_exists "$system_dir/manifest.txt" \
+        "backup-tools create --system creates manifest"
+    assert_file_missing "$system_dir/help.md" \
+        "backup-tools create --system does not copy help.md"
+
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" repack "$system_dir"
+    rc=$?
+    assert_status 0 "$rc" "backup-tools repack succeeds"
+    image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
+    assert_file_exists "$image" "backup-tools repack creates image"
+
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" list "$image"
+    rc=$?
+    assert_status 0 "$rc" "backup-tools list succeeds"
+    assert_contains "$out" "${D#/}/cli.txt" "backup-tools list shows archived file"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "backup-tools list closes LUKS mapper"
+
+    restore="$T/cli-restore"
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" extract "$image" "$restore"
+    rc=$?
+    assert_status 0 "$rc" "backup-tools extract succeeds"
+    assert_eq "cli-payload" "$(cat "$restore/${D#/}/cli.txt" 2>/dev/null || true)" \
+        "backup-tools extract restores file content"
+
+    mountpoint="$T/mnt/cli"
+    : > "$FAKE_MOUNT_LOG"
+    : > "$FAKE_UMOUNT_LOG"
+    : > "$FAKE_MOUNTS_FILE"
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" mount "$image" "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "backup-tools mount succeeds"
+    assert_contains "$FAKE_MOUNT_LOG" "$mountpoint" "backup-tools mount targets mount point"
+    assert_true "backup-tools mount keeps LUKS mapper open" \
+        test -n "$(find "$FAKE_MAPPER_DIR" -maxdepth 1 -name 'backup-image-*' -print -quit)"
+
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" umount "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "backup-tools umount succeeds"
+    assert_contains "$FAKE_UMOUNT_LOG" "$mountpoint" "backup-tools umount targets mount point"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "backup-tools umount closes LUKS mapper"
 }
 
 test_preflight_before_password() {
@@ -3364,6 +3637,7 @@ test_standalone_scripts_and_shared_lock
 test_config_and_script_location
 test_config_search_and_package_layout
 test_dry_run
+test_unified_cli_dispatch
 test_preflight_before_password
 test_system_full_inc_full
 test_system_failure_atomic_and_tar_warning

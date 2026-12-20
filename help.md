@@ -9,6 +9,8 @@ SquashFS внутри LUKS2 и работы с этим образом без р
 
 В состав входят:
 
+- `backup-tools` — единый CLI с подкомандами `create`, `repack`, `mount`,
+  `umount`, `list`, `extract` и `help`;
 - `create_system_backup.sh` — создание системных архивов;
 - `create_incus_backup.sh` — создание резервных копий Incus;
 - `create_backup.sh` — необязательный оркестратор, который запускает
@@ -30,7 +32,7 @@ SquashFS внутри LUKS2 и работы с этим образом без р
 
 | Назначение | Путь |
 |---|---|
-| Команды | `/usr/bin/create_backup.sh`, `/usr/bin/create_system_backup.sh`, `/usr/bin/create_incus_backup.sh`, `/usr/bin/repack_backup.sh`, `/usr/bin/backup_image.sh` |
+| Команды | `/usr/bin/backup-tools`, `/usr/bin/create_backup.sh`, `/usr/bin/create_system_backup.sh`, `/usr/bin/create_incus_backup.sh`, `/usr/bin/repack_backup.sh`, `/usr/bin/backup_image.sh` |
 | Скрипты и общая библиотека | `/usr/lib/backup-tools/` |
 | Конфигурация | `/etc/backup-tools/backup.conf` |
 | Списки include/exclude | `/etc/backup-tools/include_list.txt`, `/etc/backup-tools/exclude_list.txt` |
@@ -39,8 +41,9 @@ SquashFS внутри LUKS2 и работы с этим образом без р
 Команды доступны через `PATH`, поэтому запускаются без указания пути:
 
 ```bash
-create_system_backup.sh --help
-backup_image.sh --mount backup_system_..._full.squashfs.luks.img /mnt/backup
+backup-tools --version
+backup-tools create --system --dry-run
+backup-tools mount backup_system_..._full.squashfs.luks.img /mnt/backup
 less /usr/share/doc/backup-tools/help.md
 ```
 
@@ -52,7 +55,8 @@ less /usr/share/doc/backup-tools/help.md
 
 ```bash
 cd /path/to/backup-tools
-./create_system_backup.sh --help
+./backup-tools --version
+./backup-tools create --system --dry-run
 ./backup_image.sh --mount backup_system_..._full.squashfs.luks.img /mnt/backup
 less help.md
 ```
@@ -84,10 +88,10 @@ less help.md
 
 | Операция | Публичные ключи | Приватный ключ |
 |---|---|---|
-| Системный бэкап (`create_system_backup.sh`) | Все получатели из `BACKUP_GPG_KEYS` | Хотя бы одного получателя — для проверки созданного архива; без приватного ключа используется `BACKUP_SKIP_VERIFY=1` |
-| Бэкап Incus (`create_incus_backup.sh`) | Не используются | Не нужен |
-| Перепаковка (`repack_backup.sh`) | Все получатели из `BACKUP_GPG_KEYS` — для новых ключей образа | Нужен для расшифровки исходных tar-архивов; также для проверки нового ключа образа, если не задан `BACKUP_SKIP_VERIFY=1` |
-| Работа с образом (`backup_image.sh`) | Не используются | Хотя бы одного получателя — для расшифровки `*.luks-key.gpg` |
+| Системный бэкап (`backup-tools create --system`, `create_system_backup.sh`) | Все получатели из `BACKUP_GPG_KEYS` | Хотя бы одного получателя — для проверки созданного архива; без приватного ключа используется `BACKUP_SKIP_VERIFY=1` |
+| Бэкап Incus (`backup-tools create --incus`, `create_incus_backup.sh`) | Не используются | Не нужен |
+| Перепаковка (`backup-tools repack`, `repack_backup.sh`) | Все получатели из `BACKUP_GPG_KEYS` — для новых ключей образа | Нужен для расшифровки исходных tar-архивов; также для проверки нового ключа образа, если не задан `BACKUP_SKIP_VERIFY=1` |
+| Работа с образом (`backup-tools mount/list/extract/umount`, `backup_image.sh`) | Не используются | Хотя бы одного получателя — для расшифровки `*.luks-key.gpg` |
 | Ручное восстановление tar-архивов | Не используются | Хотя бы одного получателя — для расшифровки архивов |
 
 Публичный ключ не защищён парольной фразой. GnuPG запрашивает парольную фразу
@@ -101,9 +105,10 @@ less help.md
 
 Если в `BACKUP_GPG_KEYS` используется значение по умолчанию
 `Backup Key <backup@localhost>` и такого ключа нет в связке,
-`create_system_backup.sh` (в том числе при запуске через `create_backup.sh`)
-при интерактивном запуске предложит создать его. Для других значений
-`BACKUP_GPG_KEYS` отсутствующий ключ считается ошибкой.
+`backup-tools create --system` и `create_system_backup.sh` (в том числе при
+запуске через `create_backup.sh`) при интерактивном запуске предложат создать
+его. Для других значений `BACKUP_GPG_KEYS` отсутствующий ключ считается
+ошибкой.
 
 ```bash
 # Найти ключ и посмотреть отпечаток:
@@ -119,7 +124,7 @@ gpg --import recovery-public.asc
 # нужны публичные ключи обоих, для проверки архива — приватный ключ
 # хотя бы одного из них.
 BACKUP_GPG_KEYS='Backup Key <backup@localhost>,Recovery Key <recovery@localhost>' \
-  create_system_backup.sh
+  backup-tools create --system
 
 # Перепаковать цепочку, зашифровав ключ образа для двух получателей.
 # Для расшифровки исходных tar-архивов нужен приватный ключ хотя бы одного
@@ -127,7 +132,7 @@ BACKUP_GPG_KEYS='Backup Key <backup@localhost>,Recovery Key <recovery@localhost>
 # Вместо BACKUP_KEY_FPR и RECOVERY_KEY_FPR подставьте полные отпечатки
 # (40 hex-символов) из gpg --list-keys; допустимы также UID и key ID.
 BACKUP_GPG_KEYS='BACKUP_KEY_FPR,RECOVERY_KEY_FPR' \
-  repack_backup.sh /path/to/BACKUP_DIR/YYYY.MM/system
+  backup-tools repack /path/to/BACKUP_DIR/YYYY.MM/system
 ```
 
 ### sudo
@@ -153,12 +158,15 @@ device-mapper и монтирования. Пароль sudo запрашива�
 Каталог выбранного `backup.conf` доступен при чтении конфигурации как
 `BACKUP_CONFIG_DIR` (при запуске из исходников он совпадает с каталогом
 скриптов). Это позволяет хранить списки рядом с конфигурацией независимо от
-способа запуска:
+способа запуска; именно так устроен поставляемый `backup.conf`:
 
 ```bash
 INCLUDE_LIST="${BACKUP_CONFIG_DIR}/include_list.txt"
 EXCLUDE_LIST="${BACKUP_CONFIG_DIR}/exclude_list.txt"
 ```
+
+Поиск конфигурации, назначение параметров и использование `BACKUP_CONFIG_DIR`
+также описаны в комментариях самого `backup.conf`.
 
 Параметры конфигурации:
 
@@ -218,9 +226,84 @@ BACKUP_DIR/
 ним. В старых каталогах бэкапов могут остаться `help.md`, созданные прежними
 версиями; скрипты их не изменяют и не удаляют.
 
+## Единый CLI backup-tools
+
+Команда `backup-tools` — тонкий диспетчер над теми же скриптами. Она
+предоставляет единый интерфейс с подкомандами:
+
+| Команда | Действие |
+|---|---|
+| `backup-tools create [--system] [--incus] [--full] [--dry-run]` | Создание системного бэкапа и/или бэкапа Incus |
+| `backup-tools repack [DIRECTORY]` | Перепаковка месячной tar-цепочки в SquashFS/LUKS2 |
+| `backup-tools mount IMAGE MOUNTPOINT` | Монтирование образа только для чтения |
+| `backup-tools umount MOUNTPOINT` | Размонтирование и закрытие LUKS2 |
+| `backup-tools list IMAGE` | Просмотр списка файлов в образе |
+| `backup-tools extract IMAGE DEST` | Распаковка образа в пустой каталог |
+| `backup-tools help [COMMAND]` | Краткая справка по CLI или подкоманде |
+
+```bash
+# Версия проекта:
+backup-tools --version
+backup-tools -v
+
+# Справка:
+backup-tools --help
+backup-tools help
+backup-tools help create
+
+# Создание резервных копий:
+backup-tools create --system
+backup-tools create --incus
+backup-tools create --system --incus
+backup-tools create --system --full
+backup-tools create --dry-run
+
+# Перепаковка и работа с образом:
+backup-tools repack /path/to/BACKUP_DIR/YYYY.MM/system
+backup-tools mount "$IMG" /mnt/backup
+backup-tools umount /mnt/backup
+backup-tools list "$IMG"
+backup-tools extract "$IMG" /mnt/restore
+```
+
+Без `--system` и `--incus` команда `create` обрабатывает обе доступные части.
+Флаги `--system` и `--incus` выбирают только нужную часть. `--full` относится
+к системному бэкапу и несовместим с `--incus`: сочетание `--incus --full`
+завершается ошибкой. Старые имена команд (`create_backup.sh`,
+`create_system_backup.sh`, `create_incus_backup.sh`, `repack_backup.sh`,
+`backup_image.sh`) продолжают работать самостоятельно; все они, как и
+`backup-tools`, поддерживают `-v` и `--version` и выводят версию проекта
+`0.6.0`.
+
+`backup-tools` не меняет правила блокировок и безопасности: он запускает те же
+скрипты с теми же зависимостями, конфигурацией и общей блокировкой.
+
 ## Создание резервных копий
 
-### Самостоятельный запуск
+### Через backup-tools
+
+```bash
+backup-tools create --help
+
+# Создать системный бэкап и резервную копию Incus:
+backup-tools create
+
+# Создать только системный бэкап:
+backup-tools create --system
+
+# Начать новую полную системную цепочку в текущем месяце:
+backup-tools create --system --full
+
+# Создать только резервную копию Incus:
+backup-tools create --incus
+
+# Показать план действий без изменения файлов:
+backup-tools create --dry-run
+backup-tools create --system --dry-run
+backup-tools create --incus --dry-run
+```
+
+### Самостоятельный запуск скриптов
 
 `create_system_backup.sh` и `create_incus_backup.sh` можно запускать напрямую,
 независимо друг от друга. Каждый скрипт сам читает `backup.conf`, проверяет
@@ -247,7 +330,9 @@ create_incus_backup.sh --dry-run
 ### Оркестратор
 
 `create_backup.sh` — необязательная обёртка для совместного запуска. Она
-поддерживает `--only system|incus`, `--full` и `--dry-run`.
+поддерживает `--only system|incus`, `--full` и `--dry-run`. Команда
+`backup-tools create` вызывает её для совместного запуска и сама выбирает
+отдельный скрипт при `--system` или `--incus`.
 
 ```bash
 # Создать системный бэкап и резервную копию Incus:
@@ -271,8 +356,9 @@ create_backup.sh --dry-run
 `BACKUP_DIR/.backup.lock`. Поэтому системный бэкап, бэкап Incus и перепаковка
 не могут выполняться одновременно; второй процесс завершается с ошибкой до
 начала работы. Оркестратор удерживает эту блокировку на всё время совместного
-запуска. `backup_image.sh` блокировку не берёт и может работать параллельно с
-созданием или перепаковкой резервных копий.
+запуска. `backup_image.sh` и команды `backup-tools mount/umount/list/extract`
+блокировку не берут и могут работать параллельно с созданием или перепаковкой
+резервных копий.
 
 ### Системный бэкап
 
@@ -312,8 +398,8 @@ inc	backup_system_..._inc.tar.zst.gpg	...	...	...
   `database/local.sql`.
 
 Если `incus` не установлен, `create_incus_backup.sh` пропускает эту часть с
-предупреждением. При запуске через `create_backup.sh --only incus` отсутствие
-`incus` является ошибкой.
+предупреждением. При запуске через `backup-tools create --incus` или
+`create_backup.sh --only incus` отсутствие `incus` является ошибкой.
 
 ## Ежемесячная перепаковка архивов
 
@@ -331,21 +417,26 @@ SquashFS внутри LUKS2, после чего исходные tar-архив
   device-mapper;
 - каталог `system` месяца внутри `BACKUP_DIR`.
 
-Запускать скрипт можно из каталога `system` месяца или из любого места,
-передав этот каталог аргументом:
+Запускать перепаковку можно через `backup-tools repack` или напрямую через
+`repack_backup.sh`, из каталога `system` месяца или из любого места, передав
+этот каталог аргументом:
 
 ```bash
+backup-tools help repack
 repack_backup.sh --help
 
 # Из каталога system месяца (DIRECTORY по умолчанию — текущий):
 cd /mnt/data1/@archive/backups/YYYY.MM/system
+backup-tools repack
 repack_backup.sh
 
 # Из любого каталога с явным путём:
+backup-tools repack /mnt/data1/@archive/backups/YYYY.MM/system
 repack_backup.sh /mnt/data1/@archive/backups/YYYY.MM/system
 ```
 
-При запуске из исходников укажите путь к скрипту в каталоге проекта, например
+При запуске из исходников укажите путь к команде в каталоге проекта, например
+`/path/to/backup-tools/backup-tools` или
 `/path/to/backup-tools/repack_backup.sh`.
 
 `repack_backup.sh` не ищет архивы по маске: он читает `manifest.txt` в
@@ -406,8 +497,9 @@ device-mapper недоступна, можно установить `BACKUP_SKIP
 (или в `help.md` рядом со скриптами при запуске из исходников).
 
 Для работы с образом нужен приватный GPG-ключ хотя бы одного получателя.
-`backup_image.sh` не использует общую блокировку и может работать параллельно
-с созданием или перепаковкой резервных копий.
+`backup-tools mount/umount/list/extract` и `backup_image.sh` не используют
+общую блокировку и могут работать параллельно с созданием или перепаковкой
+резервных копий.
 
 Краткая шпаргалка:
 
@@ -415,43 +507,52 @@ device-mapper недоступна, можно установить `BACKUP_SKIP
 IMG=backup_system_YYYY.MM.DD-HHMMSS_full.squashfs.luks.img
 
 # Показать справку по всем режимам:
+backup-tools help mount
 backup_image.sh --help
 
 # Посмотреть список файлов в образе (без монтирования и извлечения):
+backup-tools list "$IMG"
 backup_image.sh --list "$IMG"
 
 # Смонтировать образ только для чтения:
+backup-tools mount "$IMG" /mnt/backup
 backup_image.sh --mount "$IMG" /mnt/backup
 
 # ...работать с файлами в /mnt/backup...
 # Размонтировать и закрыть LUKS-устройство:
+backup-tools umount /mnt/backup
 backup_image.sh --umount /mnt/backup
 
 # Полностью распаковать в отсутствующий или пустой каталог:
+backup-tools extract "$IMG" /mnt/restore
 backup_image.sh --extract "$IMG" /mnt/restore
 ```
 
-Режим всегда задаётся явно ключом `--mount`, `--extract`, `--list` или
-`--umount`; вызов без аргументов выводит справку (как `--help`), а неявного
-режима по умолчанию нет. Порядок аргументов везде одинаковый: сначала `IMAGE`
-(что обрабатываем), затем `MOUNTPOINT`/`DEST` (куда). Точка монтирования и
-каталог распаковки должны отсутствовать или быть пустыми.
+В `backup-tools` режим задаётся подкомандой (`mount`, `extract`, `list`,
+`umount`). При прямом вызове `backup_image.sh` режим всегда задаётся явно
+ключом `--mount`, `--extract`, `--list` или `--umount`; вызов без аргументов
+выводит справку (как `--help`), а неявного режима по умолчанию нет. Порядок
+аргументов везде одинаковый: сначала `IMAGE` (что обрабатываем), затем
+`MOUNTPOINT`/`DEST` (куда). Точка монтирования и каталог распаковки должны
+отсутствовать или быть пустыми.
 
 Порядок открытия образа: сначала скрипт запрашивает пароль `sudo`, читает
 `*.luks-key.gpg`, проверяет размер и SHA-256 образа (выводя сообщение о
 проверке), затем выполняет `cryptsetup open --readonly` (появляется
 `/dev/mapper/backup-image-...`), и только после этого SquashFS монтируется в
 точку монтирования с параметрами `ro,nosuid,nodev`. Пока образ смонтирован,
-LUKS2-устройство остаётся открытым. Команда `--umount MOUNTPOINT` выполняет
-операции в обратном порядке: `umount`, затем `cryptsetup close`. Если
-размонтировать вручную через `umount`, LUKS-устройство останется открытым;
-`backup_image.sh --umount MOUNTPOINT` всё равно найдёт и закроет
-соответствующий mapper (имя mapper определяется по пути точки монтирования)
-либо его можно закрыть вручную через `sudo cryptsetup close <mapper>`.
+LUKS2-устройство остаётся открытым. Команда `umount MOUNTPOINT` (или
+`backup_image.sh --umount MOUNTPOINT`) выполняет операции в обратном порядке:
+`umount`, затем `cryptsetup close`. Если размонтировать вручную через `umount`,
+LUKS-устройство останется открытым; команда размонтирования `backup-tools`
+всё равно найдёт и закроет соответствующий mapper (имя mapper определяется по
+пути точки монтирования) либо его можно закрыть вручную через
+`sudo cryptsetup close <mapper>`.
 
-`--list` только показывает содержимое образа (`unsquashfs -ll`) и ничего не
-распаковывает. `--extract IMAGE DEST` полностью извлекает SquashFS через
-`unsquashfs` в `DEST` и автоматически закрывает LUKS-устройство после
+`list IMAGE` (или `backup_image.sh --list IMAGE`) только показывает содержимое
+образа (`unsquashfs -ll`) и ничего не распаковывает. `extract IMAGE DEST`
+(или `backup_image.sh --extract IMAGE DEST`) полностью извлекает SquashFS
+через `unsquashfs` в `DEST` и автоматически закрывает LUKS-устройство после
 завершения или ошибки. При распаковке сохраняются владельцы, права, xattrs,
 hardlinks, symlinks и FIFO; POSIX ACL SquashFS не поддерживает, поэтому ACL из
 tar-архивов при перепаковке не сохраняются.
