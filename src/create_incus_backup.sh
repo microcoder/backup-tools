@@ -37,7 +37,6 @@ Inside backup.conf, BACKUP_CONFIG_DIR is the directory of the selected config.
 
 Options:
   -h, --help            Show this help and exit
-  -v, --version         Show version and exit
   --dry-run             Show the planned actions without changing files
 
 Environment:
@@ -55,8 +54,9 @@ Environment:
   NO_COLOR=1            Disable colored log prefixes in interactive terminals
 
 Documentation:
-  /usr/share/doc/backup-tools/help.md (installed package)
-  help.md next to the scripts (source tree)
+  /usr/share/doc/backup-tools/help.md (installed package, English)
+  /usr/share/doc/backup-tools/help.ru.md (installed package, Russian)
+  docs/help.md, docs/help.ru.md (source tree)
 EOF
 }
 
@@ -65,10 +65,6 @@ parse_args() {
         case "$1" in
             -h|--help)
                 usage
-                exit 0
-                ;;
-            -v|--version)
-                print_version "$(basename -- "$0")"
                 exit 0
                 ;;
             --dry-run)
@@ -405,7 +401,7 @@ main() {
             log_error "Incus backup failed"
         fi
     elif [[ "${BACKUP_REQUIRE_INCUS:-0}" == "1" ]]; then
-        die "incus is not installed, but --only incus was requested"
+        die "incus is not installed, but an Incus backup was requested"
     else
         log_warn "Incus is not installed; Incus backup skipped"
     fi

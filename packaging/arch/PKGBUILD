@@ -32,7 +32,7 @@ backup=(
     'etc/backup-tools/include_list.txt'
     'etc/backup-tools/exclude_list.txt'
 )
-source=("${pkgname}.git::git+file://${startdir}")
+source=("${pkgname}.git::git+file://${startdir}/../..")
 sha256sums=('SKIP')
 
 package() {
@@ -42,29 +42,25 @@ package() {
     local configdir="${pkgdir}/etc/backup-tools"
     local docdir="${pkgdir}/usr/share/doc/backup-tools"
     local licensedir="${pkgdir}/usr/share/licenses/backup-tools"
-    local cmd
 
     install -d "${libdir}" "${bindir}" "${configdir}" "${docdir}" "${licensedir}"
 
-    install -m 0644 "${src}/backup_common.sh" "${libdir}/backup_common.sh"
+    install -m 0644 "${src}/src/backup_common.sh" "${libdir}/backup_common.sh"
     install -m 0755 \
-        "${src}/backup-tools" \
-        "${src}/backup_image.sh" \
-        "${src}/create_backup.sh" \
-        "${src}/create_incus_backup.sh" \
-        "${src}/create_system_backup.sh" \
-        "${src}/repack_backup.sh" \
+        "${src}/src/backup-tools" \
+        "${src}/src/backup_image.sh" \
+        "${src}/src/create_incus_backup.sh" \
+        "${src}/src/create_system_backup.sh" \
+        "${src}/src/repack_backup.sh" \
         "${libdir}/"
 
-    for cmd in backup-tools backup_image.sh create_backup.sh \
-        create_incus_backup.sh create_system_backup.sh repack_backup.sh; do
-        ln -s "../lib/backup-tools/${cmd}" "${bindir}/${cmd}"
-    done
+    ln -s "../lib/backup-tools/backup-tools" "${bindir}/backup-tools"
 
-    install -m 0644 "${src}/backup.conf" "${configdir}/backup.conf"
-    install -m 0644 "${src}/include_list.txt" "${configdir}/include_list.txt"
-    install -m 0644 "${src}/exclude_list.txt" "${configdir}/exclude_list.txt"
+    install -m 0644 "${src}/src/backup.conf" "${configdir}/backup.conf"
+    install -m 0644 "${src}/src/include_list.txt" "${configdir}/include_list.txt"
+    install -m 0644 "${src}/src/exclude_list.txt" "${configdir}/exclude_list.txt"
 
-    install -m 0644 "${src}/help.md" "${docdir}/help.md"
+    install -m 0644 "${src}/docs/help.md" "${docdir}/help.md"
+    install -m 0644 "${src}/docs/help.ru.md" "${docdir}/help.ru.md"
     install -m 0644 "${src}/LICENSE" "${licensedir}/LICENSE"
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Integration tests for create_backup.sh, repack_backup.sh and backup_image.sh.
+# Integration tests for the backup-tools CLI and its internal scripts.
 # All backup data is written to temporary directories; external commands that
 # would need real privileges or services (sudo, incus, jq) are replaced
 # with local stubs.  GnuPG and tar/zstd are real.
@@ -9,12 +9,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-CLI="$REPO_DIR/backup-tools"
-CREATE="$REPO_DIR/create_backup.sh"
-CREATE_SYSTEM="$REPO_DIR/create_system_backup.sh"
-CREATE_INCUS="$REPO_DIR/create_incus_backup.sh"
-REPACK="$REPO_DIR/repack_backup.sh"
-IMAGE_TOOL="$REPO_DIR/backup_image.sh"
+SRC_DIR="$REPO_DIR/src"
+DOCS_DIR="$REPO_DIR/docs"
+HELP_EN="$DOCS_DIR/help.md"
+HELP_RU="$DOCS_DIR/help.ru.md"
+CLI="$SRC_DIR/backup-tools"
+CREATE_SYSTEM="$SRC_DIR/create_system_backup.sh"
+CREATE_INCUS="$SRC_DIR/create_incus_backup.sh"
+REPACK="$SRC_DIR/repack_backup.sh"
+IMAGE_TOOL="$SRC_DIR/backup_image.sh"
 
 GPG_UID='Backup Key <backup@localhost>'
 GPG_UID_2='Recovery Key <recovery@localhost>'
@@ -704,19 +707,19 @@ run_cli() {
 run_create() {
     local out="$1"
     shift
-    printf '%s\n' "$RUN_INPUT" | "$CREATE" "$@" >"$out" 2>&1
+    printf '%s\n' "$RUN_INPUT" | "$CLI" create "$@" >"$out" 2>&1
 }
 
 run_repack() {
     local out="$1"
     shift
-    printf '%s\n' "$RUN_INPUT" | "$REPACK" "$@" >"$out" 2>&1
+    printf '%s\n' "$RUN_INPUT" | "$CLI" repack "$@" >"$out" 2>&1
 }
 
 run_image() {
     local out="$1"
     shift
-    printf '%s\n' "$RUN_INPUT" | "$IMAGE_TOOL" "$@" >"$out" 2>&1
+    printf '%s\n' "$RUN_INPUT" | "$CLI" "$@" >"$out" 2>&1
 }
 
 run_in_pty() {
@@ -783,7 +786,7 @@ PY
 run_create_with_sigint() {
     local out="$1" marker="$2" input="$3"
     shift 3
-    python3 - "$CREATE" "$out" "$marker" "$input" "$@" <<'PY'
+    python3 - "$CLI" "$out" "$marker" "$input" "$@" <<'PY'
 import os
 import signal
 import subprocess
@@ -793,7 +796,7 @@ import time
 create, out_path, marker, input_path = sys.argv[1:5]
 with open(input_path, "rb") as inp, open(out_path, "wb") as out:
     proc = subprocess.Popen(
-        [create, *sys.argv[5:]],
+        [create, "create", *sys.argv[5:]],
         stdin=inp,
         stdout=out,
         stderr=subprocess.STDOUT,
@@ -965,9 +968,13 @@ test_help_and_arguments() {
         "backup-tools help documents installed config path"
     assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
         "backup-tools help documents installed help path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.ru.md" \
+        "backup-tools help documents installed Russian help path"
     assert_contains "$out" "BACKUP_CONFIG_DIR" \
         "backup-tools help documents BACKUP_CONFIG_DIR"
     assert_not_contains "$out" "TOOLS_DIR" "backup-tools help does not use TOOLS_DIR"
+    assert_not_contains "$out" "create_backup.sh" \
+        "backup-tools help does not advertise the removed standalone commands"
 
     "$CLI" --version >"$out" 2>&1
     rc=$?
@@ -992,131 +999,13 @@ test_help_and_arguments() {
         "backup-tools help create shows create usage"
     assert_contains "$out" "--system" "backup-tools help create documents --system"
     assert_contains "$out" "--incus" "backup-tools help create documents --incus"
+    assert_contains "$out" "--full" "backup-tools help create documents --full"
+    assert_contains "$out" "--dry-run" "backup-tools help create documents --dry-run"
     "$CLI" help repack >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "backup-tools help repack exits 0"
-    assert_contains "$out" "Usage: repack_backup.sh" \
+    assert_contains "$out" "Usage: backup-tools repack" \
         "backup-tools help repack shows repack usage"
-    "$CLI" help mount >"$out" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "backup-tools help mount exits 0"
-    assert_contains "$out" "Usage: backup_image.sh" \
-        "backup-tools help mount shows image usage"
-
-    for tool in "$CREATE" "$CREATE_SYSTEM" "$CREATE_INCUS" "$REPACK" "$IMAGE_TOOL"; do
-        "$tool" --version >"$out" 2>&1
-        rc=$?
-        assert_status 0 "$rc" "$(basename -- "$tool") --version exits 0"
-        assert_contains "$out" "backup-tools) 0.6.0" \
-            "$(basename -- "$tool") --version names backup-tools version"
-        "$tool" -v >"$out" 2>&1
-        rc=$?
-        assert_status 0 "$rc" "$(basename -- "$tool") -v exits 0"
-        assert_contains "$out" "0.6.0" "$(basename -- "$tool") -v prints version"
-    done
-
-    "$CREATE" --help >"$out" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "create_backup.sh --help exits 0"
-    assert_contains "$out" "--dry-run" "create help documents --dry-run"
-    assert_contains "$out" "--only system|incus" "create help documents --only"
-    assert_contains "$out" "--full" "create help documents --full"
-    assert_contains "$out" "BACKUP_GPG_KEYS" "create help documents BACKUP_GPG_KEYS"
-    assert_contains "$out" "BACKUP_CONFIG" "create help documents BACKUP_CONFIG"
-    assert_contains "$out" "backup.conf" "create help mentions backup.conf"
-    assert_contains "$out" "/etc/backup-tools/backup.conf" \
-        "create help documents installed config path"
-    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
-        "create help documents installed help path"
-    assert_contains "$out" "BACKUP_CONFIG_DIR" "create help documents BACKUP_CONFIG_DIR"
-    assert_not_contains "$out" "TOOLS_DIR" "create help does not use TOOLS_DIR"
-    assert_not_contains "$out" "/mnt/data1/@archive/backups" \
-        "create help does not hardcode BACKUP_DIR"
-
-    "$CREATE_SYSTEM" --help >"$out" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "create_system_backup.sh --help exits 0"
-    assert_contains "$out" "Usage: create_system_backup.sh" \
-        "system script help shows its own usage"
-    assert_contains "$out" "--dry-run" "system help documents --dry-run"
-    assert_contains "$out" "--full" "system help documents --full"
-    assert_contains "$out" "BACKUP_GPG_KEYS" "system help documents BACKUP_GPG_KEYS"
-    assert_contains "$out" "BACKUP_CONFIG" "system help documents BACKUP_CONFIG"
-    assert_contains "$out" "/etc/backup-tools/backup.conf" \
-        "system help documents installed config path"
-    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
-        "system help documents installed help path"
-
-    "$CREATE_INCUS" --help >"$out" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "create_incus_backup.sh --help exits 0"
-    assert_contains "$out" "Usage: create_incus_backup.sh" \
-        "incus script help shows its own usage"
-    assert_contains "$out" "--dry-run" "incus help documents --dry-run"
-    assert_contains "$out" "BACKUP_CONFIG" "incus help documents BACKUP_CONFIG"
-    assert_contains "$out" "/etc/backup-tools/backup.conf" \
-        "incus help documents installed config path"
-    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
-        "incus help documents installed help path"
-    assert_not_contains "$out" "BACKUP_GPG_KEYS" \
-        "incus help does not suggest that GPG is required"
-
-    assert_contains "$REPO_DIR/help.md" "create_system_backup.sh" \
-        "help.md lists create_system_backup.sh"
-    assert_contains "$REPO_DIR/help.md" "create_incus_backup.sh" \
-        "help.md lists create_incus_backup.sh"
-    assert_contains "$REPO_DIR/help.md" "backup_common.sh" \
-        "help.md lists backup_common.sh"
-    assert_contains "$REPO_DIR/help.md" ".luks-key.gpg" \
-        "help.md documents the LUKS key bundle name"
-    assert_contains "$REPO_DIR/help.md" ".luks-header" \
-        "help.md documents the LUKS header backup name"
-    assert_not_contains "$REPO_DIR/help.md" "squashfs.key.gpg" \
-        "help.md uses the current LUKS key bundle name"
-    assert_not_contains "$REPO_DIR/help.md" "squashfs.luks-header" \
-        "help.md uses the current LUKS header backup name"
-    assert_contains "$REPO_DIR/help.md" "backup-tools" \
-        "help.md names the backup-tools project"
-    assert_contains "$REPO_DIR/help.md" "/etc/backup-tools/backup.conf" \
-        "help.md documents installed config path"
-    assert_contains "$REPO_DIR/help.md" "/usr/share/doc/backup-tools/help.md" \
-        "help.md documents installed help path"
-    assert_contains "$REPO_DIR/help.md" "BACKUP_CONFIG_DIR" \
-        "help.md documents BACKUP_CONFIG_DIR"
-    assert_not_contains "$REPO_DIR/help.md" "TOOLS_DIR" \
-        "help.md does not use TOOLS_DIR"
-    assert_not_contains "$REPO_DIR/help.md" "help_image.md" \
-        "help.md does not reference removed help_image.md"
-    assert_contains "$REPO_DIR/help.md" "--umount" \
-        "help.md documents the --umount option"
-    assert_not_contains "$REPO_DIR/help.md" "--unmount" \
-        "help.md does not use the old --unmount option"
-    assert_contains "$REPO_DIR/help.md" "backup-tools create" \
-        "help.md documents backup-tools create"
-    assert_contains "$REPO_DIR/help.md" "backup-tools repack" \
-        "help.md documents backup-tools repack"
-    assert_contains "$REPO_DIR/help.md" "backup-tools mount" \
-        "help.md documents backup-tools mount"
-    assert_contains "$REPO_DIR/help.md" "backup-tools umount" \
-        "help.md documents backup-tools umount"
-    assert_contains "$REPO_DIR/help.md" "backup-tools list" \
-        "help.md documents backup-tools list"
-    assert_contains "$REPO_DIR/help.md" "backup-tools extract" \
-        "help.md documents backup-tools extract"
-    assert_contains "$REPO_DIR/help.md" "backup-tools --version" \
-        "help.md documents backup-tools --version"
-    assert_contains "$REPO_DIR/help.md" "backup-tools help" \
-        "help.md documents backup-tools help"
-    assert_contains "$REPO_DIR/backup.conf" "BACKUP_CONFIG_DIR" \
-        "backup.conf documents BACKUP_CONFIG_DIR in comments and list paths"
-    assert_contains "$REPO_DIR/backup.conf" "Configuration search order:" \
-        "backup.conf documents configuration search order"
-    assert_file_missing "$REPO_DIR/help_image.md" "separate image help template is removed"
-
-    "$REPACK" --help >"$out" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "repack_backup.sh --help exits 0"
-    assert_contains "$out" "Usage: repack_backup.sh" "repack help shows usage"
     assert_contains "$out" "BACKUP_SKIP_VERIFY=1" "repack help documents verification override"
     assert_contains "$out" "BACKUP_GPG_KEYS" "repack help documents BACKUP_GPG_KEYS"
     assert_contains "$out" "BACKUP_CONFIG" "repack help documents BACKUP_CONFIG"
@@ -1128,108 +1017,136 @@ test_help_and_arguments() {
     assert_not_contains "$out" "help_image.md" \
         "repack help does not reference removed help_image.md"
     assert_not_contains "$out" "TOOLS_DIR" "repack help does not use TOOLS_DIR"
-    assert_not_contains "$out" "/mnt/data1/@archive/backups" \
-        "repack help does not hardcode BACKUP_DIR"
+    assert_not_contains "$out" "create_backup.sh" \
+        "repack help does not advertise the removed standalone commands"
     assert_contains "$out" ".squashfs.luks.img" "repack help mentions SquashFS/LUKS image"
     assert_contains "$out" ".luks-key.gpg" "repack help mentions key bundle"
     assert_contains "$out" ".luks-header" "repack help mentions header backup"
-
-    "$IMAGE_TOOL" --help >"$out" 2>&1
+    "$CLI" help mount >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "backup_image.sh --help exits 0"
-    assert_contains "$out" "Usage: backup_image.sh" "image tool help shows usage"
-    assert_not_contains "$out" "--force" "image tool help has no --force option"
-    assert_contains "$out" "--list" "image tool help documents --list"
-    assert_contains "$out" "--extract" "image tool help documents --extract"
-    assert_contains "$out" "--mount" "image tool help documents --mount"
-    assert_contains "$out" "--umount" "image tool help documents --umount"
-    assert_not_contains "$out" "--unmount" "image tool help does not show old --unmount"
-    assert_contains "$out" "read-only" "image tool help documents read-only salvage"
+    assert_status 0 "$rc" "backup-tools help mount exits 0"
+    assert_contains "$out" "Usage: backup-tools mount" \
+        "backup-tools help mount shows image usage"
+    assert_not_contains "$out" "--force" "image help has no --force option"
+    assert_contains "$out" "backup-tools list IMAGE" "image help documents list"
+    assert_contains "$out" "backup-tools extract IMAGE DEST" "image help documents extract"
+    assert_contains "$out" "backup-tools mount IMAGE MOUNTPOINT" "image help documents mount"
+    assert_contains "$out" "backup-tools umount MOUNTPOINT" "image help documents umount"
+    assert_not_contains "$out" "--unmount" "image help does not show old --unmount"
+    assert_contains "$out" "read-only" "image help documents read-only salvage"
     assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
-        "image tool help documents installed help path"
-    assert_contains "$out" "--mount IMAGE MOUNTPOINT" "image tool help uses WHAT-then-WHERE order"
-    assert_contains "$out" "--extract IMAGE DEST" "extract help uses WHAT-then-WHERE order"
+        "image help documents installed help path"
+    assert_contains "$out" "mount IMAGE MOUNTPOINT" "mount help uses WHAT-then-WHERE order"
+    assert_contains "$out" "extract IMAGE DEST" "extract help uses WHAT-then-WHERE order"
 
-    "$CREATE" --only >"$out" 2>&1
+    # Internal implementation scripts no longer expose -v/--version; only the
+    # unified CLI prints the version.
+    for tool in "$CREATE_SYSTEM" "$CREATE_INCUS" "$REPACK" "$IMAGE_TOOL"; do
+        "$tool" --version >"$out" 2>&1
+        rc=$?
+        assert_status 1 "$rc" "$(basename -- "$tool") rejects --version"
+        "$tool" -v >"$out" 2>&1
+        rc=$?
+        assert_status 1 "$rc" "$(basename -- "$tool") rejects -v"
+    done
+
+    "$CREATE_SYSTEM" --help >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "create rejects --only without argument"
-    assert_contains "$out" "requires an argument" "create explains missing --only argument"
+    assert_status 0 "$rc" "internal system script --help exits 0"
+    assert_contains "$out" "Usage: create_system_backup.sh" \
+        "internal system help shows its own usage"
+    assert_contains "$out" "--dry-run" "system help documents --dry-run"
+    assert_contains "$out" "--full" "system help documents --full"
+    assert_contains "$out" "BACKUP_GPG_KEYS" "system help documents BACKUP_GPG_KEYS"
+    assert_contains "$out" "BACKUP_CONFIG" "system help documents BACKUP_CONFIG"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "system help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "system help documents installed help path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.ru.md" \
+        "system help documents installed Russian help path"
 
-    "$CREATE" --only bogus >"$out" 2>&1
+    "$CREATE_INCUS" --help >"$out" 2>&1
     rc=$?
-    assert_status 1 "$rc" "create rejects invalid --only value"
-    assert_contains "$out" "Invalid value for --only" "create explains invalid --only value"
+    assert_status 0 "$rc" "internal incus script --help exits 0"
+    assert_contains "$out" "Usage: create_incus_backup.sh" \
+        "internal incus help shows its own usage"
+    assert_contains "$out" "--dry-run" "incus help documents --dry-run"
+    assert_contains "$out" "BACKUP_CONFIG" "incus help documents BACKUP_CONFIG"
+    assert_contains "$out" "/etc/backup-tools/backup.conf" \
+        "incus help documents installed config path"
+    assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
+        "incus help documents installed help path"
+    assert_not_contains "$out" "BACKUP_GPG_KEYS" \
+        "incus help does not suggest that GPG is required"
 
-    "$CREATE" --unknown >"$out" 2>&1
+    assert_file_exists "$HELP_EN" "English help.md exists"
+    assert_file_exists "$HELP_RU" "Russian help.ru.md exists"
+    assert_contains "$HELP_EN" "**English** | [Русский](help.ru.md)" \
+        "English help links to Russian translation"
+    assert_contains "$HELP_RU" "[English](help.md) | **Русский**" \
+        "Russian help links to English original"
+    assert_contains "$HELP_EN" "create_system_backup.sh" \
+        "help.md lists create_system_backup.sh"
+    assert_contains "$HELP_EN" "create_incus_backup.sh" \
+        "help.md lists create_incus_backup.sh"
+    assert_contains "$HELP_EN" "backup_common.sh" \
+        "help.md lists backup_common.sh"
+    assert_not_contains "$HELP_EN" "create_backup.sh" \
+        "help.md does not mention removed create_backup.sh"
+    assert_contains "$HELP_EN" ".luks-key.gpg" \
+        "help.md documents the LUKS key bundle name"
+    assert_contains "$HELP_EN" ".luks-header" \
+        "help.md documents the LUKS header backup name"
+    assert_not_contains "$HELP_EN" "squashfs.key.gpg" \
+        "help.md uses the current LUKS key bundle name"
+    assert_not_contains "$HELP_EN" "squashfs.luks-header" \
+        "help.md uses the current LUKS header backup name"
+    assert_contains "$HELP_EN" "backup-tools" \
+        "help.md names the backup-tools project"
+    assert_contains "$HELP_EN" "/etc/backup-tools/backup.conf" \
+        "help.md documents installed config path"
+    assert_contains "$HELP_EN" "/usr/share/doc/backup-tools/help.md" \
+        "help.md documents installed help path"
+    assert_contains "$HELP_EN" "BACKUP_CONFIG_DIR" \
+        "help.md documents BACKUP_CONFIG_DIR"
+    assert_not_contains "$HELP_EN" "TOOLS_DIR" \
+        "help.md does not use TOOLS_DIR"
+    assert_not_contains "$HELP_EN" "help_image.md" \
+        "help.md does not reference removed help_image.md"
+    assert_not_contains "$HELP_EN" "--unmount" \
+        "help.md does not use the old --unmount option"
+    assert_contains "$HELP_EN" "backup-tools create" \
+        "help.md documents backup-tools create"
+    assert_contains "$HELP_EN" "backup-tools repack" \
+        "help.md documents backup-tools repack"
+    assert_contains "$HELP_EN" "backup-tools mount" \
+        "help.md documents backup-tools mount"
+    assert_contains "$HELP_EN" "backup-tools umount" \
+        "help.md documents backup-tools umount"
+    assert_contains "$HELP_EN" "backup-tools list" \
+        "help.md documents backup-tools list"
+    assert_contains "$HELP_EN" "backup-tools extract" \
+        "help.md documents backup-tools extract"
+    assert_contains "$HELP_EN" "backup-tools --version" \
+        "help.md documents backup-tools --version"
+    assert_contains "$HELP_EN" "backup-tools help" \
+        "help.md documents backup-tools help"
+    assert_contains "$SRC_DIR/backup.conf" "BACKUP_CONFIG_DIR" \
+        "backup.conf documents BACKUP_CONFIG_DIR in comments and list paths"
+    assert_contains "$SRC_DIR/backup.conf" "Configuration search order:" \
+        "backup.conf documents configuration search order"
+    assert_file_missing "$DOCS_DIR/help_image.md" "separate image help template is removed"
+
+    "$CLI" create --only system >"$out" 2>&1
+    rc=$?
+    assert_status 1 "$rc" "backup-tools create rejects removed --only option"
+    assert_contains "$out" "Unknown argument for create: --only" \
+        "removed --only option error is reported"
+
+    "$CLI" create --unknown >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "create rejects unknown option"
-
-    "$REPACK" --unknown >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "repack rejects unknown option"
-
-    "$REPACK" one two >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "repack rejects more than one directory argument"
-
-    "$IMAGE_TOOL" --unknown >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool rejects unknown option"
-
-    "$IMAGE_TOOL" >"$T/noargs" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "image tool without arguments exits 0"
-    "$IMAGE_TOOL" --help >"$T/helpout" 2>&1
-    assert_true "image tool without arguments prints the same output as --help" \
-        cmp -s "$T/noargs" "$T/helpout"
-    assert_not_contains "$T/noargs" "[ERROR]" \
-        "image tool without arguments does not report an error"
-
-    "$IMAGE_TOOL" some-image.luks.img /mnt/backup >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool requires an explicit operation"
-    assert_contains "$out" "No operation specified" \
-        "missing operation error is reported"
-
-    "$IMAGE_TOOL" --mount >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --mount requires image and mount point"
-
-    "$IMAGE_TOOL" --mount "$T/image.luks.img" >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --mount requires mount point"
-
-    "$IMAGE_TOOL" --list one two >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --list rejects extra argument"
-
-    "$IMAGE_TOOL" --extract >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --extract requires image and destination"
-
-    "$IMAGE_TOOL" --extract "$T/extract-only" >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --extract requires destination"
-
-    "$IMAGE_TOOL" --umount >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --umount requires mount point"
-    assert_contains "$out" "--umount requires exactly one MOUNTPOINT" \
-        "--umount error uses the renamed option"
-
-    "$IMAGE_TOOL" --unmount >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool --unmount compatibility alias is accepted"
-    assert_contains "$out" "--umount requires exactly one MOUNTPOINT" \
-        "--unmount alias maps to --umount"
-
-    "$IMAGE_TOOL" --list --extract "$T/image.luks.img" "$T/extract-conflict" >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool rejects conflicting modes"
-
-    "$IMAGE_TOOL" --list --force "$T/image.luks.img" >"$out" 2>&1
-    rc=$?
-    assert_status 1 "$rc" "image tool rejects removed --force option"
 
     "$CLI" >"$out" 2>&1
     rc=$?
@@ -1286,7 +1203,7 @@ test_help_and_arguments() {
     "$CLI" mount --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "backup-tools mount --help exits 0"
-    assert_contains "$out" "Usage: backup_image.sh" \
+    assert_contains "$out" "Usage: backup-tools mount" \
         "backup-tools mount --help shows image usage"
 
     "$CLI" mount >"$out" 2>&1
@@ -1328,28 +1245,28 @@ test_standalone_scripts_and_shared_lock() {
     echo standalone > "$D/standalone.txt"
     printf '%s\n' "$D/standalone.txt" > "$TEST_INCLUDE"
 
-    printf '%s\n' "$PASSWORD" | "$CREATE_SYSTEM" >"$out" 2>&1
+    printf '%s\n' "$PASSWORD" | "$CLI" create --system >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "create_system_backup.sh runs standalone"
-    assert_contains "$out" "System: OK" "standalone system summary reports success"
-    assert_file_exists "$system_dir/manifest.txt" "standalone system backup writes manifest"
+    assert_status 0 "$rc" "backup-tools create --system succeeds"
+    assert_contains "$out" "System: OK" "system-only summary reports success"
+    assert_file_exists "$system_dir/manifest.txt" "system-only backup writes manifest"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
-        "standalone system backup removes the common lock"
+        "system-only backup removes the common lock"
 
     init_case t_standalone_incus
     out="$T/out"
     use_incus
-    "$CREATE_INCUS" >"$out" 2>&1 </dev/null
+    "$CLI" create --incus >"$out" 2>&1 </dev/null
     rc=$?
-    assert_status 0 "$rc" "create_incus_backup.sh runs standalone"
-    assert_contains "$out" "Incus:  OK" "standalone incus summary reports success"
-    assert_not_contains "$out" "Using GPG key" "standalone incus backup does not use GPG"
+    assert_status 0 "$rc" "backup-tools create --incus succeeds"
+    assert_contains "$out" "Incus:  OK" "incus-only summary reports success"
+    assert_not_contains "$out" "Using GPG key" "incus-only backup does not use GPG"
     assert_eq "" "$(find "$TEST_BACKUP_DIR" -name '*.gpg' -print -quit 2>/dev/null)" \
-        "standalone incus backup writes no encrypted files"
+        "incus-only backup writes no encrypted files"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
-        "standalone incus backup removes the common lock"
+        "incus-only backup removes the common lock"
     incus_dir="$TEST_BACKUP_DIR/$mnow/incus"
-    assert_no_residue "$incus_dir" "standalone incus backup leaves no temporary residue"
+    assert_no_residue "$incus_dir" "incus-only backup leaves no temporary residue"
 
     # System, Incus and repack all take the same common lock.  backup_image.sh
     # deliberately does not take it and must stay usable while it is held.
@@ -1363,7 +1280,7 @@ test_standalone_scripts_and_shared_lock() {
     use_incus
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "shared-lock setup system backup succeeds"
     RUN_INPUT="$PASSWORD"
@@ -1387,7 +1304,7 @@ test_standalone_scripts_and_shared_lock() {
     done
 
     : > "$TEST_SUDO_LOG"
-    printf '%s\n' "$PASSWORD" | "$CREATE_SYSTEM" >"$out" 2>&1
+    printf '%s\n' "$PASSWORD" | "$CLI" create --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "system backup rejects the shared lock"
     assert_contains "$out" "Another backup process is already running" \
@@ -1395,14 +1312,14 @@ test_standalone_scripts_and_shared_lock() {
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "system shared-lock check happens before sudo"
 
     : > "$TEST_SUDO_LOG"
-    "$CREATE_INCUS" >"$out" 2>&1 </dev/null
+    "$CLI" create --incus >"$out" 2>&1 </dev/null
     rc=$?
     assert_status 1 "$rc" "incus backup rejects the shared lock"
     assert_contains "$out" "Another backup process is already running" \
         "incus shared-lock error is reported"
 
     : > "$TEST_SUDO_LOG"
-    printf '%s\n' "$PASSWORD" | "$REPACK" "$system_dir" >"$out" 2>&1
+    printf '%s\n' "$PASSWORD" | "$CLI" repack "$system_dir" >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "repack rejects the shared lock"
     assert_contains "$out" "Another backup process is already running" \
@@ -1411,7 +1328,7 @@ test_standalone_scripts_and_shared_lock() {
     assert_file_exists "$image" "repack lock failure keeps the existing image"
 
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --list "$image"
+    run_image "$out" list "$image"
     rc=$?
     assert_status 0 "$rc" "image tool ignores the backup lock"
     assert_contains "$out" "${D#/}/locked.txt" "image tool works while the backup lock is held"
@@ -1429,7 +1346,7 @@ test_config_and_script_location() {
     conf="$T/custom-backup.conf"
     env_backup="$T/env-backup"
 
-    assert_file_exists "$REPO_DIR/backup.conf" "shared backup.conf exists next to scripts"
+    assert_file_exists "$SRC_DIR/backup.conf" "shared backup.conf exists next to scripts"
     printf 'keep\n' > "$T/data/file.txt"
     printf '%s\n' "$T/data/file.txt" > "$TEST_INCLUDE"
 
@@ -1449,7 +1366,7 @@ EOF
         -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS -u BACKUP_MIN_FREE_MB \
         -u BACKUP_GPG_KEYS \
         BACKUP_CONFIG="$conf" \
-        "$CREATE" --only system >"$out" 2>&1
+        "$CLI" create --system >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "create uses settings from BACKUP_CONFIG"
     assert_file_exists "$T/config-backup/$mnow/system/manifest.txt" \
@@ -1467,21 +1384,21 @@ EOF
     assert_no_residue "$T/config-backup" "config-driven backup leaves no residue"
 
     env BACKUP_CONFIG="$conf" BACKUP_DIR="$env_backup" \
-        "$CREATE" --dry-run --only system >"$out" 2>&1
+        "$CLI" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "dry-run with environment override succeeds"
     assert_contains "$out" "Backup root: $env_backup" \
         "environment BACKUP_DIR overrides backup.conf"
     assert_true "dry-run does not create overridden BACKUP_DIR" test ! -e "$env_backup"
 
-    env BACKUP_CONFIG="$T/missing.conf" "$CREATE" --dry-run --only system >"$out" 2>&1
+    env BACKUP_CONFIG="$T/missing.conf" "$CLI" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "create fails when config file is missing"
     assert_contains "$out" "Config file not found" "missing config error is reported"
 
     grep -v '^BACKUP_DIR=' "$conf" > "$T/no-dir.conf"
     env -u BACKUP_DIR BACKUP_CONFIG="$T/no-dir.conf" \
-        "$CREATE" --dry-run --only system >"$out" 2>&1
+        "$CLI" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "create fails when required BACKUP_DIR is missing"
     assert_contains "$out" "Required setting 'BACKUP_DIR' is missing" \
@@ -1489,7 +1406,7 @@ EOF
 
     grep -v '^BACKUP_GPG_KEYS=' "$conf" > "$T/no-gpg.conf"
     env -u BACKUP_GPG_KEYS BACKUP_CONFIG="$T/no-gpg.conf" \
-        "$CREATE" --dry-run --only system >"$out" 2>&1
+        "$CLI" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "create fails when required BACKUP_GPG_KEYS is missing"
     assert_contains "$out" "Required setting 'BACKUP_GPG_KEYS' is missing" \
@@ -1497,7 +1414,7 @@ EOF
 
     grep -v '^INCLUDE_LIST=' "$conf" > "$T/no-include.conf"
     env -u INCLUDE_LIST BACKUP_CONFIG="$T/no-include.conf" \
-        "$CREATE" --dry-run --only system >"$out" 2>&1
+        "$CLI" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "create fails when required INCLUDE_LIST is missing"
     assert_contains "$out" "Required setting 'INCLUDE_LIST' is missing" \
@@ -1505,24 +1422,24 @@ EOF
 
     sed 's/^ZSTD_SYSTEM_LEVEL=.*/ZSTD_SYSTEM_LEVEL=abc/' "$conf" > "$T/bad-level.conf"
     env -u ZSTD_SYSTEM_LEVEL BACKUP_CONFIG="$T/bad-level.conf" \
-        "$CREATE" --dry-run --only system >"$out" 2>&1
+        "$CLI" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "create rejects non-numeric ZSTD_SYSTEM_LEVEL"
     assert_contains "$out" "Setting 'ZSTD_SYSTEM_LEVEL' must be a non-negative integer" \
         "invalid numeric setting error is reported"
 
     env -u BACKUP_GPG_KEYS BACKUP_CONFIG="$T/no-gpg.conf" \
-        "$REPACK" "$T" >"$out" 2>&1
+        "$CLI" repack "$T" >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "repack fails when required BACKUP_GPG_KEYS is missing"
     assert_contains "$out" "Required setting 'BACKUP_GPG_KEYS' is missing" \
         "repack missing BACKUP_GPG_KEYS error names the setting"
 
-    env BACKUP_CONFIG="$T/missing.conf" "$CREATE" --help >"$out" 2>&1
+    env BACKUP_CONFIG="$T/missing.conf" "$CLI" create --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "create --help works without config file"
 
-    env BACKUP_CONFIG="$T/missing.conf" "$REPACK" --help >"$out" 2>&1
+    env BACKUP_CONFIG="$T/missing.conf" "$CLI" repack --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "repack --help works without config file"
 }
@@ -1541,16 +1458,12 @@ test_config_search_and_package_layout() {
     mkdir -p "$sys_dir" "$src_dir" "$pkg_lib" "$pkg_bin" "$no_cfg_dir"
 
     # Simulate the installed package: real scripts in /usr/lib/backup-tools
-    # and command symlinks in /usr/bin.
-    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/backup-tools \
-        "$REPO_DIR"/create_backup.sh "$REPO_DIR"/create_system_backup.sh \
-        "$REPO_DIR"/create_incus_backup.sh "$REPO_DIR"/repack_backup.sh \
-        "$REPO_DIR"/backup_image.sh "$pkg_lib/"
+    # and a single backup-tools command symlink in /usr/bin.
+    cp -- "$SRC_DIR"/backup_common.sh "$SRC_DIR"/backup-tools \
+        "$SRC_DIR"/create_system_backup.sh "$SRC_DIR"/create_incus_backup.sh \
+        "$SRC_DIR"/repack_backup.sh "$SRC_DIR"/backup_image.sh "$pkg_lib/"
     chmod +x -- "$pkg_lib"/*.sh "$pkg_lib/backup-tools"
-    for name in backup-tools create_backup.sh create_system_backup.sh \
-        create_incus_backup.sh repack_backup.sh backup_image.sh; do
-        ln -s -- "../lib/backup-tools/$name" "$pkg_bin/$name"
-    done
+    ln -s -- "../lib/backup-tools/backup-tools" "$pkg_bin/backup-tools"
 
     : > "$sys_dir/include_list.txt"
     : > "$sys_dir/exclude_list.txt"
@@ -1570,18 +1483,6 @@ EOF
         -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
         -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
         BACKUP_SYSTEM_CONFIG="$sys_conf" \
-        "$pkg_bin/create_backup.sh" --dry-run --only system >"$out" 2>&1
-    rc=$?
-    assert_status 0 "$rc" "installed-layout symlink finds system config"
-    assert_contains "$out" "Backup root: $T/package-backup" \
-        "installed-layout uses /etc/backup-tools config fallback"
-    assert_contains "$out" "Dry run: no files will be created or changed" \
-        "installed-layout dry-run works"
-
-    env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
-        -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
-        -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
-        BACKUP_SYSTEM_CONFIG="$sys_conf" \
         "$pkg_bin/backup-tools" create --system --dry-run >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "installed-layout backup-tools symlink finds system config"
@@ -1592,9 +1493,10 @@ EOF
 
     # Source layout: backup.conf next to the scripts takes precedence over the
     # system config path.
-    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/create_backup.sh \
-        "$REPO_DIR"/create_system_backup.sh "$src_dir/"
-    chmod +x -- "$src_dir"/*.sh
+    cp -- "$SRC_DIR"/backup_common.sh "$SRC_DIR"/backup-tools \
+        "$SRC_DIR"/create_system_backup.sh "$SRC_DIR"/create_incus_backup.sh \
+        "$src_dir/"
+    chmod +x -- "$src_dir"/*.sh "$src_dir/backup-tools"
     : > "$T/src-include.txt"
     : > "$T/src-exclude.txt"
     src_conf="$src_dir/backup.conf"
@@ -1612,7 +1514,7 @@ EOF
         -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
         -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
         BACKUP_SYSTEM_CONFIG="$sys_conf" \
-        "$src_dir/create_backup.sh" --dry-run --only system >"$out" 2>&1
+        "$src_dir/backup-tools" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "source-tree config next to scripts is used"
     assert_contains "$out" "Backup root: $T/src-backup" \
@@ -1634,22 +1536,22 @@ EOF
         -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
         -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
         BACKUP_CONFIG="$explicit_conf" BACKUP_SYSTEM_CONFIG="$sys_conf" \
-        "$src_dir/create_backup.sh" --dry-run --only system >"$out" 2>&1
+        "$src_dir/backup-tools" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "explicit BACKUP_CONFIG is used"
     assert_contains "$out" "Backup root: $T/explicit-backup" \
         "explicit BACKUP_CONFIG takes precedence over other configs"
 
     # No config anywhere: fail with a message mentioning both default paths.
-    cp -- "$REPO_DIR"/backup_common.sh "$REPO_DIR"/backup-tools \
-        "$REPO_DIR"/create_backup.sh "$REPO_DIR"/create_system_backup.sh \
+    cp -- "$SRC_DIR"/backup_common.sh "$SRC_DIR"/backup-tools \
+        "$SRC_DIR"/create_system_backup.sh "$SRC_DIR"/create_incus_backup.sh \
         "$no_cfg_dir/"
-    chmod +x -- "$no_cfg_dir"/*.sh
+    chmod +x -- "$no_cfg_dir"/*.sh "$no_cfg_dir/backup-tools"
     env -u BACKUP_CONFIG -u BACKUP_DIR -u INCLUDE_LIST -u EXCLUDE_LIST \
         -u ZSTD_SYSTEM_LEVEL -u ZSTD_INCUS_LEVEL -u ZSTD_THREADS \
         -u BACKUP_MIN_FREE_MB -u BACKUP_GPG_KEYS \
         BACKUP_SYSTEM_CONFIG="$T/missing-system.conf" \
-        "$no_cfg_dir/create_backup.sh" --dry-run --only system >"$out" 2>&1
+        "$no_cfg_dir/backup-tools" create --dry-run --system >"$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "missing config in all locations fails"
     assert_contains "$out" "Config file not found" \
@@ -1669,7 +1571,7 @@ test_dry_run() {
     printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
 
     RUN_INPUT=""
-    run_create "$out" --dry-run --only system
+    run_create "$out" --dry-run --system
     rc=$?
     assert_status 0 "$rc" "dry-run succeeds with missing GPG key"
     assert_contains "$out" "Dry run: no files will be created or changed" "dry-run reports no changes"
@@ -1690,7 +1592,7 @@ test_dry_run() {
     : > "$TEST_BACKUP_DIR/$mnow/system/manifest.txt"
 
     RUN_INPUT=""
-    run_create "$out" --dry-run --only system
+    run_create "$out" --dry-run --system
     rc=$?
     assert_status 0 "$rc" "dry-run succeeds with existing incremental chain"
     assert_contains "$out" "_inc.tar.zst.gpg" "dry-run plans incremental archive when .snar exists"
@@ -1699,7 +1601,7 @@ test_dry_run() {
         "dry-run does not create archives"
 
     RUN_INPUT=""
-    run_create "$out" --dry-run --full --only system
+    run_create "$out" --dry-run --full --system
     rc=$?
     assert_status 0 "$rc" "dry-run --full succeeds"
     assert_contains "$out" "_full.tar.zst.gpg" "dry-run --full plans full archive"
@@ -1708,10 +1610,10 @@ test_dry_run() {
     export INCLUDE_LIST="$T/missing-include"
     export EXCLUDE_LIST="$T/missing-exclude"
     RUN_INPUT=""
-    run_create "$out" --dry-run --only incus
+    run_create "$out" --dry-run --incus
     rc=$?
-    assert_status 0 "$rc" "dry-run --only incus does not require system include lists"
-    assert_contains "$out" "Incus: not installed" "dry-run --only incus reports missing Incus"
+    assert_status 0 "$rc" "dry-run --incus does not require system include lists"
+    assert_contains "$out" "Incus: not installed" "dry-run --incus reports missing Incus"
 }
 
 test_unified_cli_dispatch() {
@@ -1803,7 +1705,7 @@ test_preflight_before_password() {
 
     export INCLUDE_LIST="$T/nope"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "missing include list fails"
     assert_contains "$out" "Include list not found" "missing include list error message"
@@ -1814,7 +1716,7 @@ test_preflight_before_password() {
     export GNUPGHOME="$T/empty-gnupg"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "missing GPG key fails non-interactively"
     assert_contains "$out" "GPG key" "missing GPG key error mentions GPG"
@@ -1825,7 +1727,7 @@ test_preflight_before_password() {
     export FAKE_SUDO_PASSWORD="correct-password"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="wrong-password"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "wrong sudo password fails"
     assert_contains "$out" "Wrong sudo password" "wrong sudo password message"
@@ -1840,7 +1742,7 @@ EOF
     export BACKUP_SKIP_MOUNT_CHECK=0
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "root filesystem mount is rejected"
     assert_contains "$out" "root filesystem" "mount check error message"
@@ -1851,7 +1753,7 @@ EOF
     export BACKUP_MIN_FREE_MB=999999999
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "insufficient free space fails"
     assert_contains "$out" "Not enough free space" "free space error message"
@@ -1873,7 +1775,7 @@ EOF
     done
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     kill "$lock_pid" 2>/dev/null || true
     wait "$lock_pid" 2>/dev/null || true
@@ -1886,7 +1788,7 @@ EOF
     : > "$TEST_BACKUP_DIR/$mnow/system/backup_system_${mnow}.snar"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "existing .snar without manifest is rejected"
     assert_contains "$out" "Manifest is missing for existing incremental chain" \
@@ -1898,7 +1800,7 @@ EOF
         chmod 555 "$TEST_BACKUP_DIR/$mnow/system"
         : > "$TEST_SUDO_LOG"
         RUN_INPUT="$PASSWORD"
-        run_create "$out" --only system
+        run_create "$out" --system
         rc=$?
         chmod 755 "$TEST_BACKUP_DIR/$mnow/system"
         assert_status 1 "$rc" "non-writable month directory is rejected"
@@ -1935,7 +1837,7 @@ EOF
     printf '%s\n' '*/excluded.me' > "$TEST_EXCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "first system backup succeeds"
     assert_contains "$out" "Creating full system backup" "first run creates full archive"
@@ -2009,7 +1911,7 @@ EOF
     sleep 1
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "second system backup succeeds"
     assert_contains "$out" "Creating inc system backup" "second run creates incremental archive"
@@ -2066,7 +1968,7 @@ EOF
     # Third run: forced full resets active chain manifest, keeps old archives.
     sleep 1
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --full --only system
+    run_create "$out" --full --system
     rc=$?
     assert_status 0 "$rc" "forced full backup succeeds"
     assert_contains "$out" "Creating full system backup" "forced --full creates full archive"
@@ -2108,7 +2010,7 @@ test_system_failure_atomic_and_tar_warning() {
 
     export FAKE_SUDO_FAIL_TAR=1
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     unset FAKE_SUDO_FAIL_TAR
     assert_status 1 "$rc" "failed system pipeline exits non-zero"
@@ -2134,7 +2036,7 @@ EOF
     export FAKE_TAR_FORCE_EXIT1=1
     sleep 1
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     unset FAKE_TAR_FORCE_EXIT1
     rm -f -- "$T/bin/tar"
@@ -2159,13 +2061,13 @@ test_incus_success_after_failure() {
     export EXCLUDE_LIST="$T/no-such-exclude"
 
     RUN_INPUT=""
-    run_create "$out" --only incus
+    run_create "$out" --incus
     rc=$?
     assert_status 0 "$rc" "incus-only backup succeeds"
     assert_file_missing "$incus_dir/help.md" "help.md is not copied to incus backup directory"
     assert_contains "$out" "Incus backup completed successfully" "incus backup logs success"
     assert_contains "$out" "Incus:  OK" "summary reports incus success"
-    assert_contains "$out" "System: skipped (--only)" "summary reports system skipped"
+    assert_not_contains "$out" "System: OK" "incus-only backup does not run the system backup"
     assert_not_contains "$out" "Using GPG key" "incus backup does not use GPG"
     assert_not_contains "$out" "Password for sudo" "incus-only backup does not ask for sudo password"
     assert_eq "" "$(find "$incus_dir" -name '*.gpg' -print -quit 2>/dev/null)" \
@@ -2266,16 +2168,16 @@ test_incus_absent() {
     printf '%s\n' "$T/data/f" > "$TEST_INCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only incus
+    run_create "$out" --incus
     rc=$?
-    assert_status 1 "$rc" "--only incus fails when incus is absent"
-    assert_contains "$out" "incus is not installed, but --only incus was requested" \
-        "missing incus error for --only incus"
+    assert_status 1 "$rc" "--incus fails when incus is absent"
+    assert_contains "$out" "incus is not installed, but an Incus backup was requested" \
+        "missing incus error for --incus"
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "missing incus check happens before sudo"
 
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "system backup succeeds without incus installed"
     assert_contains "$out" "System: OK" "system backup summary success without incus"
@@ -2305,9 +2207,9 @@ test_incus_partial_failures() {
     export FAKE_INCUS_FAIL="export:ct-two profiles:custom"
 
     RUN_INPUT=""
-    run_create "$out" --only incus
+    run_create "$out" --incus
     rc=$?
-    assert_status 1 "$rc" "partial incus failure with --only incus exits 1"
+    assert_status 1 "$rc" "partial incus failure with --incus exits 1"
     assert_contains "$out" "Failed to export Incus instance: ct-two" "container export failure is logged"
     assert_contains "$out" "Failed to fetch Incus profile: custom" "profile fetch failure is logged"
     assert_contains "$out" "Incus backup completed with" "incus partial failure summary is logged"
@@ -2377,7 +2279,7 @@ test_incus_partial_failures() {
     export INCLUDE_LIST="$T/no-include"
     export EXCLUDE_LIST="$T/no-exclude"
     RUN_INPUT=""
-    run_create "$out" --only incus
+    run_create "$out" --incus
     rc=$?
     assert_status 1 "$rc" "partial database dump failure exits 1"
     assert_contains "$out" "Failed to dump Incus local database" "local database failure is logged"
@@ -2400,7 +2302,7 @@ test_incus_partial_failures() {
     export BACKUP_DIR="$T/backup4"
     export FAKE_INCUS_FAIL="list"
     RUN_INPUT=""
-    run_create "$out" --only incus
+    run_create "$out" --incus
     rc=$?
     assert_status 1 "$rc" "instance list failure exits 1"
     assert_contains "$out" "Failed to get Incus instance list" "instance list failure is logged"
@@ -2423,7 +2325,7 @@ test_signal_cleanup() {
     export FAKE_INCUS_HANG_MARKER="$marker"
     export FAKE_INCUS_HANG_MATCH="export"
 
-    rc="$(run_create_with_sigint "$out" "$marker" "$T/input" --only incus)"
+    rc="$(run_create_with_sigint "$out" "$marker" "$T/input" --incus)"
     assert_status 130 "$rc" "SIGINT during incus backup exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT trap is logged during incus backup"
@@ -2442,7 +2344,7 @@ test_signal_cleanup() {
     export FAKE_SUDO_HANG_MARKER="$marker"
     export FAKE_SUDO_HANG_SECONDS=30
 
-    rc="$(run_create_with_sigint "$out" "$marker" "$T/input" --only system)"
+    rc="$(run_create_with_sigint "$out" "$marker" "$T/input" --system)"
     assert_status 130 "$rc" "SIGINT during system backup exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT trap is logged during system backup"
@@ -2466,7 +2368,7 @@ test_terminal_logging_and_progress() {
     echo payload > "$D/plain.txt"
     printf '%s\n' "$D/plain.txt" > "$TEST_INCLUDE"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "non-terminal backup succeeds"
     assert_not_contains "$out" $'\033[' "non-terminal output contains no ANSI escapes"
@@ -2483,7 +2385,7 @@ test_terminal_logging_and_progress() {
     echo payload > "$file_abs"
     printf '%s\n%s\n' "$file_abs" "$D/missing-warn.txt" > "$TEST_INCLUDE"
 
-    rc="$(run_in_pty "$out" "$PASSWORD" "$CREATE" --only system)"
+    rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" create --system)"
     assert_status 0 "$rc" "pty backup succeeds"
     assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
         "pty backup asks for the sudo password exactly once"
@@ -2499,7 +2401,7 @@ test_terminal_logging_and_progress() {
 
     sleep 1
     out="$T/repack-out"
-    rc="$(run_in_pty "$out" "$PASSWORD" "$REPACK" "$system_dir")"
+    rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" repack "$system_dir")"
     assert_status 0 "$rc" "pty repack succeeds"
     assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
         "pty repack asks for the sudo password exactly once"
@@ -2516,12 +2418,12 @@ test_terminal_logging_and_progress() {
 
     # ERROR logging is red in a terminal, and NO_COLOR disables all colors.
     out="$T/out-error"
-    rc="$(run_in_pty "$out" "" "$CREATE" --bad-option)"
+    rc="$(run_in_pty "$out" "" "$CLI" create --bad-option)"
     assert_status 1 "$rc" "invalid option exits in terminal"
     assert_contains "$out" $'\033[1;31m[ERROR]\033[0m' "interactive ERROR log is colored red"
 
     out="$T/out-nocolor"
-    rc="$(run_in_pty "$out" "" env NO_COLOR=1 "$CREATE" --bad-option)"
+    rc="$(run_in_pty "$out" "" env NO_COLOR=1 "$CLI" create --bad-option)"
     assert_status 1 "$rc" "NO_COLOR invalid option still exits"
     assert_not_contains "$out" $'\033[' "NO_COLOR disables ANSI escapes in terminal"
 }
@@ -2551,7 +2453,7 @@ EOF
     printf '%s\n' '*/excluded.me' > "$TEST_EXCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "repack setup full backup succeeds"
 
@@ -2561,7 +2463,7 @@ EOF
     printf 'w3\n' > "$D/wild/w3.dat"
     sleep 1
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "repack setup incremental backup succeeds"
 
@@ -2651,7 +2553,7 @@ EOF
     : > "$TEST_SUDO_LOG"
     (
         cd "$system_dir" || exit 1
-        printf '%s\n' "$PASSWORD" | "$REPACK"
+        printf '%s\n' "$PASSWORD" | "$CLI" repack
     ) >"$out" 2>&1
     rc=$?
     rm -f -- "$T/bin/mksquashfs"
@@ -2823,7 +2725,7 @@ EOF
     fi
 
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --list "$new_image"
+    run_image "$out" list "$new_image"
     rc=$?
     assert_status 0 "$rc" "backup_image.sh --list succeeds"
     assert_contains "$out" "${D#/}/keep.txt" "image list contains archived file"
@@ -2831,7 +2733,7 @@ EOF
 
     restore="$T/repacked-restore"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$new_image" "$restore"
+    run_image "$out" extract "$new_image" "$restore"
     rc=$?
     assert_status 0 "$rc" "backup_image.sh extracts the image"
     assert_contains "$out" "Extracted image to:" "image extraction logs result"
@@ -2892,7 +2794,7 @@ test_system_verification_failure_cleanup() {
     printf '%s\n' "$D/verify.txt" > "$TEST_INCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "verification-failure setup backup succeeds"
     old_full="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
@@ -2916,7 +2818,7 @@ EOF
     echo "v2" > "$D/verify.txt"
     sleep 1
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "verification failure fails the system backup"
     assert_contains "$out" "public key decryption failed: Timeout" \
@@ -2958,7 +2860,7 @@ exec "$REAL_TAR" "\$@"
 EOF
     chmod +x "$T/bin/tar"
 
-    rc="$(run_in_pty "$out" "$PASSWORD" "$CREATE" --only system)"
+    rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" create --system)"
     assert_status 0 "$rc" "backup with tar stderr warning succeeds"
     assert_contains "$out" "simulated tar stderr warning" \
         "tar stderr is printed after progress run"
@@ -2994,7 +2896,7 @@ test_multi_recipient_gpg() {
 
     export BACKUP_GPG_KEYS="$GPG_UID,No Such Key <missing@localhost>"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 1 "$rc" "multi-recipient backup rejects missing recipient"
     assert_contains "$out" "No Such Key <missing@localhost>" \
@@ -3005,7 +2907,7 @@ test_multi_recipient_gpg() {
     export BACKUP_GPG_KEYS="$GPG_UID, $GPG_UID_2"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "multi-recipient system backup succeeds"
     assert_eq 2 "$(grep -c 'Using GPG key:' "$out" || true)" \
@@ -3089,7 +2991,7 @@ test_multi_recipient_gpg() {
     export BACKUP_DIR="$pub_backup_dir"
     export BACKUP_GPG_KEYS="$fpr1,$pub_uid"
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "backup with public-only second recipient succeeds"
     pub_system_dir="$pub_backup_dir/$mnow/system"
@@ -3138,7 +3040,7 @@ test_multi_recipient_gpg() {
     assert_eq "$(basename -- "$pub_image")" "$(bundle_field "$T/bundle-public" image)" \
         "public-only key bundle names the image"
     RUN_INPUT="$PASSWORD"
-    printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$pub_home" "$IMAGE_TOOL" --list "$pub_image" > "$out_repack" 2>&1
+    printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$pub_home" "$CLI" list "$pub_image" > "$out_repack" 2>&1
     rc=$?
     assert_status 0 "$rc" "public-only image lists with recipient private key"
     assert_contains "$out_repack" "${D#/}/multi.txt" \
@@ -3159,7 +3061,7 @@ test_repack_failure_and_signal_cleanup() {
     printf '%s\n' "$D/sig.txt" > "$TEST_INCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "repack failure setup backup succeeds"
     old_full="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.tar.zst.gpg' -print -quit)"
@@ -3210,7 +3112,7 @@ EOF
     printf '%s\n' "$PASSWORD" > "$T/input"
     export FAKE_MKSQUASHFS_HANG_MARKER="$marker"
     export FAKE_MKSQUASHFS_HANG_SECONDS=30
-    rc="$(run_script_with_sigint "$REPACK" "$out" "$marker" "$T/input" "$system_dir")"
+    rc="$(run_script_with_sigint "$CLI" "$out" "$marker" "$T/input" repack "$system_dir")"
     unset FAKE_MKSQUASHFS_HANG_MARKER FAKE_MKSQUASHFS_HANG_SECONDS
     rm -f -- "$T/bin/mksquashfs"
     assert_status 130 "$rc" "SIGINT during repack SquashFS build exits 130"
@@ -3231,7 +3133,7 @@ EOF
     export FAKE_SUDO_HANG_MARKER="$marker"
     export FAKE_SUDO_HANG_CMD="unsquashfs -s"
     export FAKE_SUDO_HANG_SECONDS=30
-    rc="$(run_script_with_sigint "$REPACK" "$out" "$marker" "$T/input" "$system_dir")"
+    rc="$(run_script_with_sigint "$CLI" "$out" "$marker" "$T/input" repack "$system_dir")"
     unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
     assert_status 130 "$rc" "SIGINT during repack verification exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
@@ -3259,7 +3161,7 @@ test_image_mount_and_unmount() {
     printf '%s\n' "$D/mount.txt" > "$TEST_INCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "mount test setup backup succeeds"
     RUN_INPUT="$PASSWORD"
@@ -3293,7 +3195,7 @@ EOF
     export FAKE_IMAGE_VERIFY_AUTH_LOG="$verify_auth_log"
 
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" "$mountpoint"
+    run_image "$out" mount "$image" "$mountpoint"
     rc=$?
     unset FAKE_IMAGE_VERIFY_AUTH_LOG
     rm -f -- "$T/bin/sha256sum"
@@ -3308,7 +3210,7 @@ EOF
         "mount mode reports mount point"
     assert_contains "$out" "Unmount and close LUKS with:" \
         "mount mode prints unmount hint"
-    assert_contains "$out" "--umount $mountpoint" "umount hint names mount point"
+    assert_contains "$out" "backup-tools umount $mountpoint" "umount hint names mount point"
     assert_contains "$FAKE_MOUNT_LOG" "-t squashfs -o ro,nosuid,nodev" \
         "mount uses read-only SquashFS options"
     assert_contains "$FAKE_MOUNT_LOG" "$mountpoint" "mount command targets mount point"
@@ -3321,7 +3223,7 @@ EOF
 
     # An already active mount point cannot be mounted twice.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" "$mountpoint"
+    run_image "$out" mount "$image" "$mountpoint"
     rc=$?
     assert_status 1 "$rc" "mount refuses an already mounted image"
     assert_contains "$out" "Failed to open LUKS2 image read-only" \
@@ -3330,7 +3232,7 @@ EOF
     # Unmount closes both the filesystem and the LUKS mapper.
     : > "$FAKE_UMOUNT_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --umount "$mountpoint"
+    run_image "$out" umount "$mountpoint"
     rc=$?
     assert_status 0 "$rc" "backup_image.sh --umount succeeds"
     assert_contains "$out" "Unmounted filesystem: $mountpoint" \
@@ -3347,7 +3249,7 @@ EOF
 
     # A second umount fails cleanly when nothing is mounted.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --umount "$mountpoint"
+    run_image "$out" umount "$mountpoint"
     rc=$?
     assert_status 1 "$rc" "--umount fails when nothing is mounted"
     assert_contains "$out" "Nothing unmounted and no LUKS mapper closed" \
@@ -3355,7 +3257,7 @@ EOF
 
     # If the user unmounted manually, the mapper stays open; --umount closes it.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" "$mountpoint"
+    run_image "$out" mount "$image" "$mountpoint"
     rc=$?
     assert_status 0 "$rc" "second mount for manual-umount case succeeds"
     "${MOCKS}/umount" -- "$mountpoint" >/dev/null 2>&1
@@ -3364,7 +3266,7 @@ EOF
     mounted_name="$(find "$FAKE_MAPPER_DIR" -maxdepth 1 -name 'backup-image-*' -print -quit)"
     assert_true "manual umount leaves LUKS mapper open" test -n "$mounted_name"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --umount "$mountpoint"
+    run_image "$out" umount "$mountpoint"
     rc=$?
     assert_status 0 "$rc" "--umount cleans up mapper after manual umount"
     assert_contains "$out" "Failed to unmount filesystem at $mountpoint" \
@@ -3373,26 +3275,13 @@ EOF
         "leftover mapper cleanup is reported"
     assert_no_mapper "$FAKE_MAPPER_DIR" "--umount after manual umount closes mapper"
 
-    # Hidden compatibility alias --unmount still maps to --umount.
-    RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" "$mountpoint"
-    rc=$?
-    assert_status 0 "$rc" "mount for --unmount alias test succeeds"
-    RUN_INPUT="$PASSWORD"
-    run_image "$out" --unmount "$mountpoint"
-    rc=$?
-    assert_status 0 "$rc" "--unmount compatibility alias unmounts image"
-    assert_contains "$out" "Unmounted filesystem: $mountpoint" \
-        "--unmount alias reports filesystem unmount"
-    assert_no_mapper "$FAKE_MAPPER_DIR" "--unmount alias closes LUKS mapper"
-
     # Non-empty mount point is rejected before the sudo password prompt.
     nonempty="$T/not-empty"
     mkdir -p "$nonempty"
     printf 'x\n' > "$nonempty/file"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" "$nonempty"
+    run_image "$out" mount "$image" "$nonempty"
     rc=$?
     assert_status 1 "$rc" "mount rejects non-empty mount point"
     assert_contains "$out" "Mount point directory is not empty" \
@@ -3401,7 +3290,7 @@ EOF
 
     # Mounting at / is refused.
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" /
+    run_image "$out" mount "$image" /
     rc=$?
     assert_status 1 "$rc" "mount refuses /"
     assert_contains "$out" "Refusing to mount image at /" "mount / error message"
@@ -3410,7 +3299,7 @@ EOF
     failed_mount="$T/mnt/failed"
     export FAKE_MOUNT_FAIL=1
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --mount "$image" "$failed_mount"
+    run_image "$out" mount "$image" "$failed_mount"
     rc=$?
     unset FAKE_MOUNT_FAIL
     assert_status 1 "$rc" "mount failure exits nonzero"
@@ -3419,14 +3308,14 @@ EOF
     assert_file_missing "$failed_mount" "failed mount removes created mount point"
     assert_eq "" "$(cat "$FAKE_MOUNTS_FILE")" "failed mount leaves no mount state"
 
-    # Implicit mount without --mount is rejected.
+    # Implicit mount without a subcommand is rejected.
     : > "$FAKE_MOUNT_LOG"
     RUN_INPUT="$PASSWORD"
     run_image "$out" "$image" "$mountpoint"
     rc=$?
-    assert_status 1 "$rc" "implicit mount without --mount is rejected"
-    assert_contains "$out" "No operation specified" \
-        "implicit mount error says operation is required"
+    assert_status 1 "$rc" "implicit mount without a subcommand is rejected"
+    assert_contains "$out" "Unknown command:" \
+        "implicit mount error names the unknown command"
     assert_eq "" "$(cat "$FAKE_MOUNT_LOG")" "implicit mount does not call mount"
 }
 
@@ -3443,7 +3332,7 @@ test_restore_salvage_and_header() {
     printf '%s\n' "$D/salvage.txt" > "$TEST_INCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "restore test setup backup succeeds"
     RUN_INPUT="$PASSWORD"
@@ -3457,7 +3346,7 @@ test_restore_salvage_and_header() {
 
     dest_ok="$T/restore-ok"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$new_image" "$dest_ok"
+    run_image "$out" extract "$new_image" "$dest_ok"
     rc=$?
     assert_status 0 "$rc" "extract succeeds for intact image"
     assert_eq "salvage-payload" "$(cat "$dest_ok/${D#/}/salvage.txt" 2>/dev/null || true)" \
@@ -3468,7 +3357,7 @@ test_restore_salvage_and_header() {
     dest_bad="$T/restore-salvage"
     : > "$FAKE_CRYPTSETUP_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$new_image" "$dest_bad"
+    run_image "$out" extract "$new_image" "$dest_bad"
     rc=$?
     assert_status 0 "$rc" "extract salvages image with SHA-256 mismatch"
     assert_contains "$out" "Image integrity check failed" "SHA mismatch warning is reported"
@@ -3482,7 +3371,7 @@ test_restore_salvage_and_header() {
     assert_no_mapper "$FAKE_MAPPER_DIR" "salvage closes LUKS mapper"
 
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$new_image" "$dest_bad"
+    run_image "$out" extract "$new_image" "$dest_bad"
     rc=$?
     assert_status 1 "$rc" "extract rejects non-empty destination"
     assert_contains "$out" "Destination directory is not empty" \
@@ -3499,7 +3388,7 @@ test_restore_salvage_and_header() {
     dest_header="$T/restore-header"
     : > "$FAKE_CRYPTSETUP_LOG"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$copy_image" "$dest_header"
+    run_image "$out" extract "$copy_image" "$dest_header"
     rc=$?
     assert_status 0 "$rc" "extract uses header backup for damaged header"
     assert_contains "$out" "trying header backup" "restore logs header backup fallback"
@@ -3532,7 +3421,7 @@ test_restore_salvage_and_header() {
     mkdir -p "$T/lost-key"
     cp -a -- "$new_image" "$T/lost-key/"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$T/lost-key/$(basename -- "$new_image")" "$T/restore-lost"
+    run_image "$out" extract "$T/lost-key/$(basename -- "$new_image")" "$T/restore-lost"
     rc=$?
     assert_status 1 "$rc" "extract fails when key bundle is missing"
     assert_contains "$out" "Key bundle not found" "missing key bundle error is reported"
@@ -3540,7 +3429,7 @@ test_restore_salvage_and_header() {
     mkdir -m 700 "$T/empty-gnupg"
     RUN_INPUT="$PASSWORD"
     printf '%s\n' "$RUN_INPUT" | GNUPGHOME="$T/empty-gnupg" \
-        "$IMAGE_TOOL" --extract "$new_image" "$T/restore-nokey" > "$out" 2>&1
+        "$CLI" extract "$new_image" "$T/restore-nokey" > "$out" 2>&1
     rc=$?
     assert_status 1 "$rc" "extract fails without recipient private key"
     assert_contains "$out" "Failed to decrypt key bundle" "missing private key error is reported"
@@ -3553,8 +3442,8 @@ test_restore_salvage_and_header() {
     export FAKE_SUDO_HANG_MARKER="$marker"
     export FAKE_SUDO_HANG_CMD="unsquashfs -ll"
     export FAKE_SUDO_HANG_SECONDS=30
-    rc="$(run_script_with_sigint "$IMAGE_TOOL" "$out" "$marker" "$T/input" \
-        --list "$new_image")"
+    rc="$(run_script_with_sigint "$CLI" "$out" "$marker" "$T/input" \
+        list "$new_image")"
     unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
     assert_status 130 "$rc" "SIGINT during restore --list exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
@@ -3585,7 +3474,7 @@ test_metadata_preservation() {
     printf '%s\n' "$D/tree" > "$TEST_INCLUDE"
 
     RUN_INPUT="$PASSWORD"
-    run_create "$out" --only system
+    run_create "$out" --system
     rc=$?
     assert_status 0 "$rc" "metadata setup backup succeeds"
     RUN_INPUT="$PASSWORD"
@@ -3598,7 +3487,7 @@ test_metadata_preservation() {
     image="$(find "$system_dir" -maxdepth 1 -name 'backup_system_*_full.squashfs.luks.img' -print -quit)"
     restore="$T/metadata-restore"
     RUN_INPUT="$PASSWORD"
-    run_image "$out" --extract "$image" "$restore"
+    run_image "$out" extract "$image" "$restore"
     rc=$?
     assert_status 0 "$rc" "metadata extract succeeds"
 

@@ -21,51 +21,6 @@ CREATED_MOUNTPOINT=""
 MAPPER_NAME=""
 LUKS_OPEN=0
 
-timestamp() {
-    date '+%Y-%m-%d %H:%M:%S'
-}
-
-log_info() {
-    local ts
-    ts="$(timestamp)"
-    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[2m[%s]\033[0m \033[1;32m[INFO]\033[0m %s\n' "$ts" "$*"
-    else
-        printf '[%s] [INFO] %s\n' "$ts" "$*"
-    fi
-}
-
-log_warn() {
-    local ts
-    ts="$(timestamp)"
-    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[2m[%s]\033[0m \033[1;33m[WARN]\033[0m %s\n' "$ts" "$*" >&2
-    else
-        printf '[%s] [WARN] %s\n' "$ts" "$*" >&2
-    fi
-}
-
-log_error() {
-    local ts
-    ts="$(timestamp)"
-    if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
-        printf '\033[2m[%s]\033[0m \033[1;31m[ERROR]\033[0m %s\n' "$ts" "$*" >&2
-    else
-        printf '[%s] [ERROR] %s\n' "$ts" "$*" >&2
-    fi
-}
-
-die() {
-    log_error "$*"
-    exit 1
-}
-
-close_mapper() {
-    local mapper="$1"
-    [[ -n "$mapper" ]] || return 0
-    sudo_n cryptsetup close "$mapper" >/dev/null 2>&1
-}
-
 remove_created_mountpoint() {
     local dir="$1"
     [[ -n "$dir" && -d "$dir" ]] || return 0
@@ -94,13 +49,6 @@ cleanup() {
     exit "$rc"
 }
 
-handle_signal() {
-    local name="$1"
-    local rc="$2"
-    log_warn "Interrupted by SIG${name}; cleaning up..."
-    exit "$rc"
-}
-
 trap cleanup EXIT
 trap 'handle_signal INT 130' INT
 trap 'handle_signal TERM 143' TERM
@@ -108,10 +56,10 @@ trap 'handle_signal HUP 129' HUP
 
 usage() {
     cat <<'EOF'
-Usage: backup_image.sh --mount IMAGE MOUNTPOINT
-       backup_image.sh --extract IMAGE DEST
-       backup_image.sh --list IMAGE
-       backup_image.sh --umount MOUNTPOINT
+Usage: backup-tools mount IMAGE MOUNTPOINT
+       backup-tools extract IMAGE DEST
+       backup-tools list IMAGE
+       backup-tools umount MOUNTPOINT
 
 Mount, extract, list, or unmount a system backup image
 (backup_system_YYYY.MM.DD-HHMMSS_full.squashfs.luks.img). The key bundle
@@ -124,36 +72,31 @@ mount point or extraction directory. The image size and SHA-256 are verified
 against the key bundle before opening. The LUKS2 image is always opened
 read-only.
 
-Modes:
-  -m, --mount           Mount IMAGE read-only at MOUNTPOINT. The LUKS mapper
-                        stays open while mounted; use --umount to unmount
-                        and close it
-  -x, --extract         Extract IMAGE into DEST (must be absent or empty)
-  -l, --list            List files in IMAGE without extracting
-  -u, --umount          Unmount MOUNTPOINT and close its LUKS mapper
+Commands:
+  mount IMAGE MOUNTPOINT
+      Mount IMAGE read-only at MOUNTPOINT. The LUKS mapper stays open while
+      mounted; use umount to unmount and close it.
+  extract IMAGE DEST
+      Extract IMAGE into DEST (must be absent or empty).
+  list IMAGE
+      List files in IMAGE without extracting.
+  umount MOUNTPOINT
+      Unmount MOUNTPOINT and close its LUKS mapper.
 
 Options:
   -h, --help            Show this help and exit
-  -v, --version         Show version and exit
 
 Documentation:
-  /usr/share/doc/backup-tools/help.md (installed package)
-  help.md next to the scripts (source tree)
+  /usr/share/doc/backup-tools/help.md (installed package, English)
+  /usr/share/doc/backup-tools/help.ru.md (installed package, Russian)
+  docs/help.md, docs/help.ru.md (source tree)
 
-Running without arguments prints this help. Examples:
-  backup_image.sh --mount IMAGE /mnt/backup
-  backup_image.sh --umount /mnt/backup
-  backup_image.sh --list IMAGE
-  backup_image.sh --extract IMAGE /mnt/restore
+Examples:
+  backup-tools mount IMAGE /mnt/backup
+  backup-tools umount /mnt/backup
+  backup-tools list IMAGE
+  backup-tools extract IMAGE /mnt/restore
 EOF
-}
-
-require_command() {
-    local cmd="$1"
-    local pkg="${2:-$1}"
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        die "Command '$cmd' is not installed. Please install package: sudo pacman -S $pkg"
-    fi
 }
 
 check_dependencies() {
@@ -212,10 +155,6 @@ parse_args() {
                 usage
                 exit 0
                 ;;
-            -v|--version)
-                print_version "$(basename -- "$0")"
-                exit 0
-                ;;
             -l|--list)
                 set_mode list
                 shift
@@ -228,8 +167,7 @@ parse_args() {
                 set_mode extract
                 shift
                 ;;
-            -u|--umount|--unmount)
-                # --unmount is kept as a hidden compatibility alias.
+            -u|--umount)
                 set_mode umount
                 shift
                 ;;
@@ -278,38 +216,6 @@ parse_args() {
             MOUNT_POINT="${positional[1]}"
             ;;
     esac
-}
-
-sudo_validate() {
-    if [[ -n "${PASSWORD:-}" ]]; then
-        printf '%s\n' "$PASSWORD" |
-            sudo --stdin --prompt='' --validate >/dev/null 2>&1
-    else
-        sudo --non-interactive --validate >/dev/null 2>&1
-    fi
-}
-
-# Refresh the sudo timestamp immediately before a privileged command.  Large
-# images can take a long time to verify, outliving the default sudo timeout.
-sudo_n() {
-    sudo_validate || return 1
-    sudo --non-interactive -- "$@"
-}
-
-get_sudo_password() {
-    PASSWORD=""
-    if ! IFS= read -rsp "Password for sudo: " -t 30 PASSWORD; then
-        echo ""
-        die "Password input failed (timeout, EOF or Ctrl+D)"
-    fi
-    echo ""
-    [[ -n "$PASSWORD" ]] || die "Empty password is not allowed"
-
-    sudo -k >/dev/null 2>&1 || true
-    if ! sudo_validate; then
-        PASSWORD=""
-        die "Wrong sudo password"
-    fi
 }
 
 read_key_bundle() {
@@ -483,7 +389,7 @@ mount_image() {
 
     log_info "Mounted image read-only at: $MOUNT_POINT"
     log_info "LUKS mapper: /dev/mapper/$mapper"
-    log_info "Unmount and close LUKS with: $(basename -- "$0") --umount $MOUNT_POINT"
+    log_info "Unmount and close LUKS with: backup-tools umount $MOUNT_POINT"
     return 0
 }
 

@@ -396,12 +396,12 @@ resolve_gpg_keys() {
             log_warn "GPG key not found or has no encryption capability: $ref"
             if ((allow_create && using_default)); then
                 if [[ ! -t 0 ]]; then
-                    die "GPG key '$ref' is missing; run the script interactively to create it"
+                    die "GPG key '$ref' is missing; run the backup interactively to create it"
                 fi
                 printf "Create GPG key '%s' now? [y/N]: " "$ref"
                 IFS= read -r answer || answer=""
                 if [[ ! "$answer" =~ ^[Yy]$ ]]; then
-                    die "GPG key '$ref' is required for the system backup"
+                    die "GPG key '$ref' is required; configure a usable encryption key in BACKUP_GPG_KEYS"
                 fi
                 log_info "Generating GPG key: $ref (GnuPG may ask for a passphrase)"
                 gpg --quick-generate-key "$ref" rsa4096 encr 0 || die "Failed to create GPG key: $ref"
@@ -410,7 +410,7 @@ resolve_gpg_keys() {
                     die "GPG key was not created or is not usable: $ref"
                 fi
             else
-                die "GPG key '$ref' is required for the system backup"
+                die "GPG key '$ref' is required; configure a usable encryption key in BACKUP_GPG_KEYS"
             fi
         fi
 
@@ -473,6 +473,20 @@ sudo_validate() {
 sudo_n() {
     sudo_validate || return 1
     sudo --non-interactive -- "$@"
+}
+
+# Close a device-mapper mapping.  The stored sudo password is tried first so
+# cleanup works even after the sudo timestamp has expired; when no password is
+# cached (or the first attempt fails), fall back to a non-interactive call.
+close_mapper() {
+    local mapper="$1"
+    [[ -n "$mapper" ]] || return 0
+    if [[ -n "${PASSWORD:-}" ]] &&
+        printf '%s\n' "$PASSWORD" |
+            sudo --stdin --prompt='' -- cryptsetup close "$mapper" >/dev/null 2>&1; then
+        return 0
+    fi
+    sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1
 }
 
 sha256_of_file() {

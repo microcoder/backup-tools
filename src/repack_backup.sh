@@ -38,18 +38,6 @@ remove_path() {
     fi
 }
 
-close_mapper() {
-    local mapper="$1"
-    [[ -n "$mapper" ]] || return 0
-    if [[ -n "$PASSWORD" ]]; then
-        printf '%s\n' "$PASSWORD" |
-            sudo --stdin --prompt='' -- cryptsetup close "$mapper" >/dev/null 2>&1 ||
-            sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1 || true
-    else
-        sudo --non-interactive -- cryptsetup close "$mapper" >/dev/null 2>&1 || true
-    fi
-}
-
 cleanup() {
     local rc=$?
     local f
@@ -57,7 +45,7 @@ cleanup() {
 
     abort_progress
     if ((LUKS_OPEN)) && [[ -n "$MAPPER_NAME" ]]; then
-        close_mapper "$MAPPER_NAME"
+        close_mapper "$MAPPER_NAME" || true
         LUKS_OPEN=0
         MAPPER_NAME=""
     fi
@@ -90,7 +78,7 @@ trap 'handle_signal HUP 129' HUP
 
 usage() {
     cat <<'EOF'
-Usage: repack_backup.sh [OPTIONS] [DIRECTORY]
+Usage: backup-tools repack [OPTIONS] [DIRECTORY]
 
 Repack a full system archive and its incremental archives described in
 manifest.txt into one mountable SquashFS image inside a LUKS2 container.
@@ -104,7 +92,7 @@ and verified.
 DIRECTORY must be inside BACKUP_DIR and defaults to the current directory
 (usually .../YYYY.MM/system). Run it from the system directory or pass that
 directory explicitly:
-  repack_backup.sh /path/to/BACKUP_DIR/YYYY.MM/system
+  backup-tools repack /path/to/BACKUP_DIR/YYYY.MM/system
 
 Persistent settings are read from backup.conf next to the scripts (source
 tree), from /etc/backup-tools/backup.conf (installed package), or from
@@ -113,7 +101,6 @@ Inside backup.conf, BACKUP_CONFIG_DIR is the directory of the selected config.
 
 Options:
   -h, --help            Show this help and exit
-  -v, --version         Show version and exit
 
 Environment:
   BACKUP_CONFIG         Shared config file override (default search:
@@ -130,8 +117,9 @@ Environment:
   NO_COLOR=1            Disable colored log prefixes in interactive terminals
 
 Documentation:
-  /usr/share/doc/backup-tools/help.md (installed package)
-  help.md next to the scripts (source tree)
+  /usr/share/doc/backup-tools/help.md (installed package, English)
+  /usr/share/doc/backup-tools/help.ru.md (installed package, Russian)
+  docs/help.md, docs/help.ru.md (source tree)
 EOF
 }
 
@@ -141,10 +129,6 @@ parse_args() {
         case "$1" in
             -h|--help)
                 usage
-                exit 0
-                ;;
-            -v|--version)
-                print_version "$(basename -- "$0")"
                 exit 0
                 ;;
             --)

@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            attr acl cryptsetup findutils gawk gnupg python3 shellcheck \
+            squashfs-tools sudo tar util-linux zstd
+
+      - name: Bash syntax check
+        run: |
+          bash -n src/backup-tools
+          for script in src/*.sh tests/run_tests.sh; do
+            bash -n "$script"
+          done
+
+      - name: ShellCheck (advisory)
+        continue-on-error: true
+        run: |
+          shellcheck --severity=error \
+            src/backup-tools src/*.sh tests/run_tests.sh
+
+      - name: Run test suite
+        run: ./tests/run_tests.sh
+
+  package:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build tools and dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel attr acl cryptsetup findutils gawk git gnupg python3 \
+            squashfs-tools sudo tar util-linux zstd
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build package from committed HEAD
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su builder -s /bin/bash -c \
+            "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg -f --noconfirm"
+
+      - name: Verify package contents
+        run: |
+          cd "$GITHUB_WORKSPACE/packaging/arch"
+          pkgfile="$(find . -maxdepth 1 -name 'backup-tools-*.pkg.tar.*' -print -quit)"
+          test -n "$pkgfile"
+          zstd -dc -- "$pkgfile" | tar -tf - > pkg-files.txt
+
+          grep -Fxq 'usr/bin/backup-tools' pkg-files.txt
+          for expected in \
+            usr/lib/backup-tools/backup-tools \
+            usr/lib/backup-tools/backup_common.sh \
+            usr/lib/backup-tools/create_system_backup.sh \
+            usr/lib/backup-tools/create_incus_backup.sh \
+            usr/lib/backup-tools/repack_backup.sh \
+            usr/lib/backup-tools/backup_image.sh \
+            etc/backup-tools/backup.conf \
+            etc/backup-tools/include_list.txt \
+            etc/backup-tools/exclude_list.txt \
+            usr/share/doc/backup-tools/help.md \
+            usr/share/doc/backup-tools/help.ru.md \
+            usr/share/licenses/backup-tools/LICENSE; do
+            grep -Fxq "$expected" pkg-files.txt
+          done
+          for forbidden in \
+            usr/bin/create_backup.sh \
+            usr/bin/create_system_backup.sh \
+            usr/bin/create_incus_backup.sh \
+            usr/bin/repack_backup.sh \
+            usr/bin/backup_image.sh; do
+            if grep -Fxq "$forbidden" pkg-files.txt; then
+              echo "Unexpected public command in package: $forbidden" >&2
+              exit 1
+            fi
+          done

@@ -8,6 +8,18 @@ SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 # shellcheck source=backup_common.sh
 source "${SCRIPT_DIR}/backup_common.sh"
 
+cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    release_backup_lock
+    exit "$rc"
+}
+
+trap cleanup EXIT
+trap 'handle_signal INT 130' INT
+trap 'handle_signal TERM 143' TERM
+trap 'handle_signal HUP 129' HUP
+
 usage() {
     cat <<'EOF'
 Usage: backup-tools [--help] [--version] COMMAND [OPTIONS]
@@ -44,11 +56,9 @@ Configuration:
   Environment variables override values from backup.conf.
 
 Documentation:
-  /usr/share/doc/backup-tools/help.md (installed package)
-  help.md next to the scripts (source tree)
-
-The standalone commands create_backup.sh, create_system_backup.sh,
-create_incus_backup.sh, repack_backup.sh and backup_image.sh remain available.
+  /usr/share/doc/backup-tools/help.md (installed package, English)
+  /usr/share/doc/backup-tools/help.ru.md (installed package, Russian)
+  docs/help.md, docs/help.ru.md (source tree)
 EOF
 }
 
@@ -78,8 +88,9 @@ Environment:
   BACKUP_SKIP_MOUNT_CHECK=1  Disable mountpoint check (for tests)
 
 Documentation:
-  /usr/share/doc/backup-tools/help.md (installed package)
-  help.md next to the scripts (source tree)
+  /usr/share/doc/backup-tools/help.md (installed package, English)
+  /usr/share/doc/backup-tools/help.ru.md (installed package, Russian)
+  docs/help.md, docs/help.ru.md (source tree)
 EOF
 }
 
@@ -171,13 +182,66 @@ cmd_create() {
         exec "${SCRIPT_DIR}/create_incus_backup.sh" "${child_args[@]}"
     fi
 
+    local -a incus_args=() system_args=()
     if ((dry_run)); then
-        child_args+=(--dry-run)
+        incus_args+=(--dry-run)
+        system_args+=(--dry-run)
     fi
     if ((force_full)); then
-        child_args+=(--full)
+        system_args+=(--full)
     fi
-    exec "${SCRIPT_DIR}/create_backup.sh" "${child_args[@]}"
+
+    if ((dry_run)); then
+        local incus_rc=0 system_rc=0
+        if command -v incus >/dev/null 2>&1; then
+            "${SCRIPT_DIR}/create_incus_backup.sh" "${incus_args[@]}" || incus_rc=$?
+        else
+            log_info "Incus: not installed, backup would be skipped"
+        fi
+        "${SCRIPT_DIR}/create_system_backup.sh" "${system_args[@]}" || system_rc=$?
+        if ((system_rc != 0)); then
+            return 1
+        fi
+        if ((incus_rc != 0)); then
+            return 1
+        fi
+        return 0
+    fi
+
+    load_backup_config BACKUP_DIR
+    require_config_value BACKUP_DIR
+    acquire_backup_lock "$BACKUP_DIR"
+    export BACKUP_LOCK_INHERITED=1
+
+    local incus_available=0
+    if command -v incus >/dev/null 2>&1; then
+        incus_available=1
+    fi
+
+    local incus_rc=0
+    local incus_ran=0
+    if ((incus_available)); then
+        incus_ran=1
+        if ! "${SCRIPT_DIR}/create_incus_backup.sh" "${incus_args[@]}"; then
+            incus_rc=1
+            log_error "Incus backup failed; continuing with system backup"
+        fi
+    else
+        log_warn "Incus is not installed; Incus backup skipped"
+    fi
+
+    local system_rc=0
+    if ! "${SCRIPT_DIR}/create_system_backup.sh" "${system_args[@]}"; then
+        system_rc=1
+    fi
+
+    if ((system_rc != 0)); then
+        return 1
+    fi
+    if ((incus_ran && incus_rc != 0)); then
+        return 2
+    fi
+    return 0
 }
 
 cmd_repack() {
