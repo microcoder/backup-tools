@@ -1,705 +1,605 @@
-# backup-tools 0.8 — архитектура и план рефакторинга
+# backup-tools 0.8 architecture
 
-Рабочий документ проекта. Архитектура, CLI, конфигурация, модель шифрования
-и план работ согласованы. Отметки в разделе 8 обновляются по мере работы.
+**English** | [Русский](architecture.ru.md)
 
-## 1. Цели и рамки
+This document describes the current architecture of `backup-tools` 0.8. For
+CLI usage, encryption workflows, and recovery procedures see
+[help.md](help.md). For coding conventions see
+[coding-style.md](coding-style.md).
 
-- Переписываем проект в модульную архитектуру; текущая версия — `0.8.0`.
-- Совместимость с монолитной версией `0.6.0` не сохраняется: старые команды,
-  флаги и формат конфигурации не поддерживаются.
-- Публикация на GitHub/AUR выполняется только после завершения рефакторинга.
-- Ядро — Python 3.11+ (только стандартная библиотека).
-- Контракт ядра с модулями — Python API (`BackupModule`, декоратор `@action`,
-  constructor injection контекста). Реализация модуля может быть на Python или
-  вызывать внешний процесс/скрипт на любом языке; например, `files` использует
-  Bash через `subprocess` внутри Python-обёртки.
-- Официальные модули первой версии: `files` (Python-обёртка + Bash payload) и
-  `incus` (Python).
-- Сейчас все модули входят в один системный пакет `backup-tools`. Структура
-  Python-пакетов и реестра рассчитана на будущее разделение на
-  `backup-tools` (ядро), `backup-tools-files` и `backup-tools-incus` без
-  изменения API ядра; публикация в PyPI отложена.
-- Личные списки `include_list.txt` / `exclude_list.txt` не должны попадать в
-  пакет и в исходники перед публикацией. Старую историю git решено сохранить:
-  секретов там нет, только пути.
+## 1. Overview
+
+`backup-tools` is a modular backup CLI for Linux/Arch and Incus.
+
+- **Core:** Python 3.11+ package `backup_tools`, standard library only. It
+  implements the CLI, TOML configuration, module registry, shared lock,
+  staging directories, sudo/privilege handling, signals, logging, and
+  orchestration.
+- **Plugin API:** modules are Python classes derived from `BackupModule` in
+  `backup_tools.api`. A module can be implemented in Python or invoke an
+  external process or script in any language.
+- **Official modules:**
+  - `files`: a Python wrapper around a Bash payload for incremental tar/zstd
+    archives, optional GPG encryption, SquashFS/LUKS2 repacking, and image
+    operations.
+  - `incus`: a pure Python exporter for Incus instances, profiles, networks,
+    and databases. It does not require `jq`; backups are unencrypted in this
+    version; `incus` itself is an optional dependency.
+- **Distribution:** one Arch package `backup-tools` containing the core and
+  both official modules, a generic `backup.toml`, documentation, and systemd
+  units. Personal include/exclude lists and personal configuration are never
+  shipped.
+
+The module API is designed around explicit class metadata, decorated action
+methods, keyword-only action options, constructor-injected immutable context,
+and typed results/exceptions. The core does not use `module.toml` manifests or
+an HTTP/JSON request-response protocol between itself and modules.
 
 ## 2. CLI
 
-Глобальные опции ядра указываются до команды/модуля, опции действия — после
-имени действия. Позиционные аргументы действия идут после action.
+Global options are parsed by the core and must appear before the command or
+module:
 
-```bash
-# Глобальные опции — до модуля/команды
-backup-tools --config=/etc/backup-tools/backup.toml --dry-run files create --full
-backup-tools --config=/etc/backup-tools/backup.toml --dry-run files mount IMAGE MOUNTPOINT
-backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
-backup-tools --non-interactive create
-
-# Все включённые модули в порядке из конфигурации
-backup-tools --dry-run create --full
-
-# Конкретный модуль
-backup-tools files create --full
-backup-tools files repack [DIRECTORY]
-backup-tools files mount IMAGE MOUNTPOINT
-backup-tools files umount MOUNTPOINT
-backup-tools files list IMAGE
-backup-tools files extract IMAGE DEST
-
-backup-tools incus create
-
-# Служебные команды ядра
-backup-tools --config=PATH modules
-backup-tools --config=PATH modules info files
-backup-tools --config=PATH doctor [MODULE]
-backup-tools help
-backup-tools help files
-backup-tools help files create
-backup-tools files --help
-backup-tools files create --help
-backup-tools --version
+```text
+backup-tools [GLOBAL OPTIONS] COMMAND [ARGS...]
 ```
 
-Правила:
+Global options:
 
-- Глобальные опции (`--config`, `--dry-run`, `--non-interactive` и т.п.)
-  разбирает ядро; они указываются до модуля/команды. `--dry-run` — глобальный:
-  от него зависят lock, staging, sudo и поведение модулей.
-- Опции действия указываются после action (`files create --full`,
-  `files mount --image=... --mountpoint=...`). Ядро разбирает их по сигнатуре
-  action-метода и передаёт как keyword-аргументы. Неизвестная опция — ошибка
-  аргументов (код `2`).
-- Опции со значением принимают `--key=value` (предпочтительно) и
-  `--key value`; флаги булевых опций значения не принимают.
-- Позиционные аргументы действия передаются в `args`.
-- `--full` — опция действия `create`; ядро поддерживает её, если в сигнатуре
-  метода `create` есть параметр `full` (см. раздел 3). Отдельного поля
-  `supports_full` нет.
-- `backup-tools create` — оркестратор: запускает модули из
-  `[general].modules` в указанном порядке.
-- `backup-tools <module> create` — запуск только одного модуля.
-- `backup-tools <module> <action>` — действие конкретного модуля.
-- `modules` и `doctor` — встроенные команды ядра. Они не являются обычными
-  модулями, потому что работают с реестром и должны быть доступны даже при
-  сломанном или отсутствующем модуле. Метаданные модулей берутся из их
-  Python-классов; `doctor` вызывает действие `check` через `BackupModule.run`.
-- Зарезервированные имена: `create`, `modules`, `doctor`, `help`, `version`.
-  Идентификатор модуля: `[a-z][a-z0-9-]*`.
-- Версию ядра выводит только `backup-tools --version`; версии модулей видны
-  в `backup-tools modules`.
+- `--config=PATH` or `--config PATH` — explicit configuration file;
+- `--dry-run` — plan without changing data (skips lock, staging, and sudo
+  preparation; modules report intended actions);
+- `--non-interactive` — never prompt for a password; disable progress output;
+- `-h`, `--help` — core/module/action help;
+- `-v`, `--version` — core version; `backup-tools version` is also accepted.
 
-## 3. Ядро и модули
+Core commands:
 
-Архитектура модулей — Python plugin API. Ядро не читает TOML-манифесты
-модулей и не создаёт для каждого вызова `request.json`/`response.json`.
-Модуль — это Python-класс с явными атрибутами и методом выполнения действия;
-внутри модуль сам решает, работать ли ему на Python или запускать внешний
-процесс (Bash, Go, Rust и т.д.).
+- `create [--full]` — run all modules listed in `[general].modules` in order;
+- `modules [info MODULE]` — list installed modules or show metadata for one;
+- `doctor [MODULE]` — run the `check` action for enabled modules or one module;
+- `help [MODULE [ACTION]]` — show core, module, or action help;
+- `version` — show the core version.
 
-### 3.1. Ответственность ядра
+Reserved command/module names are `create`, `modules`, `doctor`, `help`, and
+`version`. Module identifiers and action names match `[a-z][a-z0-9-]*`.
 
-- CLI, разбор аргументов, справка и версия.
-- Загрузка и валидация `backup.toml`.
-- Реестр Python-модулей: обнаружение, проверка `api_version` и явных
-  атрибутов, создание нового экземпляра модуля на каждый вызов.
-- Общий lock (`BACKUP_DIR/.backup.lock`) на время составного запуска.
-- Каталог месяца, staging-каталоги, атомарная публикация.
-- Централизованные sudo/привилегии, `--non-interactive`, прогресс и логи.
-- Оркестрация порядка модулей, `on_error`, коды возврата и сигналы.
-- Вызов действия модуля как Python-метода; ядро не обязано запускать модуль
-  отдельным процессом и не знает, как модуль реализован внутри.
-- Общие вспомогательные сервисы (по запросу модуля): GPG/шифрование,
-  контрольные суммы, работа со staging.
+### Module invocation
 
-Ядро не содержит логики конкретных бэкапов и не требует от модуля
-`module.toml`, `bin/<id>` или JSON-протокола.
-
-### 3.2. Python-контракт модуля
-
-Базовый контракт живёт в `backup_tools.api`:
-
-```python
-@dataclass(frozen=True)
-class ActionSpec:
-    name: str
-    privileged: bool = False
-    lock: bool = False
-
-
-def action(
-    name: str | None = None,
-    *,
-    privileged: bool = False,
-    lock: bool = False,
-):
-    ...
-
-
-class BackupModule:
-    id: ClassVar[str]
-    version: ClassVar[str]
-    api_version: ClassVar[int] = 1
-    description: ClassVar[str] = ""
-
-    # Вычисляются автоматически в __init_subclass__ по методам с @action
-    actions: ClassVar[tuple[str, ...]]
-    privileged_actions: ClassVar[frozenset[str]]
-    lock_actions: ClassVar[frozenset[str]]
-
-    def __init__(self, context: "ModuleContext") -> None:
-        self.context = context
-
-    def run(
-        self,
-        action: str,
-        args: Sequence[str],
-        **options: object,
-    ) -> "ModuleResult":
-        ...
-
-    def help(self, action: str | None = None) -> str:
-        ...
+```text
+backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 ```
 
-Контракт состоит из явных частей:
+- `backup-tools <module> <action>` runs one action of one module. The module
+  does not need to be enabled in `[general].modules`.
+- Action options follow the action name and are parsed from the action
+  method's keyword-only parameters. Unknown options, missing required options,
+  missing option values, and invalid integer values are usage errors.
+- Boolean options are flags without values. Value options accept `--key=value`
+  (preferred in help and documentation) and `--key value`.
+- Positional arguments are collected in `args`; `--` ends option parsing.
+- `--full` is supported by the `create` action only when the module's `create`
+  method declares a `full` Boolean option. In `backup-tools create`, `--full`
+  is forwarded only to modules that support it and is rejected if none does.
 
-- **Метаданные класса**: `id`, `version`, `api_version = 1`, `description`.
-- **Только `@action`**: действием является только метод, явно помеченный
-  `@action(...)`. Префикс `action_` не используется. Действия регистрируются
-  только среди методов, определённых в самом классе модуля; имя действия по
-  умолчанию совпадает с именем метода (`_` заменяется на `-`), при
-  необходимости имя можно задать явно: `@action("list-images")`.
-- **Политика действия**: декоратор `@action(privileged=..., lock=...)`
-  сохраняет `ActionSpec` и управляет только привилегиями и блокировкой.
-  `actions`, `privileged_actions`, `lock_actions` не пишутся руками, а
-  вычисляются из декораторов при создании класса. Дубликат имени действия —
-  ошибка определения класса.
-- **Сигнатура action-метода — контракт его аргументов**:
-  - `args` — только позиционные аргументы действия;
-  - keyword-only параметры после `*` — опции действия (`full`, `image`,
-    `mountpoint`, ...), которые ядро разбирает из CLI и передаёт в
-    `run(action, args, **options)`;
-  - типы опций: `bool` — флаг, `str`/`int`/`Path` — опция со значением;
-    значение по умолчанию делает опцию необязательной, его отсутствие —
-    обязательной;
-  - отдельное поле `supports_full` не нужно: наличие `full: bool = False` в
-    сигнатуре `create` само означает поддержку `--full`, а новая опция
-    добавляется простым добавлением параметра;
-  - `**kwargs` в action-методах запрещены: список допустимых опций должен быть
-    явным. Неизвестная опция или неверное значение — ошибка аргументов
-    (код `2`).
-- **`run(action, args, **options)`** — конкретный метод базового класса, а не
-  абстрактный: он находит обработчик в вычисленной карте и вызывает
-  `handler(args, **options)`. Ядро вызывает только `run()` и не заглядывает в
-  реализацию action-методов.
-- **Constructor injection**: `ModuleContext` создаёт ядро и передаёт в
-  конструктор модуля. Новый экземпляр модуля создаётся на каждый вызов
-  действия (один экземпляр — один `run()`); action-методы читают контекст через
-  `self.context`. Конструктор не выполняет тяжёлую работу и побочные эффекты —
-  только сохраняет контекст и при необходимости валидирует `module_config`.
-  Переиспользование одного экземпляра с подменой `context` запрещено.
-- **Метод `help(action=None)`** (необязательный): текст справки по модулю или
-  действию. По умолчанию ядро может построить справку из метаданных и сигнатур
-  действий.
-- **`ModuleContext`**: неизменяемый контекст вызова — `config_path`,
-  `config_dir`, `backup_dir`, `month`, `datetime`, `dry_run`, `non_interactive`,
-  `orchestrated`, `privileged`, `lock_held`, `staging_dir` и секция
-  `[modules.<id>]` как отображение `module_config`. Глобальные флаги
-  (`dry_run`, `non_interactive`) находятся здесь, потому что нужны ядру до
-  вызова; опции конкретного действия (`full` и т.п.) — нет.
-- **`ModuleResult`**: `ok`, `skipped`, `summary`, `artifacts`, `exit_code`.
-  `ok = false` означает ошибку выполнения; `exit_code` используется для
-  одиночного вызова (`1` — ошибка выполнения, `2` — ошибка аргументов или
-  конфигурации модуля). В оркестрированном `create` любая ошибка модуля даёт
-  общий код `1`.
+### Exit codes and signals
 
-Пример модуля:
+- `0` — success;
+- `1` — module execution failure, unexpected exception, or any module failure
+  in orchestrated `backup-tools create`;
+- `2` — CLI usage, configuration, preflight, lock, or module-load error before
+  module work starts; direct module calls also propagate
+  `ModuleUsageError`, `ModuleConfigError`, and `ModulePreconditionError` as
+  `2`;
+- `doctor` returns `0` when all checks pass; if any check fails it returns `2`
+  when a check returned `2`, otherwise the first failure code;
+- signals map to `128 + signal`: `SIGHUP` → `129`, `SIGINT` → `130`,
+  `SIGTERM` → `143`. Signal exit codes take precedence.
+
+`files mount/umount/list/extract` do not take the shared backup lock and may
+run concurrently with backup creation or repacking.
+
+## 3. Core and module API
+
+### 3.1 Core responsibilities
+
+The core package `src/backup_tools/` owns:
+
+- CLI argument parsing, help text, and version output (`cli.py`);
+- configuration discovery, TOML parsing, and validation (`config.py`);
+- module discovery, API-version checks, and registry (`modules.py`);
+- public module API and action metadata (`api.py`);
+- preflight checks, the shared lock, staging directories, and cleanup
+  (`preflight.py`);
+- centralized sudo handling and password input (`privileges.py`);
+- in-process action invocation, signal translation, and orchestration
+  (`runner.py`);
+- logging and error types (`log.py`, `errors.py`).
+
+Core modules do not contain backup-specific logic. The core does not know
+whether a module is implemented in Python or calls external commands.
+
+### 3.2 Public module API
+
+`src/backup_tools/api.py` exports:
+
+- `API_VERSION = 1` — supported module API version;
+- `ActionSpec` — immutable action policy (`name`, `privileged`, `lock`);
+- `ActionOption` — parsed keyword-only option metadata (`name`, `param`,
+  `value_type`, `default`, `required`, `flag`);
+- `ModuleContext` — immutable per-invocation context;
+- `ModuleResult` — action result;
+- `BackupModule` — module base class;
+- `action` — decorator declaring an action method;
+- `action_options` — returns declared options for one action;
+- module exception classes: `ModuleUsageError`, `ModuleConfigError`,
+  `ModulePreconditionError`, `ModuleError`, `ModuleInterrupted`.
+
+#### Module metadata
+
+A module class declares:
 
 ```python
 class FilesModule(BackupModule):
+
     id = "files"
     version = "0.8.0"
+    api_version = 1
     description = "File-level system backup"
-
-    @action()
-    def check(self, args: Sequence[str]) -> ModuleResult:
-        ...
-
-    @action(privileged=True, lock=True)
-    def create(
-        self,
-        args: Sequence[str],
-        *,
-        full: bool = False,
-    ) -> ModuleResult:
-        if args:
-            raise ModuleUsageError("files create takes no positional arguments")
-        if full:
-            ...
-        if self.context.dry_run:
-            ...
-        return self._run_bash("create", args)
-
-    @action(privileged=True, lock=True)
-    def repack(self, args: Sequence[str]) -> ModuleResult:
-        ...
 ```
 
-Ядро проверяет `api_version` и имена действий, но не заглядывает во
-внутреннюю реализацию модуля. Общий lock и staging принадлежат ядру: модуль не
-захватывает и не удаляет lock, а пишет в `BACKUP_DIR/YYYY.MM/<module>/` через
-переданный staging и атомарную публикацию. Модуль не запрашивает пароль sudo
-самостоятельно; ядро заранее готовит привилегии для действий из
-`privileged_actions`.
+`api_version` is inherited from `BackupModule` and defaults to `API_VERSION`.
+The registry validates the identifier, reserved names, API version, non-empty
+version string, description type, and non-empty set of actions.
 
-```mermaid
-flowchart LR
-    CLI["backup-tools CLI (ядро)"] --> CFG["backup.toml"]
-    CLI --> REG["ModuleRegistry"]
-    CLI --> CORE["Core services:<br/>lock, staging, sudo,<br/>логи, коды возврата"]
-    CORE --> CTX["ModuleContext"]
-    REG -->|"v1: built-in provider<br/>позже: entry points"| FM["FilesModule<br/>(Python-обёртка)"]
-    REG --> IM["IncusModule<br/>(Python)"]
-    CTX -->|"constructor injection<br/>новый экземпляр на вызов"| FM
-    CTX --> IM
-    FM -->|"subprocess.Popen<br/>bash assets"| BASH["Bash files implementation:<br/>tar, zstd, GPG,<br/>SquashFS, LUKS2"]
-    IM -->|"Python + incus CLI/API"| INCUS["Incus"]
-    FM --> RES["ModuleResult"]
-    IM --> RES
-    RES --> CLI
+#### Actions
+
+Only methods explicitly decorated with `@action(...)` become CLI actions.
+Methods defined only in base classes are not copied into subclasses. A module
+method can be decorated in any of these forms:
+
+```python
+@action
+@action()
+@action("list", privileged=True)
+@action(privileged=True, lock=True)
 ```
 
-### 3.3. Загрузка и активация модулей
+- The default action name is the method name with `_` replaced by `-`.
+- Explicit action names must match `[a-z][a-z0-9-]*`.
+- Duplicate action names in one class are rejected when the class is created.
+- `privileged=True` marks an action that needs sudo credentials.
+- `lock=True` marks an action that takes the shared backup lock.
+- `actions`, `privileged_actions`, and `lock_actions` are computed
+  automatically from decorators.
 
-- `backup.toml` остаётся единственным пользовательским конфигом. Секция
-  `[general].modules` задаёт включённые модули и порядок вызова.
-- В v1 официальные модули регистрируются встроенным провайдером реестра
-  (`files`, `incus`). Это не мешает позже добавить отдельный
-  `EntryPointModuleProvider`, который будет читать entry points из
-  `pyproject.toml` установленных пакетов.
-- Целевая группа entry points для будущего PyPI/раздельных пакетов:
-  `backup_tools.modules.v1`. Отдельные дистрибутивы смогут объявлять:
+An action method has the contract:
 
-  ```toml
-  [project.entry-points."backup_tools.modules.v1"]
-  files = "backup_tools_files:FilesModule"
-  incus = "backup_tools_incus:IncusModule"
-  ```
+```python
+@action(privileged=True, lock=True)
+def create(
+    self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+    """Create a backup."""
 
-  После этого ядру не потребуется менять API: реестр будет получать
-  классы модулей через тот же интерфейс.
-- Модуль, установленный, но не включённый в `[general].modules`, можно
-  вызвать явно: `backup-tools <module> create`.
-
-```mermaid
-flowchart TB
-    CFG["backup.toml<br/>[general].modules: files, incus"] --> REG["ModuleRegistry"]
-    REG -->|"v1: built-in provider"| BUILTIN["Официальные модули<br/>backup_tools_files<br/>backup_tools_incus"]
-    REG -.->|"будущее: entry points<br/>backup_tools.modules.v1"| EXTERNAL["Отдельные Python-пакеты<br/>backup-tools-files<br/>backup-tools-incus"]
-    BUILTIN --> INST["Классы BackupModule<br/>(метаданные + @action + run())"]
-    EXTERNAL --> INST
-    INST --> DISPATCH["Диспетчер ядра:<br/>проверить action и разобрать опции,<br/>подготовить lock/staging/sudo,<br/>создать экземпляр и вызвать run()"]
+    ...
 ```
 
-### 3.4. Вызовы и оркестрация
+- `self` is the module instance; the context is available as
+  `self.context`.
+- `args: Sequence[str]` receives positional CLI arguments.
+- Keyword-only parameters after `*` declare action options. Supported option
+  types are `bool` (flag), `str`, `int`, and `pathlib.Path`; `X | None` unions
+  with `None` resolve to `X`. A parameter with no default is required; a
+  default makes the option optional. Boolean defaults must be `bool` or `None`;
+  `str`, `int`, and `Path` defaults must match their type or be `None`.
+- Exactly one positional parameter (`args`) is required. `*varargs` and
+  `**kwargs` are rejected; all options must be explicit.
+- Action methods return a `ModuleResult`.
 
-Есть три режима вызова.
+`BackupModule.__init_subclass__` collects decorated methods and builds handler,
+metadata, and option maps. `BackupModule.run(action, args, **options)` validates
+unknown/missing options and dispatches to the method. The core invokes only
+`run()` and does not inspect module implementation details.
 
-1. **Один модуль напрямую**:
-   `backup-tools --dry-run files create --full`. Глобальные опции
-   (`--dry-run`) разбирает ядро и кладёт в `ModuleContext`; опции действия
-   (`--full`) ядро разбирает по сигнатуре метода и передаёт как keyword в
-   `run()`. Затем ядро готовит контекст, создаёт `FilesModule(context)` и
-   вызывает `run("create", [], full=True)`.
-2. **Оркестратор `backup-tools create`**: ядро берёт модули из
-   `[general].modules` в заданном порядке, один раз готовит lock/staging и
-   при необходимости sudo, затем для каждого модуля создаёт новый экземпляр с
-   контекстом и вызывает `run("create", [], ...)`. Опции действия передаются
-   только тем модулям, чей `create` объявляет соответствующий параметр.
-   `on_error` управляет продолжением после ошибки.
-3. **`doctor`**: ядро создаёт новый экземпляр модуля и вызывает
-   `run("check", [])` у включённых модулей (или у указанного модуля) без sudo
-   и без lock; `modules` только показывает метаданные из классов/реестра и не
-   выполняет действия.
+#### Context and result
 
-```mermaid
-sequenceDiagram
-    actor U as Пользователь
-    participant CLI as CLI ядра
-    participant REG as ModuleRegistry
-    participant CORE as Core services
-    participant M as FilesModule
-    participant B as Bash payload
+`ModuleContext` is a frozen dataclass with:
 
-    U->>CLI: backup-tools files create --full
-    CLI->>REG: resolve("files")
-    REG-->>CLI: класс FilesModule (метаданные, @action, run)
-    CLI->>CLI: validate action и разобрать опции по сигнатуре
-    CLI->>CORE: preflight, lock, staging, sudo
-    CORE-->>CLI: ModuleContext(dry_run, privileged, ...)
-    CLI->>M: FilesModule(context)
-    CLI->>M: run("create", [], full=True)
-    M->>M: dispatch -> self.create(args, full=True)
-    M->>B: subprocess(["bash", script, "create"], env)
-    B-->>M: exit code и вывод
-    M-->>CLI: ModuleResult(ok, exit_code, summary)
-    CLI->>CORE: cleanup staging, lock, sudo
-    CLI-->>U: exit code
-```
+- `config_path`, `config_dir`, `backup_dir`, `month`, `datetime`;
+- `dry_run`, `non_interactive`, `orchestrated`, `privileged`, `lock_held`;
+- `staging_dir: Path | None`;
+- `module_config: Mapping[str, Any]` — the module's
+  `[modules.<id>]` TOML section, passed as a read-only mapping; the core
+  deep-copies nested data for each invocation.
 
-```mermaid
-sequenceDiagram
-    actor U as Пользователь
-    participant CORE as backup-tools create
-    participant F as FilesModule
-    participant I as IncusModule
+`ModuleResult` has:
 
-    U->>CORE: backup-tools create
-    CORE->>CORE: resolve modules из backup.toml
-    CORE->>CORE: lock + staging + sudo (один раз)
-    CORE->>F: FilesModule(context).run("create", [], ...)
-    F-->>CORE: ModuleResult
-    alt on_error = "stop" и ошибка
-        CORE->>CORE: остановить цикл
-    else continue или успех
-        CORE->>I: IncusModule(context).run("create", [])
-        I-->>CORE: ModuleResult
-    end
-    CORE->>CORE: cleanup + summary
-    CORE-->>U: 0 или 1
-```
+- `ok: bool = True`;
+- `skipped: bool = False`;
+- `summary: str = ""`;
+- `artifacts: list[str]`;
+- `exit_code: int = 0`.
 
-При ошибке модуля в одиночном режиме ядро сохраняет его код возврата
-(например, `2` для ошибки аргументов/конфигурации/предусловий модуля), а в
-оркестрированном `create` преобразует любую ошибку модуля в общий код `1`.
-Сигналы `SIGHUP`/`SIGINT`/`SIGTERM` дают `129`/`130`/`143` и прерывают
-выполнение. `doctor` возвращает `0`, если все проверки прошли; при ошибках —
-`2`, если хотя бы одна проверка вернула `2`, иначе первый код ошибки; код
-сигнала имеет приоритет.
+`effective_exit_code()` returns `exit_code` (normalized to `1` when `not ok`
+and the code is `0`). The core normalizes a failed result with `exit_code = 0`
+to `1` at the invocation boundary.
 
-### 3.5. Официальные модули и не-Python реализации
+`BackupModule.help(action=None)` generates basic help from metadata,
+docstrings, and declared options. A module may override `help()` to provide
+custom text (for example, `FilesModule` delegates to the Bash payload's help).
 
-- `files` — Python-класс `FilesModule`, который оборачивает существующую
-  Bash-реализацию:
-  - инкрементальные tar-цепочки, zstd, манифест;
-  - опциональное шифрование и проверка (раздел 6);
-  - `repack`, `mount`, `umount`, `list`, `extract`;
-  - пользовательские include/exclude списки.
-  Класс строит окружение для Bash из `ModuleContext`, вызывает
-  `subprocess` и преобразует код возврата/вывод в `ModuleResult`. Переменные
-  `BACKUP_TOOLS_*` и временные файлы для Bash — внутренний контракт
-  Python-обёртки и её Bash-ассетов, а не контракт ядра: ядро про Bash и его
-  переменные окружения не знает.
-- `incus` — Python-класс `IncusModule`:
-  - экспорт инстансов, профилей, сетей и баз через Incus API/CLI;
-  - по умолчанию без шифрования;
-  - не требует `jq` (JSON обрабатывается средствами Python);
-  - `incus` остаётся необязательной зависимостью пакета.
-- Для не-Python модулей предусмотрен опциональный адаптер `ProcessModule`,
-  реализующий тот же `BackupModule`: он сам запускает внешний процесс и
-  инкапсулирует любой внутренний протокол (JSON, env, файлы). Он может быть
-  добавлен позже; официальным модулям v1 этот адаптер не нужен. Ядро не знает
-  об этом протоколе и не заставляет все модули быть процессами.
+#### Lifecycle
 
-### 3.6. Ошибки и изоляция модулей
+The core creates a fresh module instance for every action invocation:
+`module_cls(context)`. The constructor stores the context and may validate
+`module_config` (raising `ModuleConfigError`); it performs no heavy work or
+side effects. The core then calls `instance.run(action, args, **options)`.
+Reusing one instance with a different context is not supported.
 
-В v1 модули выполняются **в процессе ядра**. Это осознанный выбор для
-официальных модулей: ядро — единственный доверенный загрузчик, API вызывает
-Python-методы напрямую, а `files` и `incus` основное время ждут внешние
-процессы (`tar`, `zstd`, `gpg`, `cryptsetup`, `incus`), поэтому GIL не мешает.
-Вызов внешних процессов освобождает GIL; при будущем параллельном запуске
-модулей тяжёлые pure-Python вычисления можно будет вынести в отдельный процесс
-через опциональный `ProcessModule` без изменения API ядра.
+`ModuleContext.orchestrated` is `True` only for `backup-tools create`;
+`backup-tools create` passes `full` only to modules whose `create` action
+declares it.
 
-Ошибки модулей выражаются типизированными исключениями API:
+### 3.3 Registry and module loading
 
-- `ModuleUsageError` — неверные аргументы/опции действия; код `2`;
-- `ModuleConfigError` — неверная секция `[modules.<id>]`; код `2`;
-- `ModulePreconditionError` — не выполнены предусловия модуля; код `2`
-  (в одиночном вызове) или `1` в оркестрированном `create`;
-- `ModuleError` — ошибка выполнения; код `1`;
-- `ModuleInterrupted(signum)` — прерывание сигналом; код `128 + signum`.
+`ModuleRegistry` loads module classes through `ModuleProvider` implementations:
 
-Ядро перехватывает эти исключения и не завершается traceback'ом; для
-неожиданных исключений выводится понятная ошибка и код `1` (подробности — в
-отладочном режиме). Ошибки конфигурации/аргументов/блокировки/preflight,
-которые ядро обнаруживает до запуска модуля, всегда дают код `2`. В
-оркестрированном `create` ошибка любого модуля даёт общий код `1`; `on_error`
-определяет, продолжать ли остальные модули.
+- `BuiltinModuleProvider` loads the bundled official modules:
+  - `files` from `src/modules/files/backup_tools_files.py`;
+  - `incus` from `src/modules/incus/backup_tools_incus.py`.
+- `PythonDirectoryProvider` loads `*.py` files from a directory (used by
+  development/tests via `BACKUP_TOOLS_MODULES_DIR`).
 
-## 4. Конфигурация
+Each loaded Python file is inspected for `BackupModule` subclasses defined in
+that file. Validation errors are collected and reported by `modules`,
+`doctor`, or the CLI instead of silently ignoring broken modules. The
+`ModuleProvider` interface is the extension point for alternative module
+sources; the current implementation uses the built-in and directory providers
+only.
 
-TOML, один основной файл конфигурации (метаданные модулей в TOML больше не
-описываются — они находятся в Python-классах):
+### 3.4 Invocation modes and orchestration
 
-- установленный пакет: `/etc/backup-tools/backup.toml`;
-- запуск из исходников: `src/backup.toml`;
-- явный путь: `--config=PATH` (или `--config PATH`) или `BACKUP_CONFIG`.
+There are three main modes:
 
-Пример:
+1. **Direct module action** —
+   `backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]`.
+   The core resolves the module, parses action options, loads configuration,
+   runs preflight where required, prepares lock/staging/sudo according to the
+   action flags, constructs `ModuleContext`, and invokes the action in-process.
+2. **Orchestrated `create`** — `backup-tools [GLOBAL OPTIONS] create [--full]`.
+   The core resolves all IDs in `[general].modules` in order, checks that each
+   exists and has a `create` action, acquires the shared lock and staging
+   directory once, prepares sudo on demand for privileged `create` actions, and
+   invokes each module with `orchestrated=True`. `on_error = "continue"`
+   continues after failures; `stop` stops at the first failed module. Any
+   non-signal module failure makes the overall command exit `1`.
+3. **`doctor`** — loads configuration, resolves enabled modules or the named
+   module, and invokes the `check` action without sudo or lock. Missing
+   `check` actions are reported as failures. `modules` only reads registry
+   metadata and optional configuration status; it does not invoke actions.
+
+### 3.5 Errors and isolation
+
+Expected module errors are represented by API exceptions:
+
+| Exception | Meaning | Direct action exit |
+|---|---|---|
+| `ModuleUsageError` | invalid action arguments/options | `2` |
+| `ModuleConfigError` | invalid `[modules.<id>]` configuration | `2` |
+| `ModulePreconditionError` | required precondition not met | `2` |
+| `ModuleError` | execution failure | `1` |
+| `ModuleInterrupted(signum)` | interrupted by signal | `128 + signum` |
+
+Unexpected exceptions are logged with the exception type/message; a traceback
+is printed when `BACKUP_TOOLS_DEBUG` or `BACKUP_DEBUG` is set to a value other
+than empty, `0`, or `false`/`False`. In orchestrated `create`, non-signal
+module failures are converted to overall exit code `1`; signal exit codes are
+preserved. Modules execute in-process with the core. The core handles signal
+installation/restoration and cleanup at the invocation boundary.
+
+### 3.6 Official modules
+
+#### `files`
+
+`src/modules/files/backup_tools_files.py` defines `FilesModule`, which
+validates its `[modules.files]` section and invokes the Bash entry point
+`src/modules/files/bin/files` with a private environment and response-file
+protocol. The Bash payload sources helpers from `src/modules/files/lib/`:
+
+- `common.sh` — shared helpers, configuration, logging, GPG/tar/zstd utilities;
+- `check.sh` — dependency, list, GPG, and keyring checks;
+- `create.sh` — full/incremental monthly tar/zstd/GPG archives and manifest;
+- `repack.sh` — validation and SquashFS/LUKS2 repacking;
+- `image.sh` — `mount`, `umount`, `list`, `extract` for repacked images.
+
+Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
+`verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,
+`exclude_list`, `zstd_level`, `threads`, `gpg_recipients`, and `gpg_home`.
+Unknown keys and invalid types are rejected by `validate_files_config()`.
+
+Actions:
+
+- `check` (no privileged/lock flags);
+- `create` (`privileged=True`, `lock=True`, option `full`);
+- `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`);
+- `mount` (`privileged=True`, image + mountpoint or named options);
+- `umount` (`privileged=True`, mountpoint or `--mountpoint=`);
+- `list` (`privileged=True`, image or `--image=`; implemented by
+  `list_images` with `@action("list", privileged=True)`);
+- `extract` (`privileged=True`, image + destination or named options).
+
+The Python wrapper passes context values (backup directory, month, datetime,
+dry-run/non-interactive/orchestrated/privileged/lock-held flags, staging
+directory) and module configuration to the Bash payload using
+`BACKUP_TOOLS_*` environment variables. The Bash payload writes a JSON
+response used by the wrapper to construct `ModuleResult`. These environment
+variables and the response file are private to the wrapper/payload pair, not
+part of the core module API.
+
+#### `incus`
+
+`src/modules/incus/backup_tools_incus.py` defines `IncusModule` and the
+`IncusBackup` helper. It requires the optional `incus` command plus `tar` and
+`zstd`; it does not require `jq`. `[modules.incus]` accepts only `zstd_level`
+(default `10`) and `threads` (default `0`, meaning automatic), both non-negative
+integers.
+
+Actions:
+
+- `check` — verifies `incus`, `tar`, and `zstd` availability and configuration;
+- `create` (`lock=True`, no sudo requirement) — exports:
+  - instances via `incus list` and `incus export --instance-only` to
+    `containers/<name>_<datetime>.tar.gz`;
+  - profiles and networks via the Incus query API/CLI, stored as JSON and
+    packed into `profiles_<datetime>.tar.zst` and
+    `networks_<datetime>.tar.zst`;
+  - global and local databases via `incus admin sql ... .dump`, packed into
+    `database_<datetime>.tar.zst`.
+
+If `incus` is not installed, `create` fails in direct invocation; in
+orchestrated `backup-tools create` it returns a skipped successful result.
+Incus backups are unencrypted in this version.
+
+## 4. Configuration
+
+Configuration is one TOML file. Discovery order:
+
+1. `--config=PATH` (or `--config PATH`) — explicit path;
+2. `BACKUP_CONFIG` environment variable — explicit path;
+3. `backup.toml` next to the launcher/source tree (`src/backup.toml`);
+4. `/etc/backup-tools/backup.toml` — installed package path.
+
+For tests, `BACKUP_SYSTEM_CONFIG` overrides the system configuration path.
+Explicit paths must exist; source and system paths are probed in order. Missing
+configuration for commands that need it is a configuration error (exit `2`).
+
+Top-level sections are `[general]` and `[modules]`. Unknown top-level keys,
+unknown `[general]` keys, unknown module sections for a module, invalid types,
+duplicate module IDs, reserved IDs, and invalid `on_error` values are rejected.
+
+`[general]` keys:
+
+- `backup_dir` — required non-empty string; relative paths resolve against the
+  directory containing the configuration file;
+- `min_free_mb` — minimum free space on the backup filesystem before a backup
+  (default `1024`, non-negative integer);
+- `modules` — enabled modules in execution order (default `["files"]`, list of
+  valid non-reserved module IDs);
+- `on_error` — `"continue"` (default) or `"stop"`.
+
+Example:
 
 ```toml
 [general]
 backup_dir = "/mnt/backup"
 min_free_mb = 2048
-modules = ["files", "incus"]
-on_error = "continue"   # continue | stop
+modules = ["files"]
+on_error = "continue"
 
 [modules.files]
-include_list = "include_list.txt"
-exclude_list = "exclude_list.txt"
-encryption = "gpg"          # gpg | none
-verify = "auto"             # auto | always | never
-gpg_recipients = ["Backup Key <backup@localhost>"]
-# gpg_home = "/etc/backup-tools/gnupg"
+include_list = "/etc/backup-tools/include_list.txt"
+exclude_list = "/etc/backup-tools/exclude_list.txt"
+encryption = "gpg"
+verify = "auto"
+gpg_recipients = ["Backup Key <backup@example.org>"]
 zstd_level = 19
+threads = 0
+
+[modules.incus]
+zstd_level = 10
 threads = 0
 ```
 
-Правила:
+Each module receives only its own `[modules.<id>]` mapping and validates its
+keys/types in its constructor. Relative paths inside a module section resolve
+against the configuration directory. The package ships a generic
+`src/backup.toml` without personal paths or lists.
 
-- `[general].modules` задаёт одновременно включённые модули и порядок их
-  запуска. По умолчанию — `["files"]`.
-- Секция `[modules.<id>]` передаётся классу модуля как отображение
-  `context.module_config`; модуль сам проверяет свои ключи и типы.
-- Установленный, но не включённый модуль можно запустить явно:
-  `backup-tools <module> create`.
-- Относительные пути в секции модуля считаются от каталога конфигурации.
-- `on_error = "continue"` — продолжать остальные модули после ошибки,
-  вернуть ненулевой код и показать сводку.
-- `on_error = "stop"` — остановиться на первой ошибке.
-- Коды возврата: `0` — успех; `1` — ошибка одного или нескольких модулей;
-  `2` — ошибка конфигурации/аргументов/предусловий/блокировки до запуска.
-- Порядок модулей не заменяет корректное исключение файлов БД из `files`;
-  это ответственность списков include/exclude.
+## 5. Privileges, lock, staging, and service mode
 
-## 5. Привилегии и сервисный режим
+### Privileges
 
-- Ручной режим: `backup-tools` запускается пользователем; ядро при
-  необходимости один раз запрашивает sudo. Модули не запрашивают пароль
-  самостоятельно. Интерактивный прогресс показывается только в TTY.
-- Автоматический режим: systemd `backup-tools.service` + `backup-tools.timer`,
-  отключённые по умолчанию. Запуск без пароля, логи в journald, прогресс-строка
-  отключена (этапы и сводка пишутся в лог).
-- Автоматическая настройка `NOPASSWD` sudoers не выполняется.
-- Права root нужны для чтения всей системы, LUKS2 и mount; отдельный
-  пользователь с capabilities не является принципиально менее
-  привилегированным для `files`. В v1 не делаем отдельный привилегированный
-  демон; оставляем абстракцию для возможного расширения позже.
-- Для сервисного режима можно указать отдельный GPG keyring.
+- In manual mode, the core prepares sudo once per invocation that has a
+  privileged action:
+  - as root, sudo is not prepared;
+  - if passwordless sudo already validates, it is used;
+  - with `--non-interactive`, a password prompt is an error;
+  - otherwise the core reads the sudo password from the terminal with echo
+    disabled (30-second input timeout), validates it via
+    `sudo --stdin --validate`, and starts a background refresher thread that
+    runs `sudo --non-interactive --validate` every 60 seconds while the module
+    runs.
+- Modules never prompt for a password and use non-interactive sudo (or direct
+  execution when already root).
+- `ModuleContext.privileged` and `lock_held` tell modules which resources the
+  core prepared.
+- Automatic `NOPASSWD` sudoers configuration is never performed.
 
-## 6. Шифрование, GPG и проверка (согласовано)
+### Shared lock and staging
 
-Решение: настройки GPG/шифрования не являются общими для всех модулей —
-они относятся к конкретному модулю. `incus` по умолчанию не шифрует.
-Общие вспомогательные функции GPG могут жить в ядре, но конфигурация —
-в секции модуля.
+- `BACKUP_DIR/.backup.lock` is acquired with a non-blocking exclusive `flock`.
+  A second backup or locked action fails before module work. The lock file is
+  unlinked on release.
+- Staging directories are created under `BACKUP_DIR` as `.tmp-backup-tools-*`
+  with mode `0700`. They are used for monthly staging and cleaned up in
+  `finally`; cleanup may fall back to sudo after privileged work.
+- Mutating actions declare `lock=True`; image operations (`files
+  mount/umount/list/extract`) do not take the lock. Direct module actions
+  create staging for `create`/`repack`; orchestrated `create` creates lock and
+  staging once for the whole run.
+- `repack` and `create` use staging and atomic publication patterns in the
+  Bash payload to avoid leaving partial final artifacts.
 
-Согласованная модель для `files`:
+### Logs and progress
 
-```toml
-[modules.files]
-encryption = "gpg"        # "gpg" | "none"; default — "gpg"
-verify = "auto"           # "auto" | "always" | "never"; default — "auto"
-gpg_recipients = [
-  "Backup Key <backup@example.org>",
-]
-gpg_home = "/path/to/gnupg"  # опционально; каталог keyring
-```
+- INFO logs go to stdout; WARN/ERROR logs go to stderr.
+- Log colors are used only on a TTY and are disabled by `NO_COLOR=1`.
+- Progress lines are shown only when stdout/stderr are terminals and
+  `--non-interactive` is not active.
+- `--non-interactive` disables password prompts and progress output.
+- `files` module dry-run reports planned work and changes nothing.
 
-### 6.1. `encryption = "gpg"`
+### Systemd units
 
-Поведение как сейчас:
+`packaging/systemd/backup-tools.service` and `backup-tools.timer` are installed
+by the package but not enabled by default:
 
-- tar-архивы шифруются GPG для всех `gpg_recipients`;
-- после перепаковки создаётся LUKS2-образ, ключ которого хранится в
-  GPG-зашифрованном key bundle;
-- для создания архива достаточно публичных ключей получателей;
-- `repack` всегда требует приватный ключ хотя бы одного получателя: без него
-  невозможно расшифровать исходные tar-архивы. Публичные ключи всех
-  получателей при этом нужны для шифрования нового key bundle;
-- для проверки расшифровкой, `mount`, `list`, `extract` (для LUKS-образа)
-  нужен приватный ключ хотя бы одного получателя;
-- без приватного ключа создание работает, а проверка расшифровкой
-  пропускается при `verify = "auto"`; `mount`/`list`/`extract` и `repack`
-  завершаются понятной ошибкой о необходимости приватного ключа.
-  `verify = "never"` не отменяет требование приватного ключа для `repack`:
-  он нужен для чтения исходной цепочки, а не только для проверки.
+- service: `Type=oneshot`,
+  `ExecStart=/usr/bin/backup-tools --non-interactive create`,
+  `Environment=NO_COLOR=1`, `Nice=10`, best-effort I/O scheduling, no timeout;
+- timer: daily (`OnCalendar=daily`), `RandomizedDelaySec=1h`,
+  `Persistent=true`.
 
-### 6.2. `encryption = "none"`
+In service mode root runs the service, so no sudo password is needed. If
+private GPG keys are not in root's default keyring, configure
+`[modules.files].gpg_home`.
 
-- tar-архивы: обычные `.tar.zst`, без GPG;
-- после перепаковки: обычный SquashFS-образ (`.squashfs.img`) без LUKS2,
-  key bundle и `.luks-header`;
-- проверка выполняется без GPG: `zstd --test`, SHA-256, проверка SquashFS;
-- `repack`, `mount`, `list`, `extract` не требуют GPG-ключей;
-- защита данных в этом режиме обеспечивается только файловой системой/диском,
-  на котором лежит `BACKUP_DIR`; это должно быть явно описано в документации.
-- Режим шифрования фиксируется для цепочки/месяца; смена режима требует новой
-  полной цепочки/нового месяца (модуль должен это проверять).
+## 6. Backup data, encryption, and verification
 
-### 6.3. `verify`
-
-- `auto` — если приватный ключ доступен, выполняется полная проверка
-  расшифровкой; если нет — для `gpg` проверка пропускается с предупреждением и
-  пометкой в манифесте, для `none` выполняется проверка без GPG.
-- `always` — требовать полную проверку; при отсутствии приватного ключа в
-  режиме `gpg` завершаться ошибкой.
-- `never` — не выполнять проверку после создания (создание и так проверяет
-  базовые предусловия).
-
-### 6.4. Приватный ключ
-
-GPG работает с keyring, а не с одиночным файлом ключа. Поэтому основная
-настройка — `gpg_home` (каталог GNUPGHOME). Если в keyring есть приватный ключ
-хотя бы одного получателя, доступны проверка/расшифровка/mount/repack.
-Поддержку отдельного файла секретного ключа можно добавить только если она
-реально нужна: это потребует импорта во временный keyring и отдельной
-обработки passphrase/gpg-agent.
-
-## 7. Пакет и раскладка
-
-Основная поставка v1 — системный пакет Arch/AUR `backup-tools`, содержащий
-Python-ядро и официальные модули `files` и `incus`. Системные зависимости
-(`tar`, `zstd`, `gnupg`, `cryptsetup`, `squashfs-tools`, `sudo` и т.д.),
-systemd units и `/etc/backup-tools/backup.toml` остаются ответственностью
-системного пакета. `incus` — необязательная зависимость для модуля `incus`.
-
-Целевая Python-структура для будущего разделения и PyPI:
+### Directory layout
 
 ```text
-backup_tools            # ядро и API
-backup_tools_files      # FilesModule + Bash-ассеты
-backup_tools_incus      # IncusModule
+BACKUP_DIR/
+  YYYY.MM/
+    files/
+      manifest.txt
+      backup_files_YYYY.MM.snar
+      backup_files_<date-time>_full.tar.zst[.gpg]
+      backup_files_<date-time>_inc.tar.zst[.gpg]
+      backup_files_<date-time>_full.squashfs.luks.img   # gpg mode after repack
+      backup_files_<date-time>.luks-key.gpg             # gpg mode after repack
+      backup_files_<date-time>.luks-header              # gpg mode after repack
+      backup_files_<date-time>_full.squashfs.img        # none mode after repack
+    incus/
+      containers/<name>_<date-time>.tar.gz
+      profiles_<date-time>.tar.zst
+      networks_<date-time>.tar.zst
+      database_<date-time>.tar.zst
 ```
 
-Будущие дистрибутивы:
+`files` chains are monthly: `.snar` tracks incremental state, `manifest.txt`
+starts with `# encryption` and `# verified` metadata rows, and lists archive
+or image rows with filename, creation time, size, and SHA-256. After successful
+repacking, source tar archives and `.snar` are deleted; on failure the existing
+chain and manifest remain intact. Incus backups are stored separately under
+`YYYY.MM/incus/`.
+
+### `files` encryption modes
+
+Settings live in `[modules.files]`:
+
+| Mode | Tar archives | Repacked image | Repack/mount/list/extract |
+|---|---|---|---|
+| `encryption = "gpg"` | `.tar.zst.gpg`, encrypted for all `gpg_recipients` | `*_full.squashfs.luks.img` + `*.luks-key.gpg` + `*.luks-header` | Require private key of at least one recipient; archives can be created with public keys only if verification is skipped |
+| `encryption = "none"` | plain `.tar.zst` | plain `*_full.squashfs.img` | No GPG, LUKS2, or key bundle |
+
+The encryption mode is fixed for a monthly chain/image; switching requires a
+new chain (`--full`) or a new month. Plain mode provides no encryption or
+integrity protection beyond the filesystem/disk holding `BACKUP_DIR`.
+
+### `verify` policies
+
+- `auto` (default): in `gpg` mode, verify when a private recipient key is
+  available; otherwise skip verification with a warning and record
+  `# verified false` in the manifest. In `none` mode, always verify.
+- `always`: require a private recipient key in `gpg` mode and perform full
+  verification; fail preflight if no private key is available.
+- `never`: skip post-creation verification and record `# verified false`. In
+  `gpg` mode, `repack` still requires a private recipient key because it must
+  decrypt the source tar archives.
+
+`gpg_home` selects an optional `GNUPGHOME` directory for verification,
+decryption, repacking, and image access. Public keys are sufficient to create
+archives; a private key of at least one recipient is needed for verification
+by decryption, repacking, and encrypted image operations. `mount`, `list`, and
+`extract` of an encrypted LUKS image require the matching private key and
+`cryptsetup`; plain images require neither GPG keys nor LUKS2 tools.
+
+## 7. Packaging and source layout
+
+### Source layout
 
 ```text
-backup-tools            # ядро
-backup-tools-files      # зависит от backup-tools, регистрирует entry point files
-backup-tools-incus      # зависит от backup-tools, регистрирует entry point incus
-```
-
-PyPI-поставка сейчас не реализуется. На этапе упаковки для неё будут
-добавлены `pyproject.toml`, `[project.scripts]` и entry points группы
-`backup_tools.modules.v1`; реестр ядра уже проектируется с интерфейсом
-провайдера (встроенный сейчас, entry-point loader позже), чтобы это не
-потребовало переписывать API модулей. Поиск конфигурации вынесен в отдельный
-resolver ядра (`--config`, `BACKUP_CONFIG`, системный путь, путь из
-исходников), поэтому добавление пользовательского пути для pip-установки
-позже не затронет API модулей. Системный `/etc`, systemd units и права
-доступа остаются ответственностью дистрибутивного пакета, а не требованием
-ядра.
-
-Текущая раскладка исходников:
-
-```text
-src/backup-tools             лаунчер (добавляет src/ в sys.path)
-src/backup.toml              пример конфигурации для запуска из исходников
-src/backup_tools/            Python-ядро и plugin API (пакет backup_tools)
-src/modules/files/           FilesModule + Bash payload
+src/backup-tools             executable Python launcher
+src/backup.toml              generic source-tree configuration
+src/backup_tools/            Python core package (backup_tools)
+src/modules/files/           FilesModule + Bash payload (bin/files, lib/*.sh)
 src/modules/incus/           IncusModule (Python)
+docs/                        help, architecture, coding style
+tests/run_tests.sh           integration and Python API test suite
+packaging/arch/PKGBUILD      Arch package recipe
+packaging/systemd/           backup-tools.service, backup-tools.timer
 ```
 
-Пакет `backup_tools` лежит непосредственно в `src/` (и в
-`/usr/lib/backup-tools/` после установки), без отдельного каталога `core/`;
-это соответствует будущему Python-пакету `backup_tools` и упрощает установку.
+The source-tree launcher adds its own directory to `sys.path`, so
+`src/backup-tools` and the installed `/usr/lib/backup-tools/backup-tools` use
+the same core package layout (`backup_tools` next to the launcher, modules under
+`modules/`).
 
-Публичные пути установленного системного пакета:
+### Installed package layout
 
-```text
-/usr/bin/backup-tools
-/usr/lib/backup-tools/backup_tools/...
-/usr/lib/backup-tools/modules/files/backup_tools_files.py
-/usr/lib/backup-tools/modules/files/bin/files
-/usr/lib/backup-tools/modules/files/lib/*.sh
-/usr/lib/backup-tools/modules/incus/backup_tools_incus.py
-/etc/backup-tools/backup.toml
-/usr/share/doc/backup-tools/...
-/usr/share/licenses/backup-tools/LICENSE
-```
+| Purpose | Path |
+|---|---|
+| Public command | `/usr/bin/backup-tools` (symlink to the launcher) |
+| Launcher and core | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
+| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Configuration | `/etc/backup-tools/backup.toml` |
+| Systemd units (not enabled) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
+| Help documentation | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
+| License | `/usr/share/licenses/backup-tools/LICENSE` |
 
-## 8. План работ
+`packaging/arch/PKGBUILD` builds the package from the committed repository
+HEAD (`git+file://${startdir}/../..`) and installs the launcher, all core
+Python files, module wrappers/payloads, generic configuration, systemd units,
+help files, and license. Python is a runtime dependency; `incus` is an optional
+dependency. Core and module code use only the Python standard library.
 
-### Этап 0. Зафиксировать архитектуру
-- [x] Согласовать CLI, конфигурацию, Python plugin API, привилегии,
-  упаковку и порядок работ.
-- [x] Подтвердить модель шифрования/GPG/проверки (раздел 6).
-- [x] Утвердить новую архитектуру модулей: Python-контракт, декоратор
-  `@action` без префикса `action_`, политика `ActionSpec`, опции действия по
-  сигнатуре метода, constructor injection `ModuleContext`, новый экземпляр
-  модуля на вызов, `ModuleResult`, опциональный `ProcessModule`, без
-  `module.toml` и request/response JSON в ядре (раздел 3).
-- [x] Зафиксировать план в этом документе.
+Runtime external tools depend on the module:
 
-### Этап 1. Ядро и Python plugin API
-- [x] Прототип Python-ядра: CLI, TOML-конфигурация, lock, staging,
-  sudo/привилегии, коды возврата, логи/прогресс, service mode.
-- [x] API `BackupModule`/`ModuleContext`/`ModuleResult`, декоратор `@action`,
-  вычисление метаданных действий и типизированные исключения.
-- [x] Реестр модулей с built-in провайдером и заделом на entry-point
-  провайдер для будущего PyPI.
-- [x] Перевод `create`, прямых вызовов, `doctor`, `modules` и help на
-  Python-классы, constructor injection и `run(action, args, **options)` с
-  разбором опций по сигнатурам action-методов.
-- [x] Удалить `module.toml`, `BACKUP_TOOLS_REQUEST`/`RESPONSE` и плоские
-  `BACKUP_TOOLS_MODULE_CFG_*` из контракта ядра.
-- [x] Юнит- и интеграционные тесты нового контракта ядра.
+- `files` (`gpg` mode): `bash`, `coreutils`, `util-linux`, `tar`, `zstd`,
+  `gnupg`, `sudo`, `gawk`, `findutils`, `squashfs-tools`, `cryptsetup`;
+- `files` (`none` mode): same without GPG/cryptsetup for plain workflows, as
+  reported by `files check`;
+- `incus`: `incus`, `tar`, `zstd`.
 
-### Этап 2. Модуль `files`
-- [x] Bash-реализация: файловый бэкап, «system» → «files», tar/zstd/GPG,
-  SquashFS/LUKS2, шифрование и проверка, команды
-  `create/repack/mount/umount/list/extract`.
-- [x] Сохранены поведение очистки, метаданные и адаптированные
-  интеграционные тесты.
-- [x] Личные списки не входят в исходники и пакет.
-- [x] Python-обёртка `backup_tools_files:FilesModule` поверх Bash-ассетов;
-  передача `ModuleContext` в окружение Bash и преобразование результата в
-  `ModuleResult`.
+### CI
 
-### Этап 3. Модуль `incus`
-- [x] Python-реализация экспорта Incus без `jq`, `check`/`doctor` и тесты.
-- [x] Оформить `backup_tools_incus:IncusModule` с `@action`-методами,
-  `help()` и чтением `self.context`; сохранить существующую логику экспорта.
+`.github/workflows/ci.yml` runs on pushes and pull requests:
 
-### Этап 4. Привилегии и сервисный режим
-- [x] Централизованный запрос sudo в ядре.
-- [x] `--non-interactive` и отключение прогресса без TTY.
-- [x] Systemd unit/timer (отключённые по умолчанию).
-- [x] Документация по keyring и сервисному запуску.
-- [x] Адаптировать передачу `privileged`/`lock_held` через `ModuleContext`.
+- Bash syntax checks (`bash -n`) for launcher payload scripts and test suite;
+- Python syntax checks (`compileall` for core/modules, `py_compile` for the
+  launcher);
+- ShellCheck (`--severity=error`, advisory with `continue-on-error: true`);
+- full integration test suite (`bash tests/run_tests.sh`);
+- Arch package build in `archlinux:latest` from committed HEAD and verification
+  of required package paths and forbidden legacy/personal files.
 
-### Этап 5. Упаковка, документация, CI
-- [x] Один PKGBUILD-прототип: ядро + `files` + `incus`.
-- [x] Обновить README и help EN/RU под CLI/конфигурацию 0.8.
-- [x] CI: тесты, синтаксис, сборка пакета, проверка состава.
-- [x] Проверить отсутствие личных списков и персональных путей в пакете.
-- [x] Обновить упаковку под Python-пакеты/обёртки модулей и документацию
-  под Python plugin API; `pyproject.toml`/PyPI отложить до отдельного этапа.
+## 8. Testing
 
-### Этап 6. Публикация
-- [x] Удалить `include_list.txt` / `exclude_list.txt` из рабочего дерева,
-  PKGBUILD, CI и документации, если они там остаются.
-- [x] Проверить `backup.toml`/примеры на личные значения.
-- [x] Убедиться, что локальные значения конфигурации не закоммичены.
-- [ ] Опубликовать GitHub, затем AUR. История git сохраняется по решению
-  пользователя.
-
-## 9. Решения по шифрованию и ключам (закрыто)
-
-1. `encryption = "gpg" | "none"` и `verify = "auto" | "always" | "never"`
-   согласованы.
-2. Default для `files`: `encryption = "gpg"`, `verify = "auto"`.
-3. Основная настройка приватного ключа — `gpg_home` (каталог GNUPGHOME);
-   отдельный `gpg_secret_key_file` в v1 не делается.
-4. `incus` в v1 не шифрует; архитектура позволит добавить модульное шифрование
-   позже.
-5. Приватный ключ не нужен для создания GPG-архива. `repack` всегда требует
-   приватный ключ хотя бы одного получателя, потому что расшифровывает
-   исходные tar-архивы; `verify = "never"` этого требования не отменяет.
-   `mount`/`list`/`extract` зашифрованного LUKS-образа также требуют приватный
-   ключ. При `verify = "auto"` отсутствие приватного ключа при создании
-   приводит к пропуску проверки с предупреждением, при `verify = "always"` —
-   к ошибке.
+`tests/run_tests.sh` is a self-contained Bash integration/API suite. It uses
+temporary directories for backup data and configuration, real `tar`, `zstd`,
+GnuPG, `cryptsetup`, and `squashfs-tools`, and local stubs for privileged
+commands (`sudo`, `mount`, `umount`) and `incus`. It exercises CLI parsing,
+module API validation, plugin loading, config validation, lock/staging
+behavior, `files` encryption/verification/repacking/image operations, `incus`
+export behavior, packaging expectations, and documentation/help regressions.

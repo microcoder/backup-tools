@@ -65,7 +65,7 @@ src/backup.toml              example/source-tree configuration
 src/backup_tools/            Python core package
 src/modules/files/           files module (Python wrapper + Bash payload)
 src/modules/incus/           incus module (Python)
-docs/                        help.md, help.ru.md, architecture.md
+docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           integration test suite
 packaging/arch/PKGBUILD      Arch Linux package recipe
 packaging/systemd/           service and timer units

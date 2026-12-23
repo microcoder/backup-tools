@@ -93,7 +93,7 @@ src/backup.toml              source-tree configuration
 src/backup_tools/            Python core package
 src/modules/files/           files module (Python wrapper + Bash payload)
 src/modules/incus/           incus module (Python)
-docs/                        help.md (EN), help.ru.md (RU), architecture.md
+docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           integration test suite
 packaging/arch/              Arch PKGBUILD
 packaging/systemd/           backup-tools.service, backup-tools.timer
@@ -318,7 +318,9 @@ Automatic `NOPASSWD` sudoers configuration is never performed.
 
 - [English help](docs/help.md)
 - [Русская справка](docs/help.ru.md)
-- [Architecture and plan (Russian)](docs/architecture.md)
+- [Architecture (English)](docs/architecture.md)
+- [Архитектура (русский)](docs/architecture.ru.md)
+- [Coding style (English)](docs/coding-style.md)
 
 The same help files are installed under `/usr/share/doc/backup-tools/`.
 

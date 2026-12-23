@@ -64,7 +64,7 @@ src/backup.toml              пример/конфигурация для исх
 src/backup_tools/            Python-ядро
 src/modules/files/           модуль files (Python-обёртка + Bash payload)
 src/modules/incus/           модуль incus (Python)
-docs/                        help.md, help.ru.md, architecture.md
+docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           набор интеграционных тестов
 packaging/arch/PKGBUILD      рецепт пакета Arch Linux
 packaging/systemd/           service и timer
