@@ -676,7 +676,7 @@ class IncusModule(BackupModule):
 def usage_text(action: str | None = None) -> str:
 
     if action == "check":
-        return """Usage: backup-tools incus check
+        return """Usage: backup-tools check incus
 
 Check that the dependencies required by the incus module are available.
 """
@@ -693,4 +693,6 @@ Global options (before incus):
 Configuration ([modules.incus] in backup.toml):
   zstd_level            zstd compression level (default: 10)
   threads               zstd threads, 0 = automatic (default: 0)
+
+Run module checks with the core command: backup-tools check incus
 """

@@ -64,7 +64,7 @@ cd src
 ./backup-tools --version
 ./backup-tools --help
 ./backup-tools modules
-./backup-tools doctor files
+./backup-tools check files
 ./backup-tools --dry-run files create
 ./backup-tools --config=/path/to/backup.toml --dry-run create
 ```

@@ -49,7 +49,7 @@ files.
 backup-tools --version
 backup-tools --help
 backup-tools modules
-backup-tools doctor
+backup-tools check
 backup-tools --dry-run create
 less /usr/share/doc/backup-tools/help.md
 less /usr/share/doc/backup-tools/help.ru.md
@@ -115,8 +115,8 @@ For tests or unusual setups, the mount point check can be disabled with
 
 A shared lock, `BACKUP_DIR/.backup.lock`, prevents concurrent `create` and
 `repack` operations across all modules. `backup-tools files
-mount/umount/list/extract` and `doctor`/`check` do not take the lock and may
-run while backups or repacking are in progress.
+mount/umount/list/extract` and `backup-tools check` do not take the lock and
+may run while backups or repacking are in progress.
 
 ## Encryption, GPG keys, and verification
 
@@ -170,7 +170,7 @@ starting a new full chain (`--full`) or using a new month.
   always runs without GPG and records `true`.
 - `always` — require a private recipient key in `gpg` mode and perform full
   verification. Without a private key, `create` fails preflight with exit 2
-  and `files check` reports an error.
+  and `backup-tools check files` reports an error.
 - `never` — skip verification after creation and record `# verified	false`.
   In `gpg` mode `verify = "never"` does **not** remove the requirement for a
   private key during `repack`: repacking must decrypt the source tar archives
@@ -182,11 +182,11 @@ new key bundle decryption/mount verification is skipped (the LUKS key is still
 tested against the image). In `none` mode `verify = "never"` skips the
 SquashFS verification step.
 
-`doctor` / `backup-tools files check` verifies dependencies, include/exclude
-lists, configured recipients, and the keyring. With `verify = "never"` in `gpg`
-mode it passes without a private key and warns that verification and encrypted
-image access are unavailable. With `verify = "always"` a missing private key is
-an error.
+`backup-tools check files` runs the module's `check` action and verifies
+dependencies, include/exclude lists, configured recipients, and the keyring.
+With `verify = "never"` in `gpg` mode it passes without a private key and warns
+that verification and encrypted image access are unavailable. With
+`verify = "always"` a missing private key is an error.
 
 ### Private-key keyring
 
@@ -360,14 +360,19 @@ Core commands (built into the core, not modules):
 |---|---|
 | `backup-tools create [--full]` | Run enabled modules from `[general].modules` in order |
 | `backup-tools modules [info MODULE]` | List installed modules or show metadata and enabled state for one module |
-| `backup-tools doctor [MODULE]` | Run the module's `check` action for enabled modules or one module |
+| `backup-tools check [MODULE]` | Run the module's `check` action for enabled modules or one module |
 | `backup-tools help [MODULE [ACTION]]` | Show core, module, or action help |
 | `backup-tools version`, `--version`, `-v` | Show the core version (`0.8.0`) |
+
+`backup-tools doctor` is a hidden deprecated alias for `backup-tools check`; it
+prints a warning to stderr. Module `check` actions are invoked only through
+the core command `backup-tools check [MODULE]`: direct module invocation and
+help for `check` are rejected, and module help/`modules info` omit it from
+listed actions.
 
 Module commands:
 
 ```bash
-backup-tools files check
 backup-tools files create [--full]
 backup-tools --dry-run files create [--full]
 backup-tools files repack [DIRECTORY]
@@ -378,7 +383,6 @@ backup-tools files extract IMAGE DEST
 backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
 backup-tools files extract --image=IMAGE --destination=DEST
 
-backup-tools incus check
 backup-tools incus create
 backup-tools --dry-run incus create
 ```
@@ -411,9 +415,9 @@ Exit codes:
 - `2` — configuration/argument/precondition/lock/module-load error before
   module execution, or a direct module action raising `ModuleUsageError`,
   `ModuleConfigError`, or `ModulePreconditionError`;
-- `doctor` exits 0 when all checks pass; if any check fails it exits 2 when a
-  failed check returned 2, otherwise with the first failure code; signal exit
-  codes take precedence.
+- `backup-tools check` exits 0 when all checks pass; if any check fails it
+  exits 2 when a failed check returned 2, otherwise with the first failure
+  code; signal exit codes take precedence.
 
 `backup-tools help MODULE BADACTION` and `backup-tools MODULE help BADACTION`
 validate the action in the core and exit 2 for unknown actions.
@@ -428,7 +432,8 @@ with `_` replaced by `-` (an explicit name is possible with
 `@action("name")`). `@action(privileged=True, lock=True)` sets per-action
 policy, and `actions`, `privileged_actions`, and `lock_actions` are computed
 automatically. Module IDs match `[a-z][a-z0-9-]*`; `create`, `modules`,
-`doctor`, `help`, and `version` are reserved.
+`check`, `doctor`, `help`, and `version` are reserved (`doctor` remains
+reserved while the deprecated alias exists).
 
 An action method has the shape `(self, args, *, option: type = default)`.
 `args` receives positional arguments; keyword-only parameters are action
@@ -843,21 +848,22 @@ incus import containers/<name>_<date-time>.tar.gz <new-name>
 backup-tools modules
 backup-tools modules info files
 
-# Check enabled modules (all checks are local and do not require sudo):
-backup-tools doctor
-backup-tools doctor files
-backup-tools incus check
-
-# Verify modules directly:
-backup-tools files check
+# Check enabled modules or one module (local, no sudo required):
+backup-tools check
+backup-tools check files
+backup-tools check incus
 ```
 
-`doctor` runs each module's `check` action and prints a summary; it exits 0 if
-all checks pass, 2 if any failed check returned 2, otherwise with the first
-failure code (signal exit codes take precedence). `files check` checks required
-commands, include/exclude lists, encryption settings, recipient keys, and the
-optional `gpg_home` directory. `incus check` checks `incus`, `tar`, and `zstd`.
-`backup-tools doctor MODULE` checks one module even if it is not enabled.
+`backup-tools check` runs each module's `check` action and prints a summary; it
+exits 0 if all checks pass, 2 if any failed check returned 2, otherwise with
+the first failure code (signal exit codes take precedence). Module `check`
+actions are not available as direct module CLI actions; use
+`backup-tools check MODULE`, which checks one module even if it is not enabled.
+The `files` module's `check` action verifies required commands, include/exclude
+lists, encryption settings, recipient keys, and the optional `gpg_home`
+directory. The `incus` module's `check` action verifies `incus`, `tar`, and
+`zstd`. `backup-tools doctor` is a hidden deprecated alias for
+`backup-tools check` and prints a warning to stderr.
 
 ## License
 

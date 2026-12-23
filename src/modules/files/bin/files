@@ -22,7 +22,7 @@ files_usage() {
     case "$action" in
         check)
             cat <<'EOF'
-Usage: backup-tools files check
+Usage: backup-tools check files
 
 Check dependencies, include/exclude lists, encryption settings and GPG keys
 for the files module.
@@ -55,7 +55,6 @@ EOF
 Usage: backup-tools files ACTION [ARGS...]
 
 Actions:
-  check                 Check module dependencies and configuration
   create [--full]       Create a full/incremental files archive
   repack [DIRECTORY]    Repack a monthly tar chain into a SquashFS image
   mount IMAGE MOUNTPOINT
@@ -65,6 +64,7 @@ Actions:
   extract IMAGE DEST    Extract an image into an empty directory
 
 Configuration is read from [modules.files] in backup.toml.
+Run module checks with the core command: backup-tools check files
 EOF
             ;;
     esac

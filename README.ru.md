@@ -30,7 +30,8 @@ GPG key bundle либо в обычный SquashFS-образ.
   `@action`; опции действия берутся из keyword-only параметров метода, ядро
   передаёт неизменяемый `ModuleContext` и получает `ModuleResult`.
 - Один TOML-файл конфигурации, общая блокировка, staging-каталоги, действие
-  `check` для `doctor` и systemd service/timer для автоматического запуска.
+  `check`, вызываемое `backup-tools check`, и systemd service/timer для
+  автоматического запуска.
 - Ядро запрашивает sudo один раз на привилегированный запуск; модули никогда
   не запрашивают пароль.
 
@@ -109,7 +110,7 @@ cd src
 ./backup-tools --dry-run files create
 ./backup-tools --help
 ./backup-tools modules
-./backup-tools doctor files
+./backup-tools check files
 ```
 
 При запуске из `src/` автоматически используется `src/backup.toml`. Его можно
@@ -165,9 +166,10 @@ threads = 0
   ошибки; `"stop"` останавливается на первом сбойном модуле. При сбое модуля
   `backup-tools create` возвращает код 1.
 
-Неизвестные секции и ключи отклоняются. `modules` и `doctor` — встроенные
-команды ядра, а не обычные модули; имена `create`, `modules`, `doctor`, `help`
-и `version` зарезервированы.
+Неизвестные секции и ключи отклоняются. `create`, `modules`, `check`, `help`
+и `version` — встроенные команды ядра, а не обычные модули; имена `create`,
+`modules`, `check`, `doctor`, `help` и `version` зарезервированы. `doctor` —
+скрытый устаревший алиас `check`, при вызове он выводит предупреждение.
 
 ## Использование
 
@@ -183,8 +185,8 @@ backup-tools files create --help
 backup-tools --config=/path/to/backup.toml --dry-run create
 backup-tools modules
 backup-tools modules info files
-backup-tools doctor
-backup-tools doctor files
+backup-tools check
+backup-tools check files
 
 # Запуск всех включённых модулей в заданном порядке
 backup-tools create
@@ -221,7 +223,10 @@ backup-tools files extract IMAGE DEST
 `--full` передаётся только модулям, чей action `create` объявляет опцию `full`
 (`files`), и отклоняется, если ни один включённый модуль его не поддерживает.
 Если `incus` установлен, но не включён в `modules`, его можно запустить явно
-командой `backup-tools incus create`.
+командой `backup-tools incus create`. Действия `check` модулей вызываются
+только через команду ядра `backup-tools check [MODULE]`; прямые CLI-вызовы
+вроде `files check` отклоняются. `backup-tools doctor` остаётся скрытым
+устаревшим алиасом `backup-tools check` и выводит предупреждение в stderr.
 
 Коды возврата:
 
@@ -233,9 +238,9 @@ backup-tools files extract IMAGE DEST
   модуля до начала работы модулей; при прямом вызове действия модуля
   `ModuleUsageError`, `ModuleConfigError` и `ModulePreconditionError` также
   дают код 2;
-- `doctor` возвращает 0, если все проверки прошли; при ошибках — 2, если хотя
-  бы одна проверка вернула 2, иначе первый код ошибки; код сигнала имеет
-  приоритет.
+- `backup-tools check` возвращает 0, если все проверки прошли; при ошибках —
+  2, если хотя бы одна проверка вернула 2, иначе первый код ошибки; код
+  сигнала имеет приоритет.
 
 Сигналы (`SIGHUP`/`SIGINT`/`SIGTERM`) передаются как `129`/`130`/`143`.
 `backup-tools files mount/umount/list/extract` не берут общую блокировку и

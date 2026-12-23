@@ -977,7 +977,8 @@ test_core_cli_help_config() {
     assert_contains "$out" "--dry-run" "core help documents global dry-run"
     assert_contains "$out" "--non-interactive" "core help documents global non-interactive"
     assert_contains "$out" "modules [info MODULE]" "core help documents modules"
-    assert_contains "$out" "doctor [MODULE]" "core help documents doctor"
+    assert_contains "$out" "check [MODULE]" "core help documents check"
+    assert_not_contains "$out" "doctor" "core help hides deprecated doctor alias"
     assert_contains "$out" "/etc/backup-tools/backup.toml" \
         "core help documents installed config path"
     assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
@@ -1030,10 +1031,30 @@ test_core_cli_help_config() {
     "$CLI" modules --help >"$T/modules-help" 2>&1
     assert_true "modules --help matches help modules" cmp -s "$T/modules-help" "$out"
 
-    "$CLI" help doctor >"$out" 2>&1
+    "$CLI" help check >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "help check exits 0"
+    assert_contains "$out" "Usage: backup-tools check [MODULE]" "help check shows usage"
+    "$CLI" check --help >"$T/check-help" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "check --help exits 0"
+    assert_true "check --help matches help check" cmp -s "$T/check-help" "$out"
+
+    "$CLI" help doctor >"$out" 2>"$T/doctor-err"
     rc=$?
     assert_status 0 "$rc" "help doctor exits 0"
-    assert_contains "$out" "Usage: backup-tools doctor" "help doctor shows usage"
+    assert_contains "$out" "Usage: backup-tools check [MODULE]" "help doctor shows check usage"
+    assert_not_contains "$out" "Usage: backup-tools doctor" "help doctor hides doctor usage"
+    assert_contains "$T/doctor-err" "Command 'doctor' is deprecated; use 'check' instead" \
+        "help doctor warns on stderr"
+
+    "$CLI" doctor --help >"$out" 2>"$T/doctor-err"
+    rc=$?
+    assert_status 0 "$rc" "doctor --help exits 0"
+    assert_contains "$out" "Usage: backup-tools check [MODULE]" "doctor --help shows check usage"
+    assert_not_contains "$out" "Usage: backup-tools doctor" "doctor --help hides doctor usage"
+    assert_contains "$T/doctor-err" "Command 'doctor' is deprecated; use 'check' instead" \
+        "doctor --help warns on stderr"
 
     "$CLI" help files >"$out" 2>&1
     rc=$?
@@ -1045,10 +1066,35 @@ test_core_cli_help_config() {
     assert_contains "$out" "list IMAGE" "files help documents list"
     assert_contains "$out" "extract IMAGE DEST" "files help documents extract"
     assert_not_contains "$out" "--module" "files help has no --module selector"
+    assert_not_contains "$out" "backup-tools files check" "files help hides direct check action"
+    assert_contains "$out" "backup-tools check files" "files help points to core check command"
     "$CLI" files --help >"$T/files-help" 2>&1
     rc=$?
     assert_status 0 "$rc" "files --help exits 0"
     assert_true "files --help matches help files" cmp -s "$T/files-help" "$out"
+
+    "$CLI" files check >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "files check direct CLI action is rejected"
+    assert_contains "$out" "Action 'check' for module 'files' is not available as a direct CLI action" \
+        "files check rejection explains CLI restriction"
+    assert_contains "$out" "use 'backup-tools check files'" \
+        "files check rejection points to core check"
+    "$CLI" files check --help >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "files check --help direct CLI action is rejected"
+    assert_contains "$out" "use 'backup-tools check files'" \
+        "files check --help rejection points to core check"
+    "$CLI" help files check >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "help files check is rejected"
+    assert_contains "$out" "use 'backup-tools check files'" \
+        "help files check points to core check"
+    "$CLI" files help check >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "files help check is rejected"
+    assert_contains "$out" "use 'backup-tools check files'" \
+        "files help check points to core check"
 
     "$CLI" files create --help >"$out" 2>&1
     rc=$?
@@ -1101,8 +1147,8 @@ test_core_cli_help_config() {
     assert_contains "$out" "Module: files" "modules info shows module id"
     assert_contains "$out" "Version: $PROJECT_VERSION" "modules info shows module version"
     assert_contains "$out" "API version: 1" "modules info shows API version"
-    assert_contains "$out" "Actions: check, create, repack, mount, umount, list, extract" \
-        "modules info shows files actions"
+    assert_contains "$out" "Actions: create, repack, mount, umount, list, extract" \
+        "modules info hides internal check from files actions"
     assert_contains "$out" "Privileged actions: create, repack, mount, umount, list, extract" \
         "modules info shows privileged actions"
     assert_contains "$out" "Lock actions: create, repack" "modules info shows lock actions"
@@ -1113,6 +1159,16 @@ test_core_cli_help_config() {
     assert_status 0 "$rc" "modules info incus exits 0"
     assert_contains "$out" "Supports --full: no" "incus does not support --full"
     assert_contains "$out" "Enabled: no" "incus is disabled by default"
+    assert_contains "$out" "Actions: create" "modules info hides internal check from incus actions"
+    assert_not_contains "$out" "check" "modules info does not list check for incus"
+
+    "$CLI" incus check >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "incus check direct CLI action is rejected"
+    assert_contains "$out" "Action 'check' for module 'incus' is not available as a direct CLI action" \
+        "incus check rejection explains CLI restriction"
+    assert_contains "$out" "use 'backup-tools check incus'" \
+        "incus check rejection points to core check"
 
     "$CLI" >"$out" 2>&1
     rc=$?
@@ -1155,17 +1211,36 @@ test_core_cli_help_config() {
     rc=$?
     assert_status 2 "$rc" "modules rejects unknown argument"
 
-    # doctor runs the check action of enabled modules
+    # check runs the check action of enabled modules or one named module
     RUN_INPUT=""
-    run_cli "$out" doctor files
+    run_cli "$out" check
     rc=$?
-    assert_status 0 "$rc" "doctor files passes in initialized case"
-    assert_contains "$out" "files: OK" "doctor reports files OK"
-    assert_contains "$out" "Files module check passed" "doctor shows files check output"
+    assert_status 0 "$rc" "check without module checks enabled modules"
+    assert_contains "$out" "files: OK" "check without module reports enabled files OK"
     RUN_INPUT=""
-    run_cli "$out" doctor --help
+    run_cli "$out" check files
     rc=$?
-    assert_status 0 "$rc" "doctor --help exits 0"
+    assert_status 0 "$rc" "check files passes in initialized case"
+    assert_contains "$out" "files: OK" "check reports files OK"
+    assert_contains "$out" "Files module check passed" "check shows files check output"
+    assert_contains "$out" "Check summary:" "check prints summary heading"
+
+    # doctor remains a hidden deprecated alias for check
+    RUN_INPUT=""
+    printf '%s\n' "$RUN_INPUT" | "$CLI" doctor files >"$out" 2>"$T/doctor-err"
+    rc=$?
+    assert_status 0 "$rc" "doctor files alias succeeds"
+    assert_contains "$out" "files: OK" "doctor alias reports files OK"
+    assert_contains "$out" "Check summary:" "doctor alias uses check summary"
+    assert_not_contains "$out" "deprecated" "doctor alias warning is not on stdout"
+    assert_contains "$T/doctor-err" "Command 'doctor' is deprecated; use 'check' instead" \
+        "doctor alias warns on stderr"
+
+    "$CLI" check files extra >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "check rejects extra arguments"
+    assert_contains "$out" "backup-tools check accepts at most one MODULE" \
+        "check extra argument error is reported"
 
     # Config validation errors
     conf="$T/bad.toml"
@@ -1216,12 +1291,17 @@ test_core_cli_help_config() {
     rc=$?
     assert_status 2 "$rc" "duplicate module exits 2"
     assert_contains "$out" "Duplicate module" "duplicate module error is reported"
-    printf '%s\n' '[general]' 'backup_dir = "/tmp/x"' 'modules = ["doctor"]' > "$conf"
-    RUN_INPUT=""
-    run_cli "$out" --config "$conf" --dry-run files create
-    rc=$?
-    assert_status 2 "$rc" "reserved module id exits 2"
-    assert_contains "$out" "Reserved name" "reserved module error is reported"
+    local reserved_name
+    for reserved_name in check doctor; do
+        printf '%s\n' '[general]' 'backup_dir = "/tmp/x"' \
+            "modules = [\"$reserved_name\"]" > "$conf"
+        RUN_INPUT=""
+        run_cli "$out" --config "$conf" --dry-run files create
+        rc=$?
+        assert_status 2 "$rc" "reserved module id $reserved_name exits 2"
+        assert_contains "$out" "Reserved name" \
+            "reserved module id $reserved_name error is reported"
+    done
     printf '%s\n' '[general]' 'backup_dir = "/tmp/x"' 'modules = ["Files"]' > "$conf"
     RUN_INPUT=""
     run_cli "$out" --config "$conf" --dry-run files create
@@ -1411,24 +1491,24 @@ EOF
     rc=$?
     assert_status 0 "$rc" "modules info probe exits 0"
     assert_contains "$out" "Version: 1.2.3" "modules info reads class version"
-    assert_contains "$out" "Actions: check, create, echo, required" "modules info reads actions"
+    assert_contains "$out" "Actions: create, echo, required" "modules info hides internal check action"
     assert_contains "$out" "Privileged actions: create" "modules info reads privileged actions"
     assert_contains "$out" "Lock actions: create" "modules info reads lock actions"
     assert_contains "$out" "Supports --full: yes" "modules info detects create full option"
 
-    # Doctor calls check and uses the ModuleResult summary.
+    # check invokes the module check action and uses the ModuleResult summary.
     RUN_INPUT=""
-    run_cli "$out" doctor probe
+    run_cli "$out" check probe
     rc=$?
-    assert_status 0 "$rc" "doctor probe succeeds"
-    assert_contains "$out" "probe: OK - probe ok" "doctor shows module result summary"
+    assert_status 0 "$rc" "check probe succeeds"
+    assert_contains "$out" "probe: OK - probe ok" "check shows module result summary"
     export PROBE_CHECK_FAIL=1
     RUN_INPUT=""
-    run_cli "$out" doctor probe
+    run_cli "$out" check probe
     rc=$?
     unset PROBE_CHECK_FAIL
-    assert_status 1 "$rc" "doctor fails when check fails"
-    assert_contains "$out" "probe: FAILED" "doctor reports failed check"
+    assert_status 1 "$rc" "check fails when check fails"
+    assert_contains "$out" "probe: FAILED" "check reports failed check"
 
     # Custom action positional args and typed action options.
     : > "$PROBE_LOG"
@@ -1584,6 +1664,15 @@ class Reserved(BackupModule):
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
+    cat > "$badroot/reserved_check.py" <<'PY'
+from collections.abc import Sequence
+from backup_tools.api import BackupModule, ModuleResult, action
+class ReservedCheck(BackupModule):
+    id = "check"
+    version = "0.8.0"
+    @action()
+    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
+PY
     cat > "$badroot/noactions.py" <<'PY'
 from backup_tools.api import BackupModule
 class NoActions(BackupModule):
@@ -1628,6 +1717,7 @@ PY
     assert_contains "$out" "no BackupModule subclass" "missing plugin class message is reported"
     assert_contains "$out" "unsupported module API version 2" "bad API version is reported"
     assert_contains "$out" "reserved" "reserved module id is reported"
+    assert_contains "$out" "module id 'check' is reserved" "reserved check module id is reported"
     assert_contains "$out" "at least one @action" "module without actions is reported"
     assert_contains "$out" "must not accept **kwargs" "**kwargs in action is reported"
     assert_contains "$out" "duplicate module id" "duplicate module id is reported"
@@ -1641,13 +1731,13 @@ PY
     assert_contains "$out" "is invalid" "invoking invalid module reports error"
     export BACKUP_TOOLS_MODULES_DIR="$badroot"
     RUN_INPUT=""
-    run_cli "$out" doctor no_class
+    run_cli "$out" check no_class
     rc=$?
     unset BACKUP_TOOLS_MODULES_DIR
-    assert_status 2 "$rc" "doctor on invalid module exits 2"
-    assert_contains "$out" "is invalid" "doctor reports invalid module"
+    assert_status 2 "$rc" "check on invalid module exits 2"
+    assert_contains "$out" "is invalid" "check reports invalid module"
 
-    # Doctor on a module without check action reports failure.
+    # check on a module without check action reports failure.
     nocheck="$T/nocheck-modules"
     mkdir -p "$nocheck"
     cat > "$nocheck/nocheck.py" <<'PY'
@@ -1666,10 +1756,10 @@ modules = ["nocheck"]
 EOF
     export BACKUP_TOOLS_MODULES_DIR="$nocheck"
     RUN_INPUT=""
-    run_cli "$out" doctor
+    run_cli "$out" check
     rc=$?
     unset BACKUP_TOOLS_MODULES_DIR
-    assert_status 1 "$rc" "doctor fails for module without check action"
+    assert_status 1 "$rc" "check fails for module without check action"
     assert_contains "$out" "does not provide a 'check' action" "missing check action is reported"
 
     # Python API unit checks: validation errors, fresh instances, run dispatch.
@@ -1837,7 +1927,10 @@ assert Good(ctx).run("multi-word", [], some_option="yes").summary == "yes"
 expect_error(lambda: inst.run("bogus", []), ModuleUsageError, "Unknown action")
 expect_error(lambda: Good(ctx).run("check", [], extra=True), ModuleUsageError, "Unknown option")
 expect_error(lambda: Good(ctx).run("make-it", [], bogus=True), ModuleUsageError, "Unknown option")
-assert "make-it" in Good(ctx).help()
+help_text = Good(ctx).help()
+assert "make-it" in help_text and "multi-word" in help_text
+assert "check" not in help_text
+assert Good(ctx).help("check").startswith("Usage: backup-tools check good\n")
 assert "--full" in Good(ctx).help("make-it")
 assert "--count=INTEGER" in Good(ctx).help("make-it")
 expect_error(lambda: Good(ctx).help("bogus"), ModuleUsageError, "Unknown action")
@@ -2095,9 +2188,9 @@ EOF
     assert_status 0 "$rc" "relative module config paths dry-run succeeds"
     assert_contains "$out" "Backup root: $cfgdir/backup-root" \
         "relative backup_dir resolves against config directory"
-    RUN_INPUT="$PASSWORD" run_cli "$out" --config "$cfgdir/backup.toml" files check
+    RUN_INPUT="$PASSWORD" run_cli "$out" --config "$cfgdir/backup.toml" check files
     rc=$?
-    assert_status 0 "$rc" "relative include/exclude paths pass files check"
+    assert_status 0 "$rc" "relative include/exclude paths pass check files"
     assert_contains "$out" "Files include list: $cfgdir/inc.txt" \
         "relative include_list resolves against config directory"
     assert_contains "$out" "Files exclude list: $cfgdir/exc.txt" \
@@ -2441,9 +2534,9 @@ test_files_gpg_keys_and_verify_policies() {
         "public-key-only archive contains expected file"
 
     RUN_INPUT=""
-    run_cli "$out" doctor files
+    run_cli "$out" check files
     rc=$?
-    assert_status 0 "$rc" "doctor files succeeds without private key with verify = auto"
+    assert_status 0 "$rc" "check files succeeds without private key with verify = auto"
     assert_contains "$out" "No recipient GPG key has a usable secret key" \
         "files check warns about missing private key in auto mode"
 
@@ -2463,11 +2556,11 @@ test_files_gpg_keys_and_verify_policies() {
     assert_no_residue "$T/always-backup" "verify = always failure leaves no residue"
 
     RUN_INPUT=""
-    run_cli "$out" doctor files
+    run_cli "$out" check files
     rc=$?
-    assert_status 1 "$rc" "doctor files fails without private key with verify = always"
+    assert_status 1 "$rc" "check files fails without private key with verify = always"
     assert_contains "$out" "No recipient GPG key has a usable secret key (verify = always requires one)" \
-        "doctor reports verify = always missing key error"
+        "check reports verify = always missing key error"
 
     # verify = never without a private key: create succeeds and does not decrypt.
     write_files_config gpg never "gpg_home = \"$pub_home\""
@@ -3400,11 +3493,11 @@ test_files_repack_requires_private_key() {
     assert_no_residue "$TEST_BACKUP_DIR" "failed repack without private key leaves no residue"
 
     RUN_INPUT=""
-    run_cli "$out" doctor files
+    run_cli "$out" check files
     rc=$?
-    assert_status 0 "$rc" "doctor files passes with verify=never without private key in gpg mode"
+    assert_status 0 "$rc" "check files passes with verify=never without private key in gpg mode"
     assert_contains "$out" "No recipient GPG key has a usable secret key: verification and encrypted image access are unavailable" \
-        "doctor warns about missing private key with verify=never"
+        "check warns about missing private key with verify=never"
 }
 test_files_repack_failures_and_signals() {
     local out rc mnow files_dir D old_full manifest manifest_sha marker
@@ -4064,12 +4157,12 @@ EOF
     assert_eq "" "$(find "$incus_dir" -name '.*' -print -quit 2>/dev/null)" \
         "no hidden temporary files left in incus backup directory"
 
-    # Doctor check for incus.
+    # Check command for incus.
     RUN_INPUT=""
-    run_cli "$out" doctor incus
+    run_cli "$out" check incus
     rc=$?
-    assert_status 0 "$rc" "doctor incus succeeds with mock incus"
-    assert_contains "$out" "Incus module check passed" "doctor shows incus check output"
+    assert_status 0 "$rc" "check incus succeeds with mock incus"
+    assert_contains "$out" "Incus module check passed" "check shows incus check output"
 
     # A second create with the same timestamp rejects existing archive names.
     local first_datetime
@@ -4115,8 +4208,15 @@ EOF
     assert_contains "$out" "Usage: backup-tools incus create" \
         "incus help shows create usage"
     assert_contains "$out" "not encrypted in v1" "incus help documents unencrypted backups"
+    assert_not_contains "$out" "backup-tools incus check" "incus help hides direct check action"
+    assert_contains "$out" "backup-tools check incus" "incus help points to core check command"
     "$CLI" help incus create > "$T/incus-create-help" 2>&1
     assert_true "help incus create matches incus create --help" cmp -s "$T/incus-create-help" "$out"
+    "$CLI" help incus check >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "help incus check is rejected"
+    assert_contains "$out" "use 'backup-tools check incus'" \
+        "help incus check points to core check"
 }
 
 test_incus_absent_and_dry_run() {
@@ -4141,10 +4241,10 @@ test_incus_absent_and_dry_run() {
     assert_no_residue "$TEST_BACKUP_DIR" "missing incus failure leaves no residue"
 
     RUN_INPUT=""
-    run_cli "$out" doctor incus
+    run_cli "$out" check incus
     rc=$?
-    assert_status 1 "$rc" "doctor incus fails when incus is absent"
-    assert_contains "$out" "Command 'incus' is not installed" "doctor reports missing incus"
+    assert_status 1 "$rc" "check incus fails when incus is absent"
+    assert_contains "$out" "Command 'incus' is not installed" "check reports missing incus"
 
     # Dry run succeeds without incus and does not create backup dirs.
     rm -rf -- "$TEST_BACKUP_DIR"
@@ -5231,7 +5331,8 @@ PY
         for pattern in \
             'backup-tools files create' \
             'backup-tools incus create' \
-            'backup-tools doctor' \
+            'backup-tools check' \
+            'backup-tools check files' \
             'backup-tools modules' \
             '--config=PATH' \
             '--key=value' \
@@ -5244,7 +5345,8 @@ PY
         done
         for stale in '0.6.0' 'backup.conf' '--system' '--incus' \
             'create_system_backup.sh' 'create_incus_backup.sh' \
-            'repack_backup.sh' 'backup_common.sh'; do
+            'repack_backup.sh' 'backup_common.sh' \
+            'backup-tools files check' 'backup-tools incus check'; do
             assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
         done
     done

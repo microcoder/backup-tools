@@ -48,7 +48,7 @@ Python 3.11+ (только стандартная библиотека) реал
 backup-tools --version
 backup-tools --help
 backup-tools modules
-backup-tools doctor
+backup-tools check
 backup-tools --dry-run create
 less /usr/share/doc/backup-tools/help.md
 less /usr/share/doc/backup-tools/help.ru.md
@@ -115,8 +115,8 @@ cd /path/to/backup-tools/src
 
 Общая блокировка `BACKUP_DIR/.backup.lock` запрещает одновременные `create` и
 `repack` для всех модулей. Команды `backup-tools files mount/umount/list/extract`
-и `doctor`/`check` блокировку не берут и могут работать во время создания или
-перепаковки резервных копий.
+и `backup-tools check` блокировку не берут и могут работать во время создания
+или перепаковки резервных копий.
 
 ## Шифрование, GPG-ключи и проверка
 
@@ -171,7 +171,7 @@ gpg_recipients = [
   `none` проверка всегда выполняется без GPG и записывает `true`.
 - `always` — в режиме `gpg` требовать приватный ключ получателя и выполнять
   полную проверку. Без приватного ключа `create` завершается preflight-ошибкой
-  с кодом 2, а `files check` сообщает об ошибке.
+  с кодом 2, а `backup-tools check files` сообщает об ошибке.
 - `never` — пропускать проверку после создания и записывать `# verified	false`.
   В режиме `gpg` значение `verify = "never"` **не отменяет** требование
   приватного ключа при `repack`: для перепаковки необходимо расшифровать
@@ -183,11 +183,11 @@ gpg_recipients = [
 LUKS-ключ всё равно проверяется на образе). В режиме `none` значение
 `verify = "never"` пропускает этап проверки SquashFS.
 
-`doctor` / `backup-tools files check` проверяет зависимости, списки
-include/exclude, настроенных получателей и keyring. В режиме `gpg` с
-`verify = "never"` проверка проходит без приватного ключа и предупреждает, что
-проверка и доступ к зашифрованному образу недоступны. При `verify = "always"`
-отсутствие приватного ключа является ошибкой.
+`backup-tools check files` запускает действие `check` модуля и проверяет
+зависимости, списки include/exclude, настроенных получателей и keyring. В
+режиме `gpg` с `verify = "never"` проверка проходит без приватного ключа и
+предупреждает, что проверка и доступ к зашифрованному образу недоступны. При
+`verify = "always"` отсутствие приватного ключа является ошибкой.
 
 ### Keyring для приватного ключа
 
@@ -361,14 +361,19 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 |---|---|
 | `backup-tools create [--full]` | Запуск включённых модулей из `[general].modules` по порядку |
 | `backup-tools modules [info MODULE]` | Список установленных модулей или метаданные и состояние одного модуля |
-| `backup-tools doctor [MODULE]` | Запуск действия `check` для включённых модулей или одного модуля |
+| `backup-tools check [MODULE]` | Запуск действия `check` для включённых модулей или одного модуля |
 | `backup-tools help [MODULE [ACTION]]` | Справка по ядру, модулю или действию |
 | `backup-tools version`, `--version`, `-v` | Версия ядра (`0.8.0`) |
+
+`backup-tools doctor` — скрытый устаревший алиас `backup-tools check`; он
+выводит предупреждение в stderr. Действия `check` модулей вызываются только
+через команду ядра `backup-tools check [MODULE]`: прямой вызов и справка по
+`check` как действию модуля отклоняются, а справка модулей и `modules info` не
+показывают `check` среди перечисленных действий.
 
 Команды модулей:
 
 ```bash
-backup-tools files check
 backup-tools files create [--full]
 backup-tools --dry-run files create [--full]
 backup-tools files repack [DIRECTORY]
@@ -379,7 +384,6 @@ backup-tools files extract IMAGE DEST
 backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
 backup-tools files extract --image=IMAGE --destination=DEST
 
-backup-tools incus check
 backup-tools incus create
 backup-tools --dry-run incus create
 ```
@@ -412,9 +416,9 @@ backup-tools --dry-run incus create
 - `2` — ошибка конфигурации/аргументов/предусловий/блокировки/загрузки модуля
   до запуска модулей либо `ModuleUsageError`, `ModuleConfigError`,
   `ModulePreconditionError` при прямом вызове действия модуля;
-- `doctor` возвращает 0, если все проверки прошли; при ошибках — 2, если хотя
-  бы одна проверка вернула 2, иначе первый код ошибки; код сигнала имеет
-  приоритет.
+- `backup-tools check` возвращает 0, если все проверки прошли; при ошибках —
+  2, если хотя бы одна проверка вернула 2, иначе первый код ошибки; код
+  сигнала имеет приоритет.
 
 `backup-tools help MODULE BADACTION` и `backup-tools MODULE help BADACTION`
 проверяют действие в ядре и завершаются с кодом 2 для неизвестного действия.
@@ -428,8 +432,9 @@ backup-tools --dry-run incus create
 метода с заменой `_` на `-` (можно задать явно: `@action("name")`).
 `@action(privileged=True, lock=True)` задаёт политику действия, а `actions`,
 `privileged_actions` и `lock_actions` вычисляются автоматически. Идентификатор
-модуля соответствует `[a-z][a-z0-9-]*`; `create`, `modules`, `doctor`, `help` и
-`version` зарезервированы.
+модуля соответствует `[a-z][a-z0-9-]*`; `create`, `modules`, `check`, `doctor`,
+`help` и `version` зарезервированы (`doctor` остаётся зарезервированным, пока
+существует устаревший алиас).
 
 Метод действия имеет вид `(self, args, *, option: type = default)`. `args`
 получает позиционные аргументы; keyword-only параметры — опции действия типов
@@ -850,22 +855,22 @@ incus import containers/<имя>_<дата-время>.tar.gz <новое-имя
 backup-tools modules
 backup-tools modules info files
 
-# Проверка включённых модулей (проверки локальные и не требуют sudo):
-backup-tools doctor
-backup-tools doctor files
-backup-tools incus check
-
-# Прямая проверка модулей:
-backup-tools files check
+# Проверка включённых модулей или одного модуля (локально, sudo не нужен):
+backup-tools check
+backup-tools check files
+backup-tools check incus
 ```
 
-`doctor` запускает действие `check` каждого модуля и печатает сводку;
-возвращает 0, если все проверки прошли, 2 — если хотя бы одна проверка
-вернула 2, иначе первый код ошибки (код сигнала имеет приоритет). `files check`
-проверяет необходимые команды, списки include/exclude, настройки шифрования,
-ключи получателей и необязательный каталог `gpg_home`. `incus check`
-проверяет `incus`, `tar` и `zstd`. `backup-tools doctor MODULE` проверяет один
-модуль, даже если он не включён.
+`backup-tools check` запускает действие `check` каждого модуля и печатает
+сводку; возвращает 0, если все проверки прошли, 2 — если хотя бы одна
+проверка вернула 2, иначе первый код ошибки (код сигнала имеет приоритет).
+Действия `check` модулей недоступны как прямые CLI-действия; используйте
+`backup-tools check MODULE`, который проверяет один модуль, даже если он не
+включён. Действие `check` модуля `files` проверяет необходимые команды, списки
+include/exclude, настройки шифрования, ключи получателей и необязательный
+каталог `gpg_home`. Действие `check` модуля `incus` проверяет `incus`, `tar` и
+`zstd`. `backup-tools doctor` — скрытый устаревший алиас `backup-tools check`,
+выводящий предупреждение в stderr.
 
 ## Лицензия
 

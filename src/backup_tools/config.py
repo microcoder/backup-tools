@@ -11,7 +11,7 @@ from typing import Any
 
 from .errors import ConfigError
 
-RESERVED_MODULE_IDS = frozenset({"create", "modules", "doctor", "help", "version"})
+RESERVED_MODULE_IDS = frozenset({"create", "modules", "check", "doctor", "help", "version"})
 MODULE_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
 

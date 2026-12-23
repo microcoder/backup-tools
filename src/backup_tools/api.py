@@ -382,9 +382,12 @@ class BackupModule:
                 f"Unknown action for module '{self.id}': {action}"
             )
         if action is not None:
-            lines = [
-                f"Usage: backup-tools {self.id} {action} [OPTIONS] [ARGS...]",
-            ]
+            usage = (
+                f"Usage: backup-tools check {self.id}"
+                if action == "check"
+                else f"Usage: backup-tools {self.id} {action} [OPTIONS] [ARGS...]"
+            )
+            lines = [usage]
             handler_name = type(self)._action_handlers.get(action)
             doc = inspect.getdoc(getattr(self, handler_name)) if handler_name else None
             if doc:
@@ -414,8 +417,9 @@ class BackupModule:
         if self.description:
             lines.extend([self.description, ""])
         lines.append("Actions:")
-        width = max([len(name) for name in self.actions] + [10])
-        for name in self.actions:
+        visible_actions = [name for name in self.actions if name != "check"]
+        width = max([len(name) for name in visible_actions] + [10])
+        for name in visible_actions:
             opts = type(self)._action_options.get(name, ())
             opt_names = "".join(
                 f" [--{opt.name}]" if opt.flag else f" [--{opt.name}=VALUE]"

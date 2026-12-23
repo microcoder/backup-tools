@@ -29,8 +29,8 @@ key bundle, or as a plain SquashFS image.
   methods; action options come from keyword-only method parameters, and the
   core injects an immutable `ModuleContext` and receives a `ModuleResult`.
 - Single TOML configuration file, shared lock, staging directories, per-module
-  `check` action used by `doctor`, and a systemd service/timer for unattended
-  operation.
+  `check` action invoked by `backup-tools check`, and a systemd service/timer
+  for unattended operation.
 - Core asks for sudo once per privileged run; modules never prompt.
 
 ## Requirements
@@ -107,7 +107,7 @@ cd src
 ./backup-tools --dry-run files create
 ./backup-tools --help
 ./backup-tools modules
-./backup-tools doctor files
+./backup-tools check files
 ```
 
 `src/backup.toml` is used automatically when running from source. Edit it or
@@ -160,9 +160,10 @@ threads = 0
   `"stop"` stops at the first failed module. A failed module makes
   `backup-tools create` exit 1.
 
-Unknown sections or keys are rejected. `modules` and `doctor` are core
-commands, not ordinary modules; `create`, `modules`, `doctor`, `help`, and
-`version` are reserved names.
+Unknown sections or keys are rejected. `create`, `modules`, `check`, `help`,
+and `version` are core commands, not ordinary modules; `create`, `modules`,
+`check`, `doctor`, `help`, and `version` are reserved names. `doctor` is a
+hidden deprecated alias for `check` and prints a warning.
 
 ## Usage
 
@@ -178,8 +179,8 @@ backup-tools files create --help
 backup-tools --config=/path/to/backup.toml --dry-run create
 backup-tools modules
 backup-tools modules info files
-backup-tools doctor
-backup-tools doctor files
+backup-tools check
+backup-tools check files
 
 # Run all enabled modules in configured order
 backup-tools create
@@ -216,7 +217,10 @@ while holding the shared lock `BACKUP_DIR/.backup.lock` and a staging
 directory. `--full` is forwarded only to modules whose `create` action
 declares a `full` option (`files`) and is rejected if no enabled module
 supports it. If `incus` is installed but not enabled, it can be run explicitly
-with `backup-tools incus create`.
+with `backup-tools incus create`. Module `check` actions are invoked only
+through the core command `backup-tools check [MODULE]`; direct module CLI calls
+such as `files check` are rejected. `backup-tools doctor` remains a hidden
+deprecated alias for `backup-tools check` and prints a warning to stderr.
 
 Exit codes:
 
@@ -227,9 +231,9 @@ Exit codes:
   before module work starts; a direct module action also propagates
   `ModuleUsageError`, `ModuleConfigError`, and `ModulePreconditionError` as
   exit 2;
-- `doctor` exits 0 when all checks pass; if any check fails it exits 2 when a
-  failed check returned 2, otherwise with the first failure code; signal exit
-  codes take precedence.
+- `backup-tools check` exits 0 when all checks pass; if any check fails it
+  exits 2 when a failed check returned 2, otherwise with the first failure
+  code; signal exit codes take precedence.
 
 Signals (`SIGHUP`/`SIGINT`/`SIGTERM`) propagate as `129`/`130`/`143`.
 `backup-tools files mount/umount/list/extract` do not take the shared lock and

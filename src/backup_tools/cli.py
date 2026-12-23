@@ -76,7 +76,7 @@ def core_usage(registry: ModuleRegistry | None = None) -> str:
         "      Run all modules enabled in [general].modules in configured order.",
         "  modules [info MODULE]",
         "      List installed modules or show details for one module.",
-        "  doctor [MODULE]",
+        "  check [MODULE]",
         "      Run the check action for enabled modules or for MODULE.",
         "  help [MODULE [ACTION]]",
         "      Show core help or help for a module/action.",
@@ -156,9 +156,9 @@ Options:
 """
 
 
-def doctor_help() -> str:
+def check_help() -> str:
 
-    return """Usage: backup-tools doctor [MODULE]
+    return """Usage: backup-tools check [MODULE]
 
 Run the "check" action for enabled modules (or for MODULE) and report failures.
 
@@ -172,6 +172,24 @@ def _print_usage(text: str) -> int:
     sys.stdout.write(text)
     sys.stdout.flush()
     return 0
+
+
+def _warn_doctor_deprecated() -> None:
+
+    log_warn("Command 'doctor' is deprecated; use 'check' instead")
+
+
+def _direct_actions(module_cls: type[BackupModule]) -> tuple[str, ...]:
+
+    return tuple(name for name in module_cls.actions if name != "check")
+
+
+def _reject_direct_check(module_cls: type[BackupModule]) -> None:
+
+    raise UsageError(
+        f"Action 'check' for module '{module_cls.id}' is not available as a "
+        f"direct CLI action; use 'backup-tools check {module_cls.id}'"
+    )
 
 
 def _require_config(explicit_config: str | None) -> Config:
@@ -488,13 +506,14 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
             config = _optional_config(explicit_config)
         except ConfigError as exc:
             log_warn(f"Cannot read configuration: {exc}")
-        privileged = [a for a in module_cls.actions if a in module_cls.privileged_actions]
-        locked = [a for a in module_cls.actions if a in module_cls.lock_actions]
+        actions = _direct_actions(module_cls)
+        privileged = [a for a in actions if a in module_cls.privileged_actions]
+        locked = [a for a in actions if a in module_cls.lock_actions]
         print(f"Module: {module_cls.id}")
         print(f"Version: {module_cls.version}")
         print(f"API version: {module_cls.api_version}")
         print(f"Description: {module_cls.description}")
-        print(f"Actions: {', '.join(module_cls.actions)}")
+        print(f"Actions: {', '.join(actions)}")
         print("Privileged actions: " + (", ".join(privileged) if privileged else "-"))
         print("Lock actions: " + (", ".join(locked) if locked else "-"))
         print(f"Supports --full: {'yes' if _supports_full(module_cls) else 'no'}")
@@ -532,11 +551,11 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
     return 0
 
 
-def _cmd_doctor(
+def _cmd_check(
     args: list[str], config: Config, *, dry_run: bool, non_interactive: bool) -> int:
 
     if len(args) > 1:
-        raise UsageError("backup-tools doctor accepts at most one MODULE")
+        raise UsageError("backup-tools check accepts at most one MODULE")
     registry = load_registry()
     if args:
         module_ids = [args[0]]
@@ -597,7 +616,7 @@ def _cmd_doctor(
             signal_code = outcome.exit_code
             break
 
-    log_info("Doctor summary:")
+    log_info("Check summary:")
     failure_codes: list[int] = []
     for module_id, result in results:
         if result.ok:
@@ -630,8 +649,10 @@ def _cmd_help(args: list[str], registry: ModuleRegistry) -> int:
         return _print_usage(create_help())
     if target == "modules":
         return _print_usage(modules_help())
-    if target == "doctor":
-        return _print_usage(doctor_help())
+    if target in ("check", "doctor"):
+        if target == "doctor":
+            _warn_doctor_deprecated()
+        return _print_usage(check_help())
     if target == "version":
         print(f"backup-tools {__version__}")
         return 0
@@ -642,6 +663,8 @@ def _cmd_help(args: list[str], registry: ModuleRegistry) -> int:
     if module_cls is None:
         raise UsageError(f"Unknown command: {target} (use --help)")
     action = args[1] if len(args) == 2 else None
+    if action == "check" and action in module_cls.actions:
+        _reject_direct_check(module_cls)
     if action is not None and action not in module_cls.actions:
         raise UsageError(
             f"Unknown action for module '{module_cls.id}': {action} "
@@ -712,11 +735,13 @@ def _main(argv: list[str]) -> int:
         return _cmd_help(rest, registry)
     if command == "modules":
         return _cmd_modules(rest, explicit_config)
-    if command == "doctor":
+    if command in ("check", "doctor"):
+        if command == "doctor":
+            _warn_doctor_deprecated()
         if _has_help_flag(rest):
-            return _print_usage(doctor_help())
+            return _print_usage(check_help())
         config = _require_config(explicit_config)
-        return _cmd_doctor(
+        return _cmd_check(
             rest,
             config,
             dry_run=dry_run,
@@ -748,6 +773,8 @@ def _main(argv: list[str]) -> int:
                 f"backup-tools help {module_cls.id} accepts at most one ACTION"
             )
         action = rest[1] if len(rest) == 2 else None
+        if action == "check" and action in module_cls.actions:
+            _reject_direct_check(module_cls)
         if action is not None and action not in module_cls.actions:
             raise UsageError(
                 f"Unknown action for module '{module_cls.id}': {action} "
@@ -761,6 +788,8 @@ def _main(argv: list[str]) -> int:
             f"Unknown action for module '{module_cls.id}': {action} "
             f"(use 'backup-tools {module_cls.id} --help')"
         )
+    if action == "check":
+        _reject_direct_check(module_cls)
     if _has_help_flag(action_args):
         return _print_usage(_module_help(module_cls, action))
     args, options = _parse_action_options(

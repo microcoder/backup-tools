@@ -57,12 +57,14 @@ Core commands:
 
 - `create [--full]` — run all modules listed in `[general].modules` in order;
 - `modules [info MODULE]` — list installed modules or show metadata for one;
-- `doctor [MODULE]` — run the `check` action for enabled modules or one module;
+- `check [MODULE]` — run the `check` action for enabled modules or one module;
 - `help [MODULE [ACTION]]` — show core, module, or action help;
 - `version` — show the core version.
 
-Reserved command/module names are `create`, `modules`, `doctor`, `help`, and
-`version`. Module identifiers and action names match `[a-z][a-z0-9-]*`.
+`doctor` is a hidden deprecated alias for `check` that emits a warning to
+stderr. Reserved command/module names are `create`, `modules`, `check`,
+`doctor`, `help`, and `version`. Module identifiers and action names match
+`[a-z][a-z0-9-]*`.
 
 ### Module invocation
 
@@ -71,7 +73,10 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 ```
 
 - `backup-tools <module> <action>` runs one action of one module. The module
-  does not need to be enabled in `[general].modules`.
+  does not need to be enabled in `[general].modules`. The module `check`
+  action is invoked only by the core `backup-tools check [MODULE]` command;
+  direct `backup-tools <module> check` calls and `help MODULE check` are
+  rejected, and CLI module help omits `check` from direct actions.
 - Action options follow the action name and are parsed from the action
   method's keyword-only parameters. Unknown options, missing required options,
   missing option values, and invalid integer values are usage errors.
@@ -91,8 +96,9 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
   module work starts; direct module calls also propagate
   `ModuleUsageError`, `ModuleConfigError`, and `ModulePreconditionError` as
   `2`;
-- `doctor` returns `0` when all checks pass; if any check fails it returns `2`
-  when a check returned `2`, otherwise the first failure code;
+- `check` (and the deprecated `doctor` alias) returns `0` when all checks pass;
+  if any check fails it returns `2` when a check returned `2`, otherwise the
+  first failure code;
 - signals map to `128 + signal`: `SIGHUP` → `129`, `SIGINT` → `130`,
   `SIGTERM` → `143`. Signal exit codes take precedence.
 
@@ -252,7 +258,7 @@ declares it.
 
 Each loaded Python file is inspected for `BackupModule` subclasses defined in
 that file. Validation errors are collected and reported by `modules`,
-`doctor`, or the CLI instead of silently ignoring broken modules. The
+`check`, or the CLI instead of silently ignoring broken modules. The
 `ModuleProvider` interface is the extension point for alternative module
 sources; the current implementation uses the built-in and directory providers
 only.
@@ -273,10 +279,15 @@ There are three main modes:
    invokes each module with `orchestrated=True`. `on_error = "continue"`
    continues after failures; `stop` stops at the first failed module. Any
    non-signal module failure makes the overall command exit `1`.
-3. **`doctor`** — loads configuration, resolves enabled modules or the named
+3. **`check`** — loads configuration, resolves enabled modules or the named
    module, and invokes the `check` action without sudo or lock. Missing
-   `check` actions are reported as failures. `modules` only reads registry
-   metadata and optional configuration status; it does not invoke actions.
+   `check` actions are reported as failures. `doctor` is a hidden deprecated
+   alias for `check` that emits a warning to stderr. The module `check` action
+   remains part of the plugin API and is invoked only through this core
+   command; direct CLI invocation and module CLI help for `check` are
+   rejected, and `modules info` omits it from listed direct actions. `modules`
+   only reads registry metadata and optional configuration status; it does not
+   invoke actions.
 
 ### 3.5 Errors and isolation
 
@@ -579,7 +590,7 @@ Runtime external tools depend on the module:
 - `files` (`gpg` mode): `bash`, `coreutils`, `util-linux`, `tar`, `zstd`,
   `gnupg`, `sudo`, `gawk`, `findutils`, `squashfs-tools`, `cryptsetup`;
 - `files` (`none` mode): same without GPG/cryptsetup for plain workflows, as
-  reported by `files check`;
+  reported by `backup-tools check files`;
 - `incus`: `incus`, `tar`, `zstd`.
 
 ### CI
