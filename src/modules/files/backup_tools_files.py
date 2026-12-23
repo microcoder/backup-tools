@@ -40,12 +40,14 @@ ALLOWED_CONFIG_KEYS = {
 
 
 def _display(value: object) -> str:
+
     if isinstance(value, bool):
         return "true" if value else "false"
     return str(value)
 
 
 def validate_files_config(section: Mapping[str, Any]) -> dict[str, Any]:
+
     config = dict(section)
     unknown = sorted(set(config) - ALLOWED_CONFIG_KEYS)
     if unknown:
@@ -99,6 +101,7 @@ def validate_files_config(section: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _flatten_config_value(value: Any) -> str:
+
     if isinstance(value, list):
         return "\n".join(str(item) for item in value)
     return _display(value)
@@ -110,10 +113,12 @@ class FilesModule(BackupModule):
     description = "File-level system backup"
 
     def __init__(self, context: ModuleContext) -> None:
+
         super().__init__(context)
         self._files_config = validate_files_config(context.module_config)
 
     def _payload_env(self, response_path: Path, *, full: bool) -> dict[str, str]:
+
         env = os.environ.copy()
         for key in list(env):
             if key.startswith("BACKUP_TOOLS_MODULE_CFG_"):
@@ -138,6 +143,7 @@ class FilesModule(BackupModule):
 
     @staticmethod
     def _read_response(path: Path) -> dict[str, Any] | None:
+
         try:
             raw = path.read_text(encoding="utf-8")
         except OSError:
@@ -153,8 +159,8 @@ class FilesModule(BackupModule):
         return data
 
     def _run_bash(
-        self, action: str, args: Sequence[str], *, full: bool = False
-    ) -> ModuleResult:
+        self, action: str, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+
         fd, response_name = tempfile.mkstemp(prefix="backup-tools-files-response-")
         os.close(fd)
         response_path = Path(response_name)
@@ -237,6 +243,7 @@ class FilesModule(BackupModule):
         return ModuleResult(ok=False, exit_code=returncode if returncode > 0 else 1)
 
     def help(self, action: str | None = None) -> str:
+
         if action is not None and action not in self.actions:
             raise ModuleUsageError(
                 f"Unknown action for module '{self.id}': {action}"
@@ -264,12 +271,14 @@ class FilesModule(BackupModule):
 
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult:
+
         if args:
             raise ModuleUsageError("files check accepts no arguments")
         return self._run_bash("check", [])
 
     @action(privileged=True, lock=True)
     def create(self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+
         if args:
             raise ModuleUsageError(
                 "files create does not accept positional arguments "
@@ -279,6 +288,7 @@ class FilesModule(BackupModule):
 
     @action(privileged=True, lock=True)
     def repack(self, args: Sequence[str]) -> ModuleResult:
+
         positional = list(args)
         if len(positional) > 1:
             raise ModuleUsageError("files repack accepts at most one DIRECTORY")
@@ -287,8 +297,8 @@ class FilesModule(BackupModule):
     @staticmethod
     def _single_argument(
         action: str, args: Sequence[str], option: str | None,
-        option_name: str, placeholder: str,
-    ) -> list[str]:
+        option_name: str, placeholder: str) -> list[str]:
+
         positional = list(args)
         if option is not None:
             if positional:
@@ -306,8 +316,8 @@ class FilesModule(BackupModule):
     @staticmethod
     def _two_arguments(
         action: str, args: Sequence[str], first: str | None, second: str | None,
-        first_name: str, second_name: str, placeholders: str,
-    ) -> list[str]:
+        first_name: str, second_name: str, placeholders: str) -> list[str]:
+
         positional = list(args)
         if first is not None or second is not None:
             if positional or first is None or second is None:
@@ -325,8 +335,9 @@ class FilesModule(BackupModule):
 
     @action(privileged=True)
     def mount(
-        self, args: Sequence[str], *, image: str | None = None, mountpoint: str | None = None
-    ) -> ModuleResult:
+        self, args: Sequence[str], *, image: str | None = None,
+        mountpoint: str | None = None) -> ModuleResult:
+
         payload_args = self._two_arguments(
             "mount", args, image, mountpoint,
             "image", "mountpoint", "IMAGE and MOUNTPOINT",
@@ -335,6 +346,7 @@ class FilesModule(BackupModule):
 
     @action(privileged=True)
     def umount(self, args: Sequence[str], *, mountpoint: str | None = None) -> ModuleResult:
+
         payload_args = self._single_argument(
             "umount", args, mountpoint, "mountpoint", "MOUNTPOINT"
         )
@@ -342,14 +354,15 @@ class FilesModule(BackupModule):
 
     @action("list", privileged=True)
     def list_images(self, args: Sequence[str], *, image: str | None = None) -> ModuleResult:
+
         payload_args = self._single_argument("list", args, image, "image", "IMAGE")
         return self._run_bash("list", payload_args)
 
     @action(privileged=True)
     def extract(
         self, args: Sequence[str], *, image: str | None = None,
-        destination: str | None = None,
-    ) -> ModuleResult:
+        destination: str | None = None) -> ModuleResult:
+
         payload_args = self._two_arguments(
             "extract", args, image, destination,
             "image", "destination", "IMAGE and DEST",

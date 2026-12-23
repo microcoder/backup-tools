@@ -34,6 +34,7 @@ DEFAULT_THREADS = 0
 
 
 def parse_module_config(section: dict[str, Any]) -> tuple[int, int]:
+
     if not isinstance(section, dict):
         raise ModuleConfigError("module configuration must be a TOML table")
     unknown = sorted(set(section) - ALLOWED_CONFIG_KEYS)
@@ -43,6 +44,7 @@ def parse_module_config(section: dict[str, Any]) -> tuple[int, int]:
         )
 
     def _uint(key: str, default: int) -> int:
+
         value = section.get(key, default)
         if type(value) is not int or value < 0:
             raise ModuleConfigError(
@@ -54,6 +56,7 @@ def parse_module_config(section: dict[str, Any]) -> tuple[int, int]:
 
 
 def check_command(command: str, package: str) -> bool:
+
     if shutil.which(command) is not None:
         return True
     log_error(
@@ -64,8 +67,8 @@ def check_command(command: str, package: str) -> bool:
 
 def run_capture(
     args: Sequence[str], *, stdout: Any = subprocess.PIPE, text: bool = True,
-    stderr: Any = subprocess.PIPE,
-) -> subprocess.CompletedProcess[Any] | None:
+    stderr: Any = subprocess.PIPE) -> subprocess.CompletedProcess[Any] | None:
+
     try:
         return subprocess.run(
             list(args),
@@ -83,6 +86,7 @@ def run_capture(
 
 
 def decode_error(result: subprocess.CompletedProcess[Any] | None) -> str:
+
     if result is None:
         return ""
     stderr = getattr(result, "stderr", "")
@@ -92,6 +96,7 @@ def decode_error(result: subprocess.CompletedProcess[Any] | None) -> str:
 
 
 def _read_error_file(path: Path) -> str:
+
     try:
         return path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
@@ -99,6 +104,7 @@ def _read_error_file(path: Path) -> str:
 
 
 def sync_file(path: Path) -> None:
+
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
@@ -114,26 +120,27 @@ def sync_file(path: Path) -> None:
 class IncusBackup:
     def __init__(
         self, backup_dir: Path, staging_dir: Path | None, zstd_level: int,
-        threads: int, datetime_str: str, month: str,
-    ) -> None:
-        self.zstd_level = zstd_level
-        self.threads = threads
-        self.datetime = datetime_str
-        self.month = month
-        self.backup_dir = Path(backup_dir)
-        self.staging_dir = staging_dir
-        self.incus_dir = self.backup_dir / month / "incus"
-        self.containers_dir = self.incus_dir / "containers"
+        threads: int, datetime_str: str, month: str) -> None:
+
+        self.zstd_level: int = zstd_level
+        self.threads: int = threads
+        self.datetime: str = datetime_str
+        self.month: str = month
+        self.backup_dir: Path = Path(backup_dir)
+        self.staging_dir: Path | None = staging_dir
+        self.incus_dir: Path = self.backup_dir / month / "incus"
+        self.containers_dir: Path = self.incus_dir / "containers"
         self.work_dir: Path | None = None
-        self.own_work_dir = False
-        self.failures = 0
-        self.files_created = 0
-        self.bytes_created = 0
+        self.own_work_dir: bool = False
+        self.failures: int = 0
+        self.files_created: int = 0
+        self.bytes_created: int = 0
         self.artifacts: list[str] = []
         self.partial_files: list[Path] = []
 
     # -- setup and cleanup -------------------------------------------------
     def prepare(self) -> None:
+
         self.containers_dir.mkdir(parents=True, exist_ok=True)
         staging = self.staging_dir
         if staging is not None and staging.is_dir():
@@ -149,6 +156,7 @@ class IncusBackup:
             (self.work_dir / name).mkdir(parents=True, exist_ok=True)
 
     def cleanup(self) -> None:
+
         for part in self.partial_files:
             try:
                 part.unlink()
@@ -161,6 +169,7 @@ class IncusBackup:
 
     # -- helpers -----------------------------------------------------------
     def _record_archive(self, final: Path) -> None:
+
         try:
             size = final.stat().st_size
         except OSError:
@@ -171,6 +180,7 @@ class IncusBackup:
         log_info(f"Created Incus archive: {final}")
 
     def create_archive_from_dir(self, subdir: str, final: Path) -> bool:
+
         assert self.work_dir is not None
         if final.exists():
             log_error(f"Archive already exists: {final}")
@@ -303,6 +313,7 @@ class IncusBackup:
                 self.partial_files.remove(part)
 
     def _export_instances(self) -> None:
+
         assert self.work_dir is not None
         result = run_capture(
             ["incus", "list", "--format=csv", "--columns=n"], text=True
@@ -384,6 +395,7 @@ class IncusBackup:
 
     @staticmethod
     def _parse_resource_names(raw: str) -> list[str] | None:
+
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
@@ -404,6 +416,7 @@ class IncusBackup:
         return names
 
     def _export_resources(self, kind: str) -> None:
+
         assert self.work_dir is not None
         endpoint = "/1.0/profiles" if kind == "profiles" else "/1.0/networks"
         label = "profile" if kind == "profiles" else "network"
@@ -458,6 +471,7 @@ class IncusBackup:
             self.failures += 1
 
     def _export_databases(self) -> None:
+
         assert self.work_dir is not None
         any_dump = False
         for scope in ("global", "local"):
@@ -508,6 +522,7 @@ class IncusBackup:
             log_error("No Incus database dumps available")
 
     def run(self) -> int:
+
         self.prepare()
         self._export_instances()
         self._export_resources("profiles")
@@ -526,12 +541,14 @@ class IncusModule(BackupModule):
     description = "Incus instances, profiles, networks and databases backup"
 
     def __init__(self, context: ModuleContext) -> None:
+
         super().__init__(context)
         self._zstd_level, self._threads = parse_module_config(
             dict(context.module_config)
         )
 
     def help(self, action: str | None = None) -> str:
+
         if action is not None and action not in self.actions:
             raise ModuleUsageError(
                 f"Unknown action for module '{self.id}': {action}"
@@ -540,6 +557,7 @@ class IncusModule(BackupModule):
 
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult:
+
         if args:
             raise ModuleUsageError("incus check accepts no arguments")
         failures = 0
@@ -564,6 +582,7 @@ class IncusModule(BackupModule):
 
     @action(lock=True)
     def create(self, args: Sequence[str]) -> ModuleResult:
+
         if args:
             raise ModuleUsageError("incus create accepts no arguments")
         ctx = self.context
@@ -655,6 +674,7 @@ class IncusModule(BackupModule):
 
 
 def usage_text(action: str | None = None) -> str:
+
     if action == "check":
         return """Usage: backup-tools incus check
 

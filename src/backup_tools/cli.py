@@ -41,15 +41,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_registry() -> ModuleRegistry:
+
     return ModuleRegistry.load()
 
 
 def _debug_enabled() -> bool:
+
     value = os.environ.get("BACKUP_TOOLS_DEBUG", os.environ.get("BACKUP_DEBUG", ""))
     return value not in ("", "0", "false", "False")
 
 
 def _signal_label(signum: int) -> str:
+
     try:
         return signal.Signals(signum).name
     except ValueError:
@@ -57,10 +60,12 @@ def _signal_label(signum: int) -> str:
 
 
 def _supports_full(module_cls: type[BackupModule]) -> bool:
+
     return any(opt.name == "full" and opt.flag for opt in action_options(module_cls, "create"))
 
 
 def core_usage(registry: ModuleRegistry | None = None) -> str:
+
     lines = [
         "Usage: backup-tools [GLOBAL OPTIONS] COMMAND [ARGS...]",
         "",
@@ -114,6 +119,7 @@ def core_usage(registry: ModuleRegistry | None = None) -> str:
 
 
 def create_help() -> str:
+
     return """Usage: backup-tools [GLOBAL OPTIONS] create [--full]
 
 Run all modules enabled in [general].modules in the configured order.
@@ -136,6 +142,7 @@ Configuration:
 
 
 def modules_help() -> str:
+
     return """Usage: backup-tools modules [info MODULE]
 
 List installed modules and their status, or show details for one module.
@@ -150,6 +157,7 @@ Options:
 
 
 def doctor_help() -> str:
+
     return """Usage: backup-tools doctor [MODULE]
 
 Run the "check" action for enabled modules (or for MODULE) and report failures.
@@ -160,12 +168,14 @@ Options:
 
 
 def _print_usage(text: str) -> int:
+
     sys.stdout.write(text)
     sys.stdout.flush()
     return 0
 
 
 def _require_config(explicit_config: str | None) -> Config:
+
     path = discover_config(ROOT, explicit_config)
     if path is None:
         raise ConfigError(
@@ -176,6 +186,7 @@ def _require_config(explicit_config: str | None) -> Config:
 
 
 def _optional_config(explicit_config: str | None) -> Config | None:
+
     path = discover_config(ROOT, explicit_config)
     if path is None:
         return None
@@ -183,6 +194,7 @@ def _optional_config(explicit_config: str | None) -> Config | None:
 
 
 def _help_context() -> ModuleContext:
+
     return ModuleContext(
         config_path=Path("-"),
         config_dir=Path.cwd(),
@@ -195,12 +207,14 @@ def _help_context() -> ModuleContext:
 def _module_help(module_cls: type[BackupModule], action: str | None = None) -> str:
     # Help must work without a configuration file and without running a module
     # constructor (which may validate module_config).
+
     instance = object.__new__(module_cls)
     instance.context = _help_context()
     return instance.help(action)
 
 
 def _has_help_flag(args: list[str]) -> bool:
+
     for arg in args:
         if arg == "--":
             return False
@@ -210,8 +224,9 @@ def _has_help_flag(args: list[str]) -> bool:
 
 
 def _parse_action_options(
-    module_cls: type[BackupModule], module_id: str, action: str, tokens: list[str]
-) -> tuple[list[str], dict[str, object]]:
+    module_cls: type[BackupModule], module_id: str, action: str,
+    tokens: list[str]) -> tuple[list[str], dict[str, object]]:
+
     options = action_options(module_cls, action)
     by_name = {opt.name: opt for opt in options}
     values: dict[str, object] = {}
@@ -287,6 +302,7 @@ def _parse_action_options(
 
 
 def _parse_create_args(args: list[str]) -> bool:
+
     full = False
     for arg in args:
         if arg == "--full":
@@ -301,8 +317,8 @@ def _parse_create_args(args: list[str]) -> bool:
 
 def _run_single_module_action(
     module_cls: type[BackupModule], action: str, args: list[str],
-    options: dict[str, object], config: Config, *, dry_run: bool, non_interactive: bool,
-) -> int:
+    options: dict[str, object], config: Config, *, dry_run: bool, non_interactive: bool) -> int:
+
     started = time.monotonic()
     datetime_str, month = now_context()
     if action == "create":
@@ -360,6 +376,7 @@ def _run_single_module_action(
 
 
 def _resolve_enabled_modules(config: Config, registry: ModuleRegistry) -> list[type[BackupModule]]:
+
     result: list[type] = []
     for module_id in config.general.modules:
         try:
@@ -377,8 +394,8 @@ def _resolve_enabled_modules(config: Config, registry: ModuleRegistry) -> list[t
 
 
 def _cmd_create(
-    config: Config, *, full_requested: bool, dry_run: bool, non_interactive: bool
-) -> int:
+    config: Config, *, full_requested: bool, dry_run: bool, non_interactive: bool) -> int:
+
     registry = load_registry()
     modules = _resolve_enabled_modules(config, registry)
     if full_requested and not any(_supports_full(m) for m in modules):
@@ -450,6 +467,7 @@ def _cmd_create(
 
 
 def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
+
     registry = load_registry()
     errors = registry.errors_by_name()
     if "modules_dir" in errors:
@@ -515,8 +533,8 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
 
 
 def _cmd_doctor(
-    args: list[str], config: Config, *, dry_run: bool, non_interactive: bool
-) -> int:
+    args: list[str], config: Config, *, dry_run: bool, non_interactive: bool) -> int:
+
     if len(args) > 1:
         raise UsageError("backup-tools doctor accepts at most one MODULE")
     registry = load_registry()
@@ -600,6 +618,7 @@ def _cmd_doctor(
 
 
 def _cmd_help(args: list[str], registry: ModuleRegistry) -> int:
+
     if not args:
         return _print_usage(core_usage(registry))
     if len(args) > 2:
@@ -632,6 +651,7 @@ def _cmd_help(args: list[str], registry: ModuleRegistry) -> int:
 
 
 def _parse_leading(argv: list[str]) -> tuple[str | None, bool, bool, str, list[str]]:
+
     explicit_config: str | None = None
     dry_run = False
     non_interactive = False
@@ -677,6 +697,7 @@ def _parse_leading(argv: list[str]) -> tuple[str | None, bool, bool, str, list[s
 
 
 def _main(argv: list[str]) -> int:
+
     explicit_config, dry_run, non_interactive, command, rest = _parse_leading(argv)
     registry = load_registry()
 
@@ -758,6 +779,7 @@ def _main(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         return _main(args)

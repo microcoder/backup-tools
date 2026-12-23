@@ -43,9 +43,11 @@ class ModuleInterrupted(BackupToolsError):
     """Module execution was interrupted by a signal."""
 
     def __init__(self, signum: int) -> None:
+
         super().__init__(f"interrupted by signal {signum}")
-        self.signum = signum
+        self.signum: int = signum
 
     @property
     def exit_code(self) -> int:
+
         return 128 + self.signum

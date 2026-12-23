@@ -69,6 +69,7 @@ class ActionOption:
 
     @property
     def flag(self) -> bool:
+
         return self.value_type is bool
 
 
@@ -92,6 +93,7 @@ class ModuleContext:
     def __post_init__(self) -> None:
         # Keep the mapping read-only at the top level.  The core also copies
         # nested TOML values for each invocation before passing them in.
+
         if not isinstance(self.module_config, MappingProxyType):
             object.__setattr__(
                 self,
@@ -111,12 +113,14 @@ class ModuleResult:
     exit_code: int = 0
 
     def effective_exit_code(self) -> int:
+
         if self.ok:
             return int(self.exit_code or 0)
         return int(self.exit_code or 1)
 
 
 def _validate_action_name(name: str) -> None:
+
     if not isinstance(name, str) or not ACTION_NAME_RE.match(name):
         raise ValueError(
             f"Invalid action name {name!r}: expected [a-z][a-z0-9-]*"
@@ -124,8 +128,8 @@ def _validate_action_name(name: str) -> None:
 
 
 def _decorate_action(
-    func: Any, explicit_name: str | None, *, privileged: bool, lock: bool
-) -> Any:
+    func: Any, explicit_name: str | None, *, privileged: bool, lock: bool) -> Any:
+
     if not inspect.isfunction(func):
         raise TypeError("@action can only decorate module action methods")
     if not isinstance(privileged, bool) or not isinstance(lock, bool):
@@ -144,16 +148,13 @@ def action(name: _F) -> _F: ...
 
 @overload
 def action(
-    name: str | None = None, *, privileged: bool = False, lock: bool = False
-) -> Callable[[_F], _F]: ...
+    name: str | None = None, *, privileged: bool = False,
+    lock: bool = False) -> Callable[[_F], _F]: ...
 
 
 def action(
-    name: str | Callable[..., Any] | None = None,
-    *,
-    privileged: bool = False,
-    lock: bool = False,
-) -> Any:
+    name: str | Callable[..., Any] | None = None, *,
+    privileged: bool = False, lock: bool = False) -> Any:
     """Mark a module method as a CLI action.
 
     Supports ``@action``, ``@action()``, ``@action("explicit-name")`` and
@@ -170,12 +171,14 @@ def action(
         _validate_action_name(name)
 
     def decorator(func: Any) -> Any:
+
         return _decorate_action(func, name, privileged=privileged, lock=lock)
 
     return decorator
 
 
 def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> type[Any]:
+
     try:
         hints: dict[str, Any] = get_type_hints(func)
     except Exception:
@@ -208,8 +211,9 @@ def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> 
 
 
 def _inspect_action_method(
-    cls: type[Any], attr_name: str, func: Callable[..., Any]
-) -> tuple[inspect.Signature, list[ActionOption]]:
+    cls: type[Any], attr_name: str,
+    func: Callable[..., Any]) -> tuple[inspect.Signature, list[ActionOption]]:
+
     signature = inspect.signature(func)
     params = list(signature.parameters.values())
     if not params:
@@ -298,6 +302,7 @@ class BackupModule:
     _action_options: ClassVar[dict[str, tuple[ActionOption, ...]]] = {}
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
+
         super().__init_subclass__(**kwargs)
         handlers: dict[str, str] = {}
         specs: dict[str, ActionSpec] = {}
@@ -332,7 +337,8 @@ class BackupModule:
         cls._action_options = options
 
     def __init__(self, context: ModuleContext) -> None:
-        self.context = context
+
+        self.context: ModuleContext = context
 
     def run(self, action: str, args: Sequence[str], **options: object) -> ModuleResult:
         """Dispatch to the decorated action method, validating options."""
@@ -424,8 +430,7 @@ class BackupModule:
 
 
 def action_options(
-    module_cls: type[BackupModule], action_name: str
-) -> tuple[ActionOption, ...]:
+    module_cls: type[BackupModule], action_name: str) -> tuple[ActionOption, ...]:
     """Return declared keyword-only options for an action."""
 
     return tuple(module_cls._action_options.get(action_name, ()))

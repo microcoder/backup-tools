@@ -33,6 +33,7 @@ class ModuleProvider:
 
 
 def _import_python_file(path: Path, module_name: str) -> ModuleType:
+
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot create import spec for {path}")
@@ -51,6 +52,7 @@ def _import_python_file(path: Path, module_name: str) -> ModuleType:
 
 
 def _module_classes(module: ModuleType) -> list[type[BackupModule]]:
+
     result: list[type[BackupModule]] = []
     for value in vars(module).values():
         if (
@@ -72,6 +74,7 @@ class BuiltinModuleProvider(ModuleProvider):
     )
 
     def __init__(self, modules_root: Path | None = None) -> None:
+
         if modules_root is not None:
             root = modules_root
             self._builtins = (
@@ -82,6 +85,7 @@ class BuiltinModuleProvider(ModuleProvider):
             self._builtins = self.BUILTINS
 
     def load(self) -> tuple[list[LoadedModule], list[tuple[str, str]]]:
+
         loaded: list[LoadedModule] = []
         errors: list[tuple[str, str]] = []
         for expected_id, path, module_name in self._builtins:
@@ -106,9 +110,11 @@ class PythonDirectoryProvider(ModuleProvider):
     """Development/test provider loading ``*.py`` plugin files from a directory."""
 
     def __init__(self, directory: Path) -> None:
-        self.directory = directory
+
+        self.directory: Path = directory
 
     def load(self) -> tuple[list[LoadedModule], list[tuple[str, str]]]:
+
         loaded: list[LoadedModule] = []
         errors: list[tuple[str, str]] = []
         if not self.directory.is_dir():
@@ -136,6 +142,7 @@ class PythonDirectoryProvider(ModuleProvider):
 
 
 def _default_providers(modules_dir: Path | None = None) -> list[ModuleProvider]:
+
     if modules_dir is not None:
         return [PythonDirectoryProvider(modules_dir)]
     env_dir = os.environ.get("BACKUP_TOOLS_MODULES_DIR")
@@ -191,17 +198,16 @@ class ModuleRegistry:
     """Registry of validated BackupModule classes."""
 
     def __init__(self, providers: Sequence[ModuleProvider]) -> None:
-        self.providers = list(providers)
+
+        self.providers: list[ModuleProvider] = list(providers)
         self.modules: dict[str, type[BackupModule]] = {}
         self.errors: list[tuple[str, str]] = []
 
     @classmethod
     def load(
-        cls,
-        modules_dir: Path | str | None = None,
-        *,
-        providers: Sequence[ModuleProvider] | None = None,
-    ) -> "ModuleRegistry":
+        cls, modules_dir: Path | str | None = None, *,
+        providers: Sequence[ModuleProvider] | None = None) -> "ModuleRegistry":
+
         if providers is None:
             providers = _default_providers(
                 Path(modules_dir) if modules_dir is not None else None
@@ -211,6 +217,7 @@ class ModuleRegistry:
         return registry
 
     def refresh(self) -> None:
+
         self.modules = {}
         self.errors = []
         for provider in self.providers:
@@ -231,12 +238,14 @@ class ModuleRegistry:
                 self.modules[module_id] = module_cls
 
     def errors_by_name(self) -> dict[str, str]:
+
         result: dict[str, str] = {}
         for source, message in self.errors:
             result.setdefault(source, message)
         return result
 
     def get(self, module_id: str) -> type[BackupModule]:
+
         errors = self.errors_by_name()
         if module_id in errors:
             raise ModuleLoadError(errors[module_id])

@@ -24,6 +24,7 @@ PASSWORD_TIMEOUT = 30.0
 
 
 def _sudo_works() -> bool:
+
     if shutil.which("sudo") is None:
         return False
     try:
@@ -41,6 +42,7 @@ def _sudo_works() -> bool:
 
 def read_password(prompt: str = "Password for sudo: ") -> str:
     """Read a password from stdin with echo disabled on a terminal."""
+
     sys.stderr.write(prompt)
     sys.stderr.flush()
     fd = sys.stdin.fileno()
@@ -77,14 +79,16 @@ class Privileges:
     """Prepare and maintain sudo credentials for module execution."""
 
     def __init__(self, non_interactive: bool = False) -> None:
-        self.non_interactive = non_interactive
-        self.is_root = os.geteuid() == 0
-        self.ready = False
-        self.used_sudo = False
+
+        self.non_interactive: bool = non_interactive
+        self.is_root: bool = os.geteuid() == 0
+        self.ready: bool = False
+        self.used_sudo: bool = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def prepare(self) -> None:
+
         if self.ready:
             return
         if self.is_root:
@@ -124,11 +128,13 @@ class Privileges:
         self._start_refresher()
 
     def _start_refresher(self) -> None:
+
         if self._thread is not None:
             return
         self._stop.clear()
 
         def loop() -> None:
+
             while not self._stop.wait(SUDO_REFRESH_INTERVAL):
                 try:
                     subprocess.run(
@@ -145,6 +151,7 @@ class Privileges:
         self._thread.start()
 
     def stop(self) -> None:
+
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=1.0)
@@ -152,5 +159,6 @@ class Privileges:
         self.ready = False
 
     def log_summary(self) -> None:
+
         if self.is_root:
             log_info("Running as root; sudo is not required")

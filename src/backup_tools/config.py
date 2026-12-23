@@ -31,11 +31,13 @@ class Config:
     modules: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def module_section(self, module_id: str) -> dict[str, Any]:
+
         return self.modules.get(module_id, {})
 
 
 def config_file_candidates(root: Path, explicit: str | None = None) -> list[tuple[str, Path]]:
     """Return ordered (source, path) config candidates."""
+
     candidates: list[tuple[str, Path]] = []
     if explicit:
         candidates.append(("--config", Path(explicit).expanduser()))
@@ -54,6 +56,7 @@ def discover_config(root: Path, explicit: str | None = None) -> Path | None:
     ``--config`` and ``BACKUP_CONFIG`` are explicit and must exist.  The source
     and system locations are probed in order.
     """
+
     candidates = config_file_candidates(root, explicit)
     for source, path in candidates:
         if source in ("--config", "BACKUP_CONFIG"):
@@ -66,18 +69,21 @@ def discover_config(root: Path, explicit: str | None = None) -> Path | None:
 
 
 def _require_table(value: Any, name: str) -> dict[str, Any]:
+
     if not isinstance(value, dict):
         raise ConfigError(f"'{name}' must be a TOML table")
     return value
 
 
 def _validate_int(value: Any, name: str, *, minimum: int = 0) -> int:
+
     if type(value) is not int or value < minimum:
         raise ConfigError(f"'{name}' must be an integer >= {minimum} (got {value!r})")
     return value
 
 
 def load_config(path: Path) -> Config:
+
     try:
         raw = path.read_bytes()
     except OSError as exc:

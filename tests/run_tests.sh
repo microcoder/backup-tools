@@ -1296,6 +1296,7 @@ from backup_tools.api import (
 
 
 def _log(line: str) -> None:
+
     path = os.environ.get("PROBE_LOG")
     if path:
         with open(path, "a", encoding="utf-8") as handle:
@@ -1309,6 +1310,7 @@ class ProbeModule(BackupModule):
 
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult:
+
         if args:
             raise ModuleUsageError("probe check accepts no arguments")
         _log("check")
@@ -1318,6 +1320,7 @@ class ProbeModule(BackupModule):
 
     @action(privileged=True, lock=True)
     def create(self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+
         ctx = self.context
         lock_present = (Path(ctx.backup_dir) / ".backup.lock").exists()
         staging_present = bool(ctx.staging_dir and ctx.staging_dir.is_dir())
@@ -1351,14 +1354,9 @@ class ProbeModule(BackupModule):
 
     @action("echo")
     def echo(
-        self,
-        args: Sequence[str],
-        *,
-        count: int = 1,
-        name: str | None = None,
-        path: Path | None = None,
-        verbose: bool = False,
-    ) -> ModuleResult:
+        self, args: Sequence[str], *, count: int = 1, name: str | None = None,
+        path: Path | None = None, verbose: bool = False) -> ModuleResult:
+
         _log(
             "echo "
             + json.dumps(
@@ -1377,6 +1375,7 @@ class ProbeModule(BackupModule):
 
     @action()
     def required(self, args: Sequence[str], *, token: str) -> ModuleResult:
+
         _log(
             "required "
             + json.dumps({"args": list(args), "token": token}, sort_keys=True)
@@ -1567,21 +1566,23 @@ EOF
 value = 1
 PY
     cat > "$badroot/badapi.py" <<'PY'
+from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class BadApi(BackupModule):
     id = "badapi"
     version = "0.8.0"
     api_version = 2
     @action()
-    def check(self, args): return ModuleResult(ok=True)
+    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
     cat > "$badroot/reserved.py" <<'PY'
+from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class Reserved(BackupModule):
     id = "doctor"
     version = "0.8.0"
     @action()
-    def check(self, args): return ModuleResult(ok=True)
+    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
     cat > "$badroot/noactions.py" <<'PY'
 from backup_tools.api import BackupModule
@@ -1590,28 +1591,34 @@ class NoActions(BackupModule):
     version = "0.8.0"
 PY
     cat > "$badroot/kwargs.py" <<'PY'
+from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class BadKwargs(BackupModule):
     id = "kwargs"
     version = "0.8.0"
     @action()
-    def check(self, args, **kwargs): return ModuleResult(ok=True)
+    def check(
+        self, args: Sequence[str], **kwargs: object) -> ModuleResult:
+
+        return ModuleResult(ok=True)
 PY
     cat > "$badroot/dup_a.py" <<'PY'
+from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class DupA(BackupModule):
     id = "same"
     version = "0.8.0"
     @action()
-    def check(self, args): return ModuleResult(ok=True)
+    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
     cat > "$badroot/dup_b.py" <<'PY'
+from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class DupB(BackupModule):
     id = "same"
     version = "0.8.0"
     @action()
-    def check(self, args): return ModuleResult(ok=True)
+    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
     BACKUP_TOOLS_MODULES_DIR="$badroot" "$CLI" modules >"$out" 2>&1
     rc=$?
@@ -1644,12 +1651,13 @@ PY
     nocheck="$T/nocheck-modules"
     mkdir -p "$nocheck"
     cat > "$nocheck/nocheck.py" <<'PY'
+from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class NoCheck(BackupModule):
     id = "nocheck"
     version = "0.8.0"
     @action()
-    def create(self, args): return ModuleResult(ok=True)
+    def create(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
     cat > "$TEST_CONFIG" <<EOF
 [general]
@@ -1668,7 +1676,7 @@ EOF
     PYTHONPATH="$SRC_DIR" python3 - <<'PY'
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import MappingProxyType
 
@@ -1698,14 +1706,17 @@ class Good(Base):
 
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult:
+
         return ModuleResult(ok=True, summary="ok")
 
     @action("make-it", privileged=True, lock=True)
     def make(self, args: Sequence[str], *, full: bool = False, count: int = 1) -> ModuleResult:
+
         return ModuleResult(ok=True, summary=f"{full}:{count}:{list(args)}")
 
     @action()
     def multi_word(self, args: Sequence[str], *, some_option: str = "x") -> ModuleResult:
+
         return ModuleResult(ok=True, summary=some_option)
 
 
@@ -1722,7 +1733,9 @@ assert action_options(Good, "make-it")[0].name == "full"
 assert action_options(Good, "multi-word")[0].name == "some-option"
 
 
-def expect_error(factory, exc_type, needle):
+def expect_error(
+    factory: Callable[[], object], exc_type: type[BaseException], needle: str) -> None:
+
     try:
         factory()
     except exc_type as exc:
@@ -1731,62 +1744,67 @@ def expect_error(factory, exc_type, needle):
         raise AssertionError(f"expected {exc_type.__name__}")
 
 
-def make_bad_duplicate():
+def make_bad_duplicate() -> type[BackupModule]:
+
     class Duplicate(BackupModule):
         id = "dup"
         version = "1"
         @action()
-        def one(self, args): pass
+        def one(self, args: Sequence[str]) -> None: pass
         @action("one")
-        def two(self, args): pass
+        def two(self, args: Sequence[str]) -> None: pass
     return Duplicate
 
 
 expect_error(make_bad_duplicate, ValueError, "Duplicate action name")
 
 
-def make_bad_kwargs():
+def make_bad_kwargs() -> type[BackupModule]:
+
     class BadKwargs(BackupModule):
         id = "badkw"
         version = "1"
         @action()
-        def one(self, args, **kwargs): pass
+        def one(self, args: Sequence[str], **kwargs: object) -> None: pass
     return BadKwargs
 
 
 expect_error(make_bad_kwargs, TypeError, "must not accept **kwargs")
 
 
-def make_bad_type():
+def make_bad_type() -> type[BackupModule]:
+
     class BadType(BackupModule):
         id = "badtype"
         version = "1"
         @action()
-        def one(self, args, *, value: float = 1.0): pass
+        def one(self, args: Sequence[str], *, value: float = 1.0) -> None: pass
     return BadType
 
 
 expect_error(make_bad_type, TypeError, "Unsupported type annotation")
 
 
-def make_bad_default():
+def make_bad_default() -> type[BackupModule]:
+
     class BadDefault(BackupModule):
         id = "baddefault"
         version = "1"
         @action()
-        def one(self, args, *, count: int = "1"): pass
+        def one(self, args: Sequence[str], *, count: int = "1") -> None: pass
     return BadDefault
 
 
 expect_error(make_bad_default, TypeError, "Default for option")
 
 
-def make_bad_default_bool():
+def make_bad_default_bool() -> type[BackupModule]:
+
     class BadDefaultBool(BackupModule):
         id = "baddefaultbool"
         version = "1"
         @action()
-        def one(self, args, *, flag: bool = "yes"): pass
+        def one(self, args: Sequence[str], *, flag: bool = "yes") -> None: pass
     return BadDefaultBool
 
 
@@ -1802,7 +1820,8 @@ ctx = ModuleContext(
     module_config={"x": [1, 2]},
 )
 assert isinstance(ctx.module_config, MappingProxyType)
-def mutate_module_config():
+def mutate_module_config() -> None:
+
     ctx.module_config["y"] = 1
 
 
@@ -1829,7 +1848,8 @@ class Required(BackupModule):
     version = "1"
 
     @action()
-    def go(self, args, *, token: str) -> ModuleResult:
+    def go(self, args: Sequence[str], *, token: str) -> ModuleResult:
+
         return ModuleResult(ok=True)
 
 
@@ -1844,7 +1864,8 @@ class Fresh(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         instances.append(self)
         return ModuleResult(ok=True)
 
@@ -1860,7 +1881,8 @@ class ConfigFail(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         raise ModuleConfigError("bad cfg")
 
 
@@ -1872,7 +1894,8 @@ class PreconditionFail(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         raise ModulePreconditionError("pre failed")
 
 
@@ -1884,7 +1907,8 @@ class UsageFail(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         raise ModuleUsageError("bad usage")
 
 
@@ -1896,7 +1920,8 @@ class RuntimeFail(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         raise RuntimeError("boom")
 
 
@@ -1909,7 +1934,8 @@ class ModuleFail(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         raise ModuleError("module failed")
 
 
@@ -1922,7 +1948,8 @@ class BadResult(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         return ModuleResult(ok=False, summary="failed")
 
 
@@ -1935,7 +1962,8 @@ class Interrupted(BackupModule):
     version = "1"
 
     @action()
-    def check(self, args):
+    def check(self, args: Sequence[str]) -> ModuleResult:
+
         raise ModuleInterrupted(2)
 
 
@@ -4640,6 +4668,7 @@ SUPPORTS_FULL = $supports
 
 
 def _create(module: BackupModule, args: Sequence[str], full: bool) -> ModuleResult:
+
     if args:
         raise ModuleUsageError(f"{MODULE_ID} create accepts no arguments")
     ctx = module.context
@@ -4671,6 +4700,7 @@ class ProbeModule(BackupModule):
 
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult:
+
         if args:
             raise ModuleUsageError(f"{MODULE_ID} check accepts no arguments")
         return ModuleResult(ok=True, summary=f"{MODULE_ID} check ok")
@@ -4678,15 +4708,13 @@ class ProbeModule(BackupModule):
     if SUPPORTS_FULL:
         @action(lock=True)
         def create(
-            self,
-            args: Sequence[str],
-            *,
-            full: bool = False,
-        ) -> ModuleResult:
+            self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+
             return _create(self, args, full)
     else:
         @action(lock=True)
         def create(self, args: Sequence[str]) -> ModuleResult:
+
             return _create(self, args, False)
 PY
     done

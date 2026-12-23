@@ -13,6 +13,7 @@ from .errors import PreflightError
 
 
 def existing_ancestor(path: str) -> str:
+
     current = os.path.normpath(path)
     while not os.path.exists(current):
         parent = os.path.dirname(current)
@@ -23,6 +24,7 @@ def existing_ancestor(path: str) -> str:
 
 
 def check_mount_and_space(backup_dir: str, min_free_mb: int) -> None:
+
     existing = existing_ancestor(backup_dir)
     if not os.path.isdir(existing):
         raise PreflightError(f"Cannot find directory for BACKUP_DIR: {backup_dir}")
@@ -72,6 +74,7 @@ def check_mount_and_space(backup_dir: str, min_free_mb: int) -> None:
 
 
 def check_writable_dir(directory: str) -> None:
+
     if os.path.exists(directory) and not os.access(directory, os.W_OK):
         raise PreflightError(f"No write permission for backup directory: {directory}")
 
@@ -80,12 +83,14 @@ class BackupLock:
     """Exclusive non-blocking lock on BACKUP_DIR/.backup.lock."""
 
     def __init__(self, backup_dir: str) -> None:
-        self.backup_dir = Path(backup_dir)
-        self.lock_path = self.backup_dir / ".backup.lock"
+
+        self.backup_dir: Path = Path(backup_dir)
+        self.lock_path: Path = self.backup_dir / ".backup.lock"
         self.fd: int | None = None
-        self.held = False
+        self.held: bool = False
 
     def acquire(self) -> None:
+
         try:
             os.makedirs(self.backup_dir, exist_ok=True)
         except OSError as exc:
@@ -105,6 +110,7 @@ class BackupLock:
         self.held = True
 
     def release(self) -> None:
+
         if self.fd is None:
             return
         try:
@@ -122,6 +128,7 @@ class BackupLock:
 
 
 def make_staging_dir(backup_dir: str) -> Path:
+
     try:
         path = Path(tempfile.mkdtemp(prefix=".tmp-backup-tools-", dir=backup_dir))
     except OSError as exc:
@@ -135,6 +142,7 @@ def make_staging_dir(backup_dir: str) -> Path:
 
 def cleanup_path(path: Path | str, *, allow_sudo: bool = False) -> None:
     """Best-effort removal of a staging directory, using sudo as a fallback."""
+
     path_str = str(path)
     if not os.path.exists(path_str):
         return

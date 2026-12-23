@@ -23,6 +23,7 @@ from .log import log_error, log_info, log_warn
 
 
 def now_context() -> tuple[str, str]:
+
     timestamp = datetime.now().strftime("%Y.%m.%d-%H%M%S")
     return timestamp, timestamp[:7]
 
@@ -34,10 +35,12 @@ class ModuleOutcome:
 
     @property
     def exit_code(self) -> int:
+
         return self.result.effective_exit_code()
 
 
 def _debug_enabled() -> bool:
+
     value = os.environ.get("BACKUP_TOOLS_DEBUG", os.environ.get("BACKUP_DEBUG", ""))
     return value not in ("", "0", "false", "False")
 
@@ -46,9 +49,11 @@ class _SignalGuard:
     """Translate SIGINT/SIGTERM/SIGHUP into ModuleInterrupted."""
 
     def __init__(self) -> None:
+
         self._old: dict[int, Any] = {}
 
     def __enter__(self) -> "_SignalGuard":
+
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             try:
                 self._old[sig] = signal.getsignal(sig)
@@ -59,6 +64,7 @@ class _SignalGuard:
         return self
 
     def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+
         for sig, handler in self._old.items():
             try:
                 signal.signal(sig, handler)
@@ -68,10 +74,12 @@ class _SignalGuard:
 
     @staticmethod
     def _handle(signum: int, _frame: Any) -> None:
+
         raise ModuleInterrupted(signum)
 
 
 def _signal_label(signum: int) -> str:
+
     try:
         return signal.Signals(signum).name
     except ValueError:
@@ -80,8 +88,7 @@ def _signal_label(signum: int) -> str:
 
 def invoke_module(
     module_cls: type[BackupModule], action: str, args: Sequence[str],
-    options: dict[str, object], context: ModuleContext,
-) -> ModuleOutcome:
+    options: dict[str, object], context: ModuleContext) -> ModuleOutcome:
     """Instantiate a fresh module and invoke one action in-process."""
 
     module_id = getattr(module_cls, "id", module_cls.__name__)
@@ -140,6 +147,7 @@ def invoke_module(
 
 
 def print_create_summary(results: Sequence[tuple[str, ModuleResult]], elapsed: float) -> None:
+
     log_info(f"Backup summary ({elapsed:.0f}s):")
     for module_id, result in results:
         if result.ok and result.skipped:
