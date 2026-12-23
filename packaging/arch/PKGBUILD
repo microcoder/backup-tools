@@ -1,15 +1,16 @@
 # Maintainer: Vladimir Demenev <vademenev@gmail.com>
 #
 # Local development PKGBUILD. Replace the git source below with the GitHub
-# release archive URL after the public repository and the v0.6.0 tag exist.
+# release archive URL after the public repository and the v0.8.0 tag exist.
 
 pkgname=backup-tools
-pkgver=0.6.0
+pkgver=0.8.0
 pkgrel=1
-pkgdesc="Backup tools for system and Incus with SquashFS/LUKS2 image repacking"
+pkgdesc="Modular backup tool for files and Incus with SquashFS/LUKS2 repacking"
 arch=('any')
 license=('MIT')
 depends=(
+    'python'
     'bash'
     'coreutils'
     'util-linux'
@@ -24,14 +25,9 @@ depends=(
 )
 optdepends=(
     'incus: create and export Incus backups'
-    'jq: process Incus API responses'
 )
 makedepends=('git')
-backup=(
-    'etc/backup-tools/backup.conf'
-    'etc/backup-tools/include_list.txt'
-    'etc/backup-tools/exclude_list.txt'
-)
+backup=('etc/backup-tools/backup.toml')
 source=("${pkgname}.git::git+file://${startdir}/../..")
 sha256sums=('SKIP')
 
@@ -42,23 +38,35 @@ package() {
     local configdir="${pkgdir}/etc/backup-tools"
     local docdir="${pkgdir}/usr/share/doc/backup-tools"
     local licensedir="${pkgdir}/usr/share/licenses/backup-tools"
+    local unitdir="${pkgdir}/usr/lib/systemd/system"
 
-    install -d "${libdir}" "${bindir}" "${configdir}" "${docdir}" "${licensedir}"
+    install -d \
+        "${libdir}/backup_tools" \
+        "${libdir}/modules/files/bin" \
+        "${libdir}/modules/files/lib" \
+        "${libdir}/modules/incus" \
+        "${bindir}" "${configdir}" "${docdir}" "${licensedir}" "${unitdir}"
 
-    install -m 0644 "${src}/src/backup_common.sh" "${libdir}/backup_common.sh"
-    install -m 0755 \
-        "${src}/src/backup-tools" \
-        "${src}/src/backup_image.sh" \
-        "${src}/src/create_incus_backup.sh" \
-        "${src}/src/create_system_backup.sh" \
-        "${src}/src/repack_backup.sh" \
-        "${libdir}/"
+    install -m 0755 "${src}/src/backup-tools" "${libdir}/backup-tools"
+    install -m 0644 "${src}"/src/backup_tools/*.py \
+        "${libdir}/backup_tools/"
+
+    install -m 0644 "${src}/src/modules/files/backup_tools_files.py" \
+        "${libdir}/modules/files/backup_tools_files.py"
+    install -m 0755 "${src}/src/modules/files/bin/files" \
+        "${libdir}/modules/files/bin/files"
+    install -m 0644 "${src}"/src/modules/files/lib/*.sh \
+        "${libdir}/modules/files/lib/"
+
+    install -m 0644 "${src}/src/modules/incus/backup_tools_incus.py" \
+        "${libdir}/modules/incus/backup_tools_incus.py"
 
     ln -s "../lib/backup-tools/backup-tools" "${bindir}/backup-tools"
 
-    install -m 0644 "${src}/src/backup.conf" "${configdir}/backup.conf"
-    install -m 0644 "${src}/src/include_list.txt" "${configdir}/include_list.txt"
-    install -m 0644 "${src}/src/exclude_list.txt" "${configdir}/exclude_list.txt"
+    install -m 0644 "${src}/src/backup.toml" "${configdir}/backup.toml"
+
+    install -m 0644 "${src}/packaging/systemd/backup-tools.service" "${unitdir}/"
+    install -m 0644 "${src}/packaging/systemd/backup-tools.timer" "${unitdir}/"
 
     install -m 0644 "${src}/docs/help.md" "${docdir}/help.md"
     install -m 0644 "${src}/docs/help.ru.md" "${docdir}/help.ru.md"

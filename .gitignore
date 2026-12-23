@@ -5,3 +5,10 @@
 /packaging/arch/backup-tools/
 /packaging/arch/backup-tools.git/
 /packaging/arch/.SRCINFO
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local user configuration and personal lists (never commit)
+/my-configs/

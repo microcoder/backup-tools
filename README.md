@@ -2,40 +2,60 @@
 
 **English** | [Русский](README.ru.md)
 
-`backup-tools` creates encrypted system backups and Incus backups, repacks
-monthly system tar chains into a single SquashFS image inside a LUKS2
-container, and lets you list, mount, extract, and unmount that image without
-unpacking the whole backup.
+`backup-tools` is a modular backup tool with a Python 3.11+ standard-library
+core and a Python plugin API; a module may be implemented in Python or invoke
+external tools written in any language. The official modules are `files` (a
+Python wrapper around the Bash implementation) for file-level backups and
+`incus` (Python) for Incus exports. Monthly `files` tar chains can be repacked
+into a single SquashFS image — inside a LUKS2 container with a GPG-encrypted
+key bundle, or as a plain SquashFS image.
 
 ## Features
 
-- System backups with GNU tar incremental chains, zstd compression, and GnuPG
-  encryption for multiple recipients.
-- Incus backups of instances, profiles, networks, and databases.
-- Monthly repacking of a tar chain into a mountable SquashFS/LUKS2 image with
-  key bundle and LUKS2 header backups.
-- Read-only image mounting, listing, extraction, and salvage of damaged
-  images.
-- A single `backup-tools` CLI with `create`, `repack`, `mount`, `umount`,
-  `list`, `extract`, and `help` subcommands.
-- A shared lock that prevents concurrent create/repack operations while image
-  access remains possible.
+- Module-first CLI: `backup-tools files create`, `backup-tools incus create`,
+  `backup-tools files repack`, and so on. `backup-tools create` runs all
+  modules enabled in `[general].modules` in configured order.
+- `files` module: GNU tar incremental chains, zstd compression, optional GnuPG
+  encryption (`encryption = "gpg"`) or plain archives (`encryption = "none"`),
+  configurable post-creation verification (`verify = "auto" | "always" |
+  "never"`), and a monthly `manifest.txt`.
+- Monthly repacking into either a SquashFS/LUKS2 image with a GPG-encrypted
+  key bundle and LUKS2 header backup, or a plain SquashFS image.
+- Read-only mounting, listing, extraction, unmounting, and salvage of damaged
+  LUKS2 images.
+- `incus` module: exports instances, profiles, networks, and databases without
+  `jq`; unencrypted in v1. `incus` remains an optional dependency.
+- Python plugin API: `BackupModule` subclasses with `@action`-decorated
+  methods; action options come from keyword-only method parameters, and the
+  core injects an immutable `ModuleContext` and receives a `ModuleResult`.
+- Single TOML configuration file, shared lock, staging directories, per-module
+  `check` action used by `doctor`, and a systemd service/timer for unattended
+  operation.
+- Core asks for sudo once per privileged run; modules never prompt.
 
 ## Requirements
 
-Required packages on Arch Linux are listed in `packaging/arch/PKGBUILD`:
-`bash`, `coreutils`, `util-linux`, `tar`, `zstd`, `gnupg`, `sudo`, `gawk`,
-`findutils`, `squashfs-tools`, and `cryptsetup`. Optional packages are `incus`
-(for Incus backups) and `jq` (for processing Incus API responses).
+The Arch Linux package depends on `python` (3.11+), `bash`, `coreutils`,
+`util-linux`, `tar`, `zstd`, `gnupg`, `sudo`, `gawk`, `findutils`,
+`squashfs-tools`, and `cryptsetup`. `incus` is an optional dependency for the
+`incus` module; `jq` is not required.
 
-You also need at least one GPG key configured in `BACKUP_GPG_KEYS`, a backup
-target directory mounted at `BACKUP_DIR` (not on the root filesystem) with
-enough free space, and `sudo` access for system backups, repacking, and image
-operations.
+For `files` backups, configure a backup directory not located on the root
+filesystem (that is, the backup disk is mounted), enough free space, and
+include/exclude lists. Create personal lists yourself — the package does not
+ship `include_list.txt` or `exclude_list.txt`.
+
+In `encryption = "gpg"` mode, at least one GPG recipient is required in
+`[modules.files].gpg_recipients`. Public keys are sufficient to create
+archives; a private key of at least one recipient is needed for verification
+by decryption, repacking, and image operations (see [Encryption and
+verification](#encryption-and-verification)). In `encryption = "none"` mode no
+GPG keys are needed. `sudo` access is required for file backups, repacking,
+and image operations unless the tool runs as root (for example from systemd).
 
 ## Installation
 
-### Arch package
+### Arch Linux package
 
 The package recipe is in `packaging/arch/PKGBUILD`. Build it from the committed
 repository HEAD:
@@ -43,28 +63,40 @@ repository HEAD:
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U backup-tools-0.6.0-1-any.pkg.tar.zst
+sudo pacman -U backup-tools-0.8.0-1-any.pkg.tar.zst
 ```
 
 The installed package provides:
 
-- `/usr/bin/backup-tools` — the only public command (symlink into
-  `/usr/lib/backup-tools/`);
-- `/usr/lib/backup-tools/` — internal scripts and shared library;
-- `/etc/backup-tools/backup.conf`, `include_list.txt`, `exclude_list.txt` —
-  configuration and include/exclude lists;
-- `/usr/share/doc/backup-tools/help.md` and `help.ru.md` — full documentation;
-- `/usr/share/licenses/backup-tools/LICENSE`.
+| Purpose | Path |
+|---|---|
+| Public command | `/usr/bin/backup-tools` (symlink to the launcher) |
+| Core and launcher | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
+| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Configuration | `/etc/backup-tools/backup.toml` |
+| Systemd units (not enabled by default) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
+| Documentation | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
+| License | `/usr/share/licenses/backup-tools/LICENSE` |
+
+On package installation, create `/etc/backup-tools/include_list.txt` and
+`/etc/backup-tools/exclude_list.txt` for your system, or point
+`[modules.files].include_list` / `exclude_list` at other files. The package
+ships only a generic `backup.toml` without personal paths or lists.
 
 ### Running from source
 
-No installation is required for development or testing. The project layout is:
+No installation is required for development or testing. Layout:
 
 ```
-src/                  CLI, internal scripts, config, include/exclude lists
-docs/                 help.md (English) and help.ru.md (Russian)
-tests/run_tests.sh    integration test suite
-packaging/arch/       Arch PKGBUILD
+src/backup-tools             Python launcher
+src/backup.toml              source-tree configuration
+src/backup_tools/            Python core package
+src/modules/files/           files module (Python wrapper + Bash payload)
+src/modules/incus/           incus module (Python)
+docs/                        help.md (EN), help.ru.md (RU), architecture.md
+tests/run_tests.sh           integration test suite
+packaging/arch/              Arch PKGBUILD
+packaging/systemd/           backup-tools.service, backup-tools.timer
 ```
 
 Run commands from `src/`:
@@ -72,35 +104,65 @@ Run commands from `src/`:
 ```bash
 cd src
 ./backup-tools --version
-./backup-tools create --system --dry-run
+./backup-tools --dry-run files create
 ./backup-tools --help
+./backup-tools modules
+./backup-tools doctor files
 ```
 
-The source tree `src/backup.conf` is used automatically when running from
-`src/`; edit it or pass `BACKUP_CONFIG=/path/to/backup.conf`. Environment
-variables override configuration file values.
+`src/backup.toml` is used automatically when running from source. Edit it or
+pass another file with `--config=PATH` or `BACKUP_CONFIG=/path/to/backup.toml`.
+Relative paths in the configuration resolve against the directory containing
+the configuration file.
 
 ## Configuration
 
-Configuration is searched in this order:
+Configuration is a single TOML file searched in this order:
 
-1. `BACKUP_CONFIG` (explicit path, if set);
-2. `backup.conf` next to the scripts (source tree);
-3. `/etc/backup-tools/backup.conf` (installed package).
+1. `--config=PATH`;
+2. `BACKUP_CONFIG` environment variable;
+3. `backup.toml` next to the scripts (source tree);
+4. `/etc/backup-tools/backup.toml` (installed package; tests may override the
+   system path with `BACKUP_SYSTEM_CONFIG`).
 
-Main settings in `backup.conf`:
+Example:
 
-- `BACKUP_DIR` — backup storage root;
-- `BACKUP_GPG_KEYS` — comma-separated GPG recipients;
-- `INCLUDE_LIST`, `EXCLUDE_LIST` — paths to system backup include/exclude
-  lists;
-- `ZSTD_SYSTEM_LEVEL`, `ZSTD_INCUS_LEVEL`, `ZSTD_THREADS` — compression
-  settings;
-- `BACKUP_MIN_FREE_MB` — minimum free space required on the target filesystem.
+```toml
+[general]
+backup_dir = "/mnt/backup"
+min_free_mb = 2048
+modules = ["files"]
+on_error = "continue"
 
-`BACKUP_CONFIG_DIR` is available while `backup.conf` is read and points to the
-directory containing the selected configuration, so companion files can be
-referenced as `${BACKUP_CONFIG_DIR}/include_list.txt`.
+[modules.files]
+include_list = "/etc/backup-tools/include_list.txt"
+exclude_list = "/etc/backup-tools/exclude_list.txt"
+encryption = "gpg"          # "gpg" | "none"
+verify = "auto"             # "auto" | "always" | "never"
+gpg_recipients = [
+  "Backup Key <backup@example.org>",
+]
+# gpg_home = "/etc/backup-tools/gnupg"
+zstd_level = 19
+threads = 0
+
+[modules.incus]
+zstd_level = 10
+threads = 0
+```
+
+`[general]` keys:
+
+- `backup_dir` — root of backup storage; must not be on the root filesystem;
+- `min_free_mb` — minimum free space required before a backup (default 1024);
+- `modules` — enabled modules and their execution order (default `["files"]`);
+- `on_error` — `"continue"` (default) runs remaining modules after a failure;
+  `"stop"` stops at the first failed module. A failed module makes
+  `backup-tools create` exit 1.
+
+Unknown sections or keys are rejected. `modules` and `doctor` are core
+commands, not ordinary modules; `create`, `modules`, `doctor`, `help`, and
+`version` are reserved names.
 
 ## Usage
 
@@ -108,49 +170,170 @@ referenced as `${BACKUP_CONFIG_DIR}/include_list.txt`.
 # Version and help
 backup-tools --version
 backup-tools --help
-backup-tools help create
-backup-tools help repack
-backup-tools help mount
+backup-tools help files
+backup-tools help files create
+backup-tools files create --help
 
-# System and Incus backups
-backup-tools create                  # both parts (Incus skipped if absent)
-backup-tools create --system         # system only
-backup-tools create --incus          # Incus only
-backup-tools create --system --full  # start a new full system chain
-backup-tools create --dry-run        # show planned actions
+# Core commands
+backup-tools --config=/path/to/backup.toml --dry-run create
+backup-tools modules
+backup-tools modules info files
+backup-tools doctor
+backup-tools doctor files
 
-# Repack a monthly system tar chain into SquashFS/LUKS2
-backup-tools repack /path/to/BACKUP_DIR/YYYY.MM/system
+# Run all enabled modules in configured order
+backup-tools create
+backup-tools create --full
+backup-tools --dry-run create --full
+backup-tools --non-interactive create
+
+# Run one module directly (module exit codes are preserved)
+backup-tools files create [--full]
+backup-tools --dry-run files create [--full]
+backup-tools incus create
+backup-tools --dry-run incus create
+
+# Repack a monthly files chain into an image
+backup-tools files repack [DIRECTORY]
 
 # Work with an image
-backup-tools list IMAGE
-backup-tools mount IMAGE MOUNTPOINT
-backup-tools umount MOUNTPOINT
-backup-tools extract IMAGE DEST
+backup-tools files list IMAGE
+backup-tools files mount IMAGE MOUNTPOINT
+backup-tools files umount MOUNTPOINT
+backup-tools files extract IMAGE DEST
 ```
 
-`backup-tools create` without selectors runs Incus (if installed) and then the
-system backup while holding the shared `BACKUP_DIR/.backup.lock`. Exit codes:
-`0` success, `1` system/preparation failure, `2` system backup succeeded but
-the Incus backup failed.
+Global options (`--config=PATH`, `--dry-run`, `--non-interactive`) are given
+before the module/command; action options such as `--full` follow the action.
+Value options accept `--key=value` (preferred) or `--key value`. Image actions
+accept positional arguments or named options:
+`backup-tools files mount --image=IMAGE --mountpoint=MOUNTPOINT`,
+`files umount --mountpoint=MOUNTPOINT`, `files list --image=IMAGE`, and
+`files extract --image=IMAGE --destination=DEST`.
+
+`backup-tools create` runs the modules listed in `[general].modules` in order
+while holding the shared lock `BACKUP_DIR/.backup.lock` and a staging
+directory. `--full` is forwarded only to modules whose `create` action
+declares a `full` option (`files`) and is rejected if no enabled module
+supports it. If `incus` is installed but not enabled, it can be run explicitly
+with `backup-tools incus create`.
+
+Exit codes:
+
+- `0` — success;
+- `1` — a module failed during execution, or `backup-tools create` had any
+  module failure (including a module precondition/usage/config error);
+- `2` — configuration, argument, precondition, lock, or module-load error
+  before module work starts; a direct module action also propagates
+  `ModuleUsageError`, `ModuleConfigError`, and `ModulePreconditionError` as
+  exit 2;
+- `doctor` exits 0 when all checks pass; if any check fails it exits 2 when a
+  failed check returned 2, otherwise with the first failure code; signal exit
+  codes take precedence.
+
+Signals (`SIGHUP`/`SIGINT`/`SIGTERM`) propagate as `129`/`130`/`143`.
+`backup-tools files mount/umount/list/extract` do not take the shared lock and
+may run concurrently with backup creation or repacking.
+
+## Encryption and verification
+
+Settings live in `[modules.files]`. `incus` backups are unencrypted in v1.
+
+| Mode | Tar archives | Repacked image | Repack/mount/list/extract |
+|---|---|---|---|
+| `encryption = "gpg"` | `.tar.zst.gpg`, encrypted for all `gpg_recipients` | `*_full.squashfs.luks.img` + `*.luks-key.gpg` + `*.luks-header` | Need private key of at least one recipient; no GPG keys needed to create archives if verification is skipped |
+| `encryption = "none"` | plain `.tar.zst` | plain `*_full.squashfs.img` | No GPG, LUKS2, or key bundle |
+
+`verify` controls verification of created archives and images:
+
+- `auto` (default): in `gpg` mode, verify when a private recipient key is
+  available; otherwise skip verification with a warning and record
+  `# verified	false` in the manifest. In `none` mode, always verify.
+- `always`: require a private recipient key in `gpg` mode and perform full
+  verification; fail preflight if no private key is available.
+- `never`: skip post-creation verification and record `# verified	false`.
+  In `gpg` mode, `repack` still requires a private recipient key because it
+  must decrypt the source tar archives.
+
+`gpg_home` selects an optional GNUPGHOME directory containing the keyring for
+verification, decryption, repacking, and image access. Relative paths resolve
+against the configuration directory. In systemd service mode, set `gpg_home`
+if private keys do not live in root's default keyring.
+
+The encryption mode is fixed for a monthly chain/image: changing it requires a
+new chain (use `--full`) or a new month. Plain mode provides no encryption or
+integrity protection beyond the filesystem/disk where `BACKUP_DIR` lives. See
+[docs/help.md](docs/help.md) for details and manual recovery commands.
+
+## Directory layout
+
+```
+BACKUP_DIR/
+  YYYY.MM/
+    files/
+      manifest.txt
+      backup_files_YYYY.MM.snar
+      backup_files_<date-time>_full.tar.zst[.gpg]
+      backup_files_<date-time>_inc.tar.zst[.gpg]
+      backup_files_<date-time>_full.squashfs.luks.img   # gpg mode after repack
+      backup_files_<date-time>.luks-key.gpg             # gpg mode after repack
+      backup_files_<date-time>.luks-header              # gpg mode after repack
+      backup_files_<date-time>_full.squashfs.img        # none mode after repack
+    incus/
+      containers/<name>_<date-time>.tar.gz
+      profiles_<date-time>.tar.zst
+      networks_<date-time>.tar.zst
+      database_<date-time>.tar.zst
+```
+
+`manifest.txt` starts with comment rows `# encryption` and `# verified`,
+followed by archive rows (`full`, `inc`) or image rows (`image`, and in `gpg`
+mode `key` and `header`). After successful repacking the source tar archives
+and `.snar` are deleted; on failure the old chain and manifest stay intact.
+
+## Privileges and service mode
+
+In manual mode the core prompts for the sudo password once before a privileged
+module action and keeps the sudo timestamp fresh in the background. Modules
+use non-interactive `sudo` and never prompt. `--non-interactive` disables
+password prompts and progress output; it requires passwordless sudo or
+running as root. Progress lines are shown only in a TTY; `NO_COLOR=1` disables
+colors.
+
+For unattended backups, install and enable the provided systemd timer (root
+runs the service, so no sudo password is needed):
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now backup-tools.timer
+systemctl status backup-tools.timer
+journalctl -u backup-tools.service
+```
+
+The service runs `backup-tools --non-interactive create` with
+`NO_COLOR=1`. It is not enabled automatically on package installation.
+Automatic `NOPASSWD` sudoers configuration is never performed.
 
 ## Documentation
 
 - [English help](docs/help.md)
 - [Русская справка](docs/help.ru.md)
+- [Architecture and plan (Russian)](docs/architecture.md)
 
-The same documentation is installed under `/usr/share/doc/backup-tools/`.
+The same help files are installed under `/usr/share/doc/backup-tools/`.
 
 ## Tests
 
-The test suite uses temporary directories and local mocks for privileged
-commands (with real GnuPG, tar, and zstd):
+The integration suite uses temporary directories, local tempfile/mock
+configurations, and real GnuPG, tar, zstd, cryptsetup, and squashfs-tools;
+privileged commands (`sudo`, `mount`, `umount`) and `incus` are stubbed:
 
 ```bash
-./tests/run_tests.sh
+bash tests/run_tests.sh
 ```
 
-CI runs syntax checks, the test suite, and an Arch package build.
+CI checks Bash/Python syntax, runs the test suite, builds the Arch package,
+and verifies the package contents.
 
 ## License
 

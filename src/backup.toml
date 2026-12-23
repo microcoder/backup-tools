@@ -1,0 +1,54 @@
+# backup-tools configuration.
+#
+# Installed package: /etc/backup-tools/backup.toml
+# Source tree:       src/backup.toml
+#
+# Search order:
+#   1. --config=PATH
+#   2. BACKUP_CONFIG
+#   3. backup.toml next to the scripts (source tree)
+#   4. /etc/backup-tools/backup.toml (installed package)
+#
+# Relative paths in a module section are resolved against the directory that
+# contains this file.
+
+[general]
+# Root directory for monthly backup subdirectories.  It must not be on the
+# root filesystem; the backup disk should be mounted before a backup starts.
+backup_dir = "/mnt/backup"
+# Minimum free space required on the backup filesystem, in MiB.
+min_free_mb = 2048
+# Enabled modules and their execution order.  Installed modules that are not
+# listed here can still be run explicitly, for example:
+#   backup-tools incus create
+modules = ["files"]
+# continue: run the remaining modules after a failure and exit 1.
+# stop:     stop at the first failed module and exit 1.
+on_error = "continue"
+
+[modules.files]
+# Include/exclude lists are user-owned files.  The package does not ship
+# personal lists; create these files before the first backup.
+include_list = "/etc/backup-tools/include_list.txt"
+exclude_list = "/etc/backup-tools/exclude_list.txt"
+# "gpg" encrypts tar archives and the LUKS2 image key bundle with GPG.
+# "none" creates plain .tar.zst archives and plain SquashFS images.
+encryption = "gpg"
+# auto:   verify when a private recipient key is available, otherwise warn.
+# always: require a private recipient key and full verification.
+# never:  do not run post-creation verification.
+verify = "auto"
+gpg_recipients = [
+  "Backup Key <backup@localhost>",
+]
+# Optional GNUPGHOME containing private keys for verification, repacking and
+# image access.  Leave unset to use the user's default keyring.
+# gpg_home = "/etc/backup-tools/gnupg"
+zstd_level = 19
+# 0 means automatic thread count.
+threads = 0
+
+[modules.incus]
+# Incus backups are not encrypted in v1 and do not require sudo or jq.
+zstd_level = 10
+threads = 0

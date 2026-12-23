@@ -23,19 +23,24 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          bash -n src/backup-tools
-          for script in src/*.sh tests/run_tests.sh; do
+          bash -n src/modules/files/bin/files tests/run_tests.sh
+          for script in src/modules/files/lib/*.sh; do
             bash -n "$script"
           done
+
+      - name: Python syntax check
+        run: |
+          python3 -m compileall -q src/backup_tools src/modules
+          python3 -m py_compile src/backup-tools
 
       - name: ShellCheck (advisory)
         continue-on-error: true
         run: |
           shellcheck --severity=error \
-            src/backup-tools src/*.sh tests/run_tests.sh
+            src/modules/files/bin/files src/modules/files/lib/*.sh tests/run_tests.sh
 
       - name: Run test suite
-        run: ./tests/run_tests.sh
+        run: bash tests/run_tests.sh
 
   package:
     runs-on: ubuntu-latest
@@ -45,7 +50,7 @@ jobs:
       - name: Install build tools and dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel attr acl cryptsetup findutils gawk git gnupg python3 \
+            base-devel attr acl cryptsetup findutils gawk git gnupg python \
             squashfs-tools sudo tar util-linux zstd
 
       - name: Checkout
@@ -69,27 +74,57 @@ jobs:
           grep -Fxq 'usr/bin/backup-tools' pkg-files.txt
           for expected in \
             usr/lib/backup-tools/backup-tools \
-            usr/lib/backup-tools/backup_common.sh \
-            usr/lib/backup-tools/create_system_backup.sh \
-            usr/lib/backup-tools/create_incus_backup.sh \
-            usr/lib/backup-tools/repack_backup.sh \
-            usr/lib/backup-tools/backup_image.sh \
-            etc/backup-tools/backup.conf \
-            etc/backup-tools/include_list.txt \
-            etc/backup-tools/exclude_list.txt \
+            usr/lib/backup-tools/backup_tools/__init__.py \
+            usr/lib/backup-tools/backup_tools/__main__.py \
+            usr/lib/backup-tools/backup_tools/api.py \
+            usr/lib/backup-tools/backup_tools/cli.py \
+            usr/lib/backup-tools/backup_tools/config.py \
+            usr/lib/backup-tools/backup_tools/errors.py \
+            usr/lib/backup-tools/backup_tools/log.py \
+            usr/lib/backup-tools/backup_tools/modules.py \
+            usr/lib/backup-tools/backup_tools/preflight.py \
+            usr/lib/backup-tools/backup_tools/privileges.py \
+            usr/lib/backup-tools/backup_tools/runner.py \
+            usr/lib/backup-tools/modules/files/backup_tools_files.py \
+            usr/lib/backup-tools/modules/files/bin/files \
+            usr/lib/backup-tools/modules/files/lib/check.sh \
+            usr/lib/backup-tools/modules/files/lib/common.sh \
+            usr/lib/backup-tools/modules/files/lib/create.sh \
+            usr/lib/backup-tools/modules/files/lib/image.sh \
+            usr/lib/backup-tools/modules/files/lib/repack.sh \
+            usr/lib/backup-tools/modules/incus/backup_tools_incus.py \
+            etc/backup-tools/backup.toml \
+            usr/lib/systemd/system/backup-tools.service \
+            usr/lib/systemd/system/backup-tools.timer \
             usr/share/doc/backup-tools/help.md \
             usr/share/doc/backup-tools/help.ru.md \
             usr/share/licenses/backup-tools/LICENSE; do
             grep -Fxq "$expected" pkg-files.txt
           done
+          if grep -Eq '(^|/)__pycache__(/|$)|\.pyc$' pkg-files.txt; then
+            echo "Unexpected Python bytecode in package" >&2
+            exit 1
+          fi
           for forbidden in \
+            etc/backup-tools/backup.conf \
+            etc/backup-tools/include_list.txt \
+            etc/backup-tools/exclude_list.txt \
             usr/bin/create_backup.sh \
             usr/bin/create_system_backup.sh \
             usr/bin/create_incus_backup.sh \
             usr/bin/repack_backup.sh \
-            usr/bin/backup_image.sh; do
+            usr/bin/backup_image.sh \
+            usr/lib/backup-tools/backup_common.sh \
+            usr/lib/backup-tools/backup_image.sh \
+            usr/lib/backup-tools/create_incus_backup.sh \
+            usr/lib/backup-tools/create_system_backup.sh \
+            usr/lib/backup-tools/repack_backup.sh \
+            usr/lib/backup-tools/modules/files/module.toml \
+            usr/lib/backup-tools/modules/incus/module.toml \
+            usr/lib/backup-tools/modules/incus/incus_module.py \
+            usr/lib/backup-tools/modules/incus/bin/incus; do
             if grep -Fxq "$forbidden" pkg-files.txt; then
-              echo "Unexpected public command in package: $forbidden" >&2
+              echo "Unexpected file in package: $forbidden" >&2
               exit 1
             fi
           done

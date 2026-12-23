@@ -1,0 +1,15 @@
+[Unit]
+Description=backup-tools backup
+Documentation=file:/usr/share/doc/backup-tools/help.md
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/backup-tools/backup.toml
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/backup-tools --non-interactive create
+Environment=NO_COLOR=1
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=infinity

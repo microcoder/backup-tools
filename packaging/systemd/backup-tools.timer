@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily backup-tools backup
+Documentation=file:/usr/share/doc/backup-tools/help.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

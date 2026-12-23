@@ -1,0 +1,458 @@
+# files create action
+
+DRY_RUN=0
+FORCE_FULL=0
+DATETIME=""
+MNOW=""
+BACKUP_DIR_FILES=""
+TEMP_PATHS=()
+PART_FILES=()
+FILES_ARCHIVE_PATH=""
+FILES_ARCHIVE_BYTES=0
+
+cleanup_create() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    abort_progress
+    local p
+    for p in "${PART_FILES[@]:-}"; do
+        [[ -n "$p" && -e "$p" ]] && rm -f -- "$p" 2>/dev/null || true
+    done
+    for p in "${TEMP_PATHS[@]:-}"; do
+        [[ -n "$p" && -e "$p" ]] && rm -rf -- "$p" 2>/dev/null || true
+    done
+    exit "$rc"
+}
+
+validate_files() {
+    [[ -f "$FILES_INCLUDE_LIST" && -r "$FILES_INCLUDE_LIST" ]] ||
+        die_preflight "Include list not found or unreadable: $FILES_INCLUDE_LIST"
+    [[ -f "$FILES_EXCLUDE_LIST" && -r "$FILES_EXCLUDE_LIST" ]] ||
+        die_preflight "Exclude list not found or unreadable: $FILES_EXCLUDE_LIST"
+}
+
+check_create_dependencies() {
+    local entry cmd pkg
+    local -a checks=(
+        "date coreutils" "realpath coreutils" "mktemp coreutils" "mkfifo coreutils"
+        "cp coreutils" "mv coreutils" "rm coreutils" "chmod coreutils"
+        "mkdir coreutils" "sync coreutils" "stat coreutils" "sha256sum coreutils"
+        "df coreutils" "dirname coreutils" "basename coreutils" "id coreutils"
+        "awk gawk" "tar tar" "sudo sudo" "zstd zstd" "bash bash"
+    )
+    if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        checks+=("gpg gnupg")
+    fi
+    for entry in "${checks[@]}"; do
+        cmd="${entry%% *}"
+        pkg="${entry#* }"
+        require_command "$cmd" "$pkg"
+    done
+}
+
+check_files_chain_state() {
+    local snar_file="${BACKUP_DIR_FILES}/backup_files_${MNOW}.snar"
+    local mpath="${BACKUP_DIR_FILES}/manifest.txt"
+
+    if ((FORCE_FULL)); then
+        return 0
+    fi
+
+    local existing_mode
+    if [[ -f "$mpath" ]]; then
+        [[ -r "$mpath" ]] || die_preflight "Manifest is not readable: $mpath"
+        existing_mode="$(manifest_encryption "$mpath")"
+        if [[ -z "$existing_mode" ]]; then
+            die_preflight "Manifest is missing encryption metadata: $mpath (use --full to start a new chain or use a new month)"
+        fi
+        if [[ "$existing_mode" != "$FILES_ENCRYPTION" ]]; then
+            die_preflight "Encryption mode mismatch for existing chain: manifest uses '$existing_mode', configuration uses '$FILES_ENCRYPTION' (use --full to start a new chain or use a new month)"
+        fi
+    fi
+    if [[ -f "$snar_file" ]]; then
+        [[ -r "$snar_file" ]] || die_preflight "Snapshot file is not readable: $snar_file"
+        if [[ ! -f "$mpath" ]]; then
+            die_preflight "Manifest is missing for existing incremental chain: $mpath (use --full to start a new chain)"
+        fi
+    fi
+}
+
+print_dry_run() {
+    local snar_file="${BACKUP_DIR_FILES}/backup_files_${MNOW}.snar"
+    local archive_type="full" ext=".tar.zst"
+    [[ "$FILES_ENCRYPTION" == "gpg" ]] && ext=".tar.zst.gpg"
+    if ((!FORCE_FULL)) && [[ -f "$snar_file" ]]; then
+        archive_type="inc"
+    fi
+
+    log_info "Dry run: no files will be created or changed"
+    log_info "Backup root: $BACKUP_DIR"
+    log_info "Month directory: ${BACKUP_DIR}/${MNOW}"
+    log_info "Files: would create ${archive_type} archive ${BACKUP_DIR_FILES}/backup_files_${DATETIME}_${archive_type}${ext}"
+    write_response 1 0 "dry run: would create ${archive_type} archive"
+    return 0
+}
+
+expand_include_list() {
+    local input="$1"
+    local output="$2"
+    local line match
+    local -a matches=()
+
+    : > "$output" || return 1
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+
+        if [[ "$line" == *'*'* || "$line" == *'?'* || "$line" == *'['* ]]; then
+            matches=()
+            while IFS= read -r match; do
+                [[ -n "$match" ]] && matches+=("$match")
+            done < <(compgen -G "$line" || true)
+
+            if ((${#matches[@]} == 0)); then
+                log_warn "Include pattern matched nothing, skipping: $line"
+                continue
+            fi
+            for match in "${matches[@]}"; do
+                printf '%s\n' "$match" >> "$output" || return 1
+            done
+        else
+            if [[ -e "$line" || -L "$line" ]]; then
+                printf '%s\n' "$line" >> "$output" || return 1
+            else
+                log_warn "Include path not found, skipping: $line"
+            fi
+        fi
+    done < "$input"
+}
+
+update_manifest() {
+    local dir="$1"
+    local type="$2"
+    local filename="$3"
+    local full_path="$4"
+    local created="$5"
+    local verified="$6"
+
+    local mpath
+    mpath="$(manifest_path "$dir")"
+    local size sha tmp
+    size="$(stat -c '%s' -- "$full_path")" || return 1
+    sha="$(sha256_of_file "$full_path")" || return 1
+    [[ -n "$sha" ]] || return 1
+
+    tmp="$(mktemp "${dir}/.manifest.XXXXXX")" || return 1
+    PART_FILES+=("$tmp")
+
+    if [[ "$type" == "full" ]]; then
+        {
+            manifest_header "$FILES_ENCRYPTION" "$verified"
+            manifest_line "$type" "$filename" "$created" "$size" "$sha"
+        } > "$tmp" || return 1
+    else
+        if [[ ! -f "$mpath" ]]; then
+            log_error "Manifest is missing for existing incremental chain: $mpath (use --full to start a new chain)"
+            return 1
+        fi
+        local existing_mode
+        existing_mode="$(manifest_encryption "$mpath")"
+        if [[ "$existing_mode" != "$FILES_ENCRYPTION" ]]; then
+            log_error "Encryption mode mismatch for existing chain: manifest uses '$existing_mode', configuration uses '$FILES_ENCRYPTION'"
+            return 1
+        fi
+        {
+            manifest_header "$FILES_ENCRYPTION" "$verified"
+            awk '!/^#/ && NF { print }' "$mpath"
+            manifest_line "$type" "$filename" "$created" "$size" "$sha"
+        } > "$tmp" || return 1
+    fi
+
+    mv -f -- "$tmp" "$mpath" || return 1
+    # Avoid removing the temporary path twice after a successful rename.
+    local i
+    for i in "${!PART_FILES[@]}"; do
+        if [[ "${PART_FILES[$i]}" == "$tmp" ]]; then
+            unset 'PART_FILES[i]'
+        fi
+    done
+    PART_FILES=("${PART_FILES[@]}")
+    return 0
+}
+
+backup_files() {
+    local files_dir="$BACKUP_DIR_FILES"
+    local snar_file="${files_dir}/backup_files_${MNOW}.snar"
+    local work_dir="" include_expanded archive_type base_name ext=".tar.zst"
+    local final_archive part_archive tmp_snar
+    local -a ps=()
+
+    mkdir -p -- "$files_dir" || {
+        log_error "Cannot create files backup directory: $files_dir"
+        return 1
+    }
+
+    work_dir="$(make_staging_subdir files-work)" || {
+        log_error "Cannot create temporary directory under $BACKUP_DIR"
+        return 1
+    }
+    TEMP_PATHS+=("$work_dir")
+
+    include_expanded="${work_dir}/include.txt"
+    if ! expand_include_list "$FILES_INCLUDE_LIST" "$include_expanded"; then
+        log_error "Failed to prepare expanded include list"
+        return 1
+    fi
+    if [[ ! -s "$include_expanded" ]]; then
+        log_error "Include list is empty after filtering: $FILES_INCLUDE_LIST"
+        return 1
+    fi
+
+    if ((FORCE_FULL)) || [[ ! -f "$snar_file" ]]; then
+        archive_type="full"
+    else
+        archive_type="inc"
+        if [[ ! -f "${files_dir}/manifest.txt" ]]; then
+            log_error "Manifest is missing for existing incremental chain: ${files_dir}/manifest.txt (use --full to start a new chain)"
+            return 1
+        fi
+    fi
+
+    [[ "$FILES_ENCRYPTION" == "gpg" ]] && ext=".tar.zst.gpg"
+    base_name="backup_files_${DATETIME}_${archive_type}${ext}"
+    final_archive="${files_dir}/${base_name}"
+    if [[ -e "$final_archive" ]]; then
+        log_error "Archive already exists: $final_archive"
+        return 1
+    fi
+
+    part_archive="${files_dir}/.${base_name}.part"
+    PART_FILES+=("$part_archive")
+    tmp_snar="${work_dir}/snapshot.snar"
+
+    if [[ "$archive_type" == "inc" ]]; then
+        cp -- "$snar_file" "$tmp_snar" || {
+            log_error "Cannot copy existing snapshot file: $snar_file"
+            return 1
+        }
+    fi
+
+    local progress_fifo="" tar_err_log="${work_dir}/tar.stderr"
+    local -a recipient_args=()
+    local fpr
+    if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        for fpr in "${GPG_RECIPIENTS[@]}"; do
+            recipient_args+=(--recipient "$fpr")
+        done
+    fi
+
+    log_info "Creating ${archive_type} files backup: $final_archive"
+
+    : > "$tar_err_log" || {
+        log_error "Cannot create tar stderr log: $tar_err_log"
+        return 1
+    }
+    if start_progress "${work_dir}/progress.fifo" "Archiving"; then
+        progress_fifo="$PROGRESS_FIFO"
+    fi
+
+    # Run tar inside sudo; map tar exit code 1 (warnings) to 10 so it can be
+    # distinguished from sudo authentication failure (exit code 1).
+    set +e
+    if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        sudo_n bash -c '
+            extra_opts=()
+            if [ -n "$6" ]; then
+                extra_opts=(--verbose "--index-file=$6")
+            fi
+            tar --create "${extra_opts[@]}" \
+                --ignore-failed-read \
+                --exclude-from="$1" \
+                --files-from="$2" \
+                --listed-incremental="$3" \
+                --xattrs --xattrs-include="*" --acls --sparse \
+                -f -
+            rc=$?
+            if [ "$rc" -eq 1 ]; then
+                rc=10
+            fi
+            if [ -e "$3" ]; then
+                chown "$4:$5" -- "$3" 2>/dev/null || true
+                chmod 600 -- "$3" 2>/dev/null || true
+            fi
+            exit "$rc"
+        ' bash "$FILES_EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
+            2>"$tar_err_log" |
+            zstd --threads="$FILES_THREADS" "-${FILES_ZSTD_LEVEL}" |
+            gpg --batch --yes --trust-model always \
+                --encrypt "${recipient_args[@]}" \
+                --compress-algo=none \
+                --output "$part_archive"
+        ps=("${PIPESTATUS[@]}")
+    else
+        sudo_n bash -c '
+            extra_opts=()
+            if [ -n "$6" ]; then
+                extra_opts=(--verbose "--index-file=$6")
+            fi
+            tar --create "${extra_opts[@]}" \
+                --ignore-failed-read \
+                --exclude-from="$1" \
+                --files-from="$2" \
+                --listed-incremental="$3" \
+                --xattrs --xattrs-include="*" --acls --sparse \
+                -f -
+            rc=$?
+            if [ "$rc" -eq 1 ]; then
+                rc=10
+            fi
+            if [ -e "$3" ]; then
+                chown "$4:$5" -- "$3" 2>/dev/null || true
+                chmod 600 -- "$3" 2>/dev/null || true
+            fi
+            exit "$rc"
+        ' bash "$FILES_EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
+            2>"$tar_err_log" |
+            zstd --threads="$FILES_THREADS" "-${FILES_ZSTD_LEVEL}" > "$part_archive"
+        ps=("${PIPESTATUS[@]}")
+    fi
+    set -e
+    stop_progress
+    if [[ -s "$tar_err_log" ]]; then
+        if ! cat -- "$tar_err_log" >&2; then
+            log_warn "Failed to read tar stderr log: $tar_err_log"
+        fi
+    fi
+
+    local sudo_rc="${ps[0]:-1}"
+    local zstd_rc="${ps[1]:-1}"
+    local gpg_rc=0
+    if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        gpg_rc="${ps[2]:-1}"
+    fi
+    local failed=0
+
+    if ((sudo_rc == 10)); then
+        log_warn "tar reported warnings (some files changed or disappeared during backup); continuing"
+        sudo_rc=0
+    fi
+    if ((sudo_rc != 0)); then
+        log_error "tar/sudo failed with status $sudo_rc"
+        failed=1
+    fi
+    if ((zstd_rc != 0)); then
+        log_error "zstd failed with status $zstd_rc"
+        failed=1
+    fi
+    if ((gpg_rc != 0)); then
+        log_error "gpg encryption failed with status $gpg_rc"
+        failed=1
+    fi
+
+    if ((failed)); then
+        rm -f -- "$part_archive" || true
+        log_error "Files backup failed; archive was not saved and snapshot was not updated"
+        return 1
+    fi
+
+    local verified="false"
+    if [[ "$FILES_VERIFY" == "never" ]]; then
+        log_info "Skipping files archive verification (verify = never)"
+    elif [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        if gpg_secret_recipient_available; then
+            log_info "Verifying encrypted files archive (GnuPG may ask for the key passphrase)..."
+            set +e
+            gpg --quiet --decrypt "$part_archive" | zstd --test --quiet
+            local -a verify_ps=("${PIPESTATUS[@]}")
+            set -e
+            if ((${verify_ps[0]:-1} != 0 || ${verify_ps[1]:-1} != 0)); then
+                log_error "Archive verification failed (gpg=${verify_ps[0]:-1}, zstd=${verify_ps[1]:-1}); partial archive removed; snapshot and manifest unchanged"
+                rm -f -- "$part_archive" || true
+                return 1
+            fi
+            verified="true"
+        else
+            if [[ "$FILES_VERIFY" == "always" ]]; then
+                log_error "No recipient GPG key has a usable secret key (verify = always requires one)"
+                rm -f -- "$part_archive" || true
+                return 1
+            fi
+            log_warn "No recipient GPG key has a usable secret key; skipping files archive verification (verify = auto)"
+        fi
+    else
+        log_info "Verifying files archive with zstd..."
+        if ! zstd --test --quiet "$part_archive"; then
+            log_error "Archive verification failed (zstd); partial archive removed; snapshot and manifest unchanged"
+            rm -f -- "$part_archive" || true
+            return 1
+        fi
+        verified="true"
+    fi
+
+    if ! mv -f -- "$part_archive" "$final_archive"; then
+        log_error "Failed to move archive to final path: $final_archive"
+        return 1
+    fi
+    sync "$final_archive" 2>/dev/null || log_warn "sync failed for $final_archive"
+
+    if ! mv -f -- "$tmp_snar" "$snar_file"; then
+        log_error "Failed to update snapshot file: $snar_file"
+        return 1
+    fi
+    sync "$snar_file" 2>/dev/null || true
+
+    if ! update_manifest "$files_dir" "$archive_type" "$base_name" "$final_archive" "$DATETIME" "$verified"; then
+        log_error "Failed to update manifest in $files_dir"
+        return 1
+    fi
+
+    FILES_ARCHIVE_PATH="$final_archive"
+    FILES_ARCHIVE_BYTES="$(stat -c '%s' -- "$final_archive" 2>/dev/null || echo 0)"
+    log_info "Files backup created: $final_archive"
+    return 0
+}
+
+cmd_create() {
+    if (($#)); then
+        die_usage "files create does not accept positional arguments (use 'backup-tools files create --help')"
+    fi
+    load_files_config
+    DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
+    FORCE_FULL="${BACKUP_TOOLS_FULL:-0}"
+    DATETIME="${BACKUP_TOOLS_DATETIME:-$(date '+%Y.%m.%d-%H%M%S')}"
+    MNOW="${BACKUP_TOOLS_MONTH:-${DATETIME:0:7}}"
+    BACKUP_DIR_FILES="${BACKUP_DIR}/${MNOW}/files"
+
+    trap cleanup_create EXIT
+    trap 'handle_signal INT 130' INT
+    trap 'handle_signal TERM 143' TERM
+    trap 'handle_signal HUP 129' HUP
+
+    validate_files
+    check_create_dependencies
+    check_writable_dir "$BACKUP_DIR_FILES"
+    check_files_chain_state
+
+    if ((DRY_RUN)); then
+        if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+            resolve_gpg_keys 1
+        fi
+        print_dry_run
+        return 0
+    fi
+
+    if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        resolve_gpg_keys 1
+        if [[ "$FILES_VERIFY" == "always" ]] && ! gpg_secret_recipient_available; then
+            die_preflight "No recipient GPG key has a usable secret key (verify = always requires one)"
+        fi
+    fi
+
+    if ! backup_files; then
+        log_error "Files backup failed"
+        return 1
+    fi
+    log_info "Backup summary: files archive created (${FILES_ARCHIVE_BYTES} bytes) -> ${FILES_ARCHIVE_PATH}"
+    write_response 1 0 "$(basename -- "$FILES_ARCHIVE_PATH") (${FILES_ARCHIVE_BYTES} bytes)" "$FILES_ARCHIVE_PATH"
+    return 0
+}

@@ -2,36 +2,58 @@
 
 [English](README.md) | **Русский**
 
-`backup-tools` создаёт зашифрованные резервные копии системы и Incus,
-перепаковывает месячные цепочки системных tar-архивов в единый образ SquashFS
-внутри LUKS2 и позволяет просматривать, монтировать, распаковывать и
-размонтировать этот образ без распаковки всей резервной копии.
+`backup-tools` — модульный инструмент резервного копирования с ядром на Python
+3.11+ (только стандартная библиотека) и Python plugin API; модуль может быть
+написан на Python или вызывать внешние инструменты на любом языке. Официальные
+модули: `files` (Python-обёртка над Bash-реализацией) для файловых резервных
+копий и `incus` (Python) для экспорта Incus. Месячные tar-цепочки `files` можно
+перепаковать в единый образ SquashFS — внутри контейнера LUKS2 с зашифрованным
+GPG key bundle либо в обычный SquashFS-образ.
 
 ## Возможности
 
-- Системные бэкапы с инкрементальными цепочками GNU tar, сжатием zstd и
-  шифрованием GnuPG для нескольких получателей.
-- Резервные копии Incus: инстансы, профили, сети и базы данных.
-- Ежемесячная перепаковка tar-цепочки в монтируемый образ SquashFS/LUKS2 с
-  резервными копиями ключа и заголовка LUKS2.
-- Монтирование образа только для чтения, просмотр списка, распаковка и
-  аварийное восстановление повреждённых образов.
-- Единый CLI `backup-tools` с подкомандами `create`, `repack`, `mount`,
-  `umount`, `list`, `extract` и `help`.
-- Общая блокировка, запрещающая одновременные создание и перепаковку, при
-  сохранении доступа к образам.
+- CLI с модулем в качестве команды первого уровня: `backup-tools files create`,
+  `backup-tools incus create`, `backup-tools files repack` и т.д.
+  `backup-tools create` запускает все включённые в `[general].modules` модули в
+  заданном порядке.
+- Модуль `files`: инкрементальные цепочки GNU tar, сжатие zstd, опциональное
+  шифрование GnuPG (`encryption = "gpg"`) или обычные архивы
+  (`encryption = "none"`), настраиваемая проверка после создания
+  (`verify = "auto" | "always" | "never"`) и месячный `manifest.txt`.
+- Ежемесячная перепаковка в SquashFS/LUKS2 с GPG-зашифрованным key bundle и
+  резервной копией заголовка LUKS2 либо в обычный SquashFS-образ.
+- Монтирование только для чтения, просмотр списка, распаковка,
+  размонтирование и аварийное восстановление повреждённых образов LUKS2.
+- Модуль `incus`: экспорт инстансов, профилей, сетей и баз данных без `jq`;
+  в версии 1 не шифруется. `incus` остаётся необязательной зависимостью.
+- Python plugin API: подклассы `BackupModule` с методами, помеченными
+  `@action`; опции действия берутся из keyword-only параметров метода, ядро
+  передаёт неизменяемый `ModuleContext` и получает `ModuleResult`.
+- Один TOML-файл конфигурации, общая блокировка, staging-каталоги, действие
+  `check` для `doctor` и systemd service/timer для автоматического запуска.
+- Ядро запрашивает sudo один раз на привилегированный запуск; модули никогда
+  не запрашивают пароль.
 
 ## Требования
 
-Необходимые пакеты Arch Linux перечислены в `packaging/arch/PKGBUILD`:
-`bash`, `coreutils`, `util-linux`, `tar`, `zstd`, `gnupg`, `sudo`, `gawk`,
-`findutils`, `squashfs-tools` и `cryptsetup`. Необязательные пакеты: `incus`
-(для резервных копий Incus) и `jq` (для обработки ответов Incus API).
+Пакету Arch Linux требуются: `python` (3.11+), `bash`, `coreutils`,
+`util-linux`, `tar`, `zstd`, `gnupg`, `sudo`, `gawk`, `findutils`,
+`squashfs-tools` и `cryptsetup`. `incus` — необязательная зависимость для
+модуля `incus`; `jq` не требуется.
 
-Также нужны хотя бы один GPG-ключ в `BACKUP_GPG_KEYS`, смонтированный каталог
-резервных копий `BACKUP_DIR` (не на корневой файловой системе) с достаточным
-свободным местом и доступ `sudo` для системных бэкапов, перепаковки и работы с
-образом.
+Для резервных копий `files` нужен каталог хранения не на корневой файловой
+системе (то есть смонтированный диск резервных копий), достаточное свободное
+место и списки include/exclude. Создайте личные списки самостоятельно — пакет
+не содержит `include_list.txt` и `exclude_list.txt`.
+
+В режиме `encryption = "gpg"` в `[modules.files].gpg_recipients` должен быть
+указан хотя бы один получатель GPG. Для создания архивов достаточно публичных
+ключей; приватный ключ хотя бы одного получателя нужен для проверки
+расшифровкой, перепаковки и работы с образом (см. [Шифрование и
+проверка](#шифрование-и-проверка)). В режиме `encryption = "none"` GPG-ключи не
+нужны. Для файловых резервных копий, перепаковки и работы с образом требуются
+права через `sudo`, если только инструмент не запущен от root (например, из
+systemd).
 
 ## Установка
 
@@ -43,28 +65,40 @@
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U backup-tools-0.6.0-1-any.pkg.tar.zst
+sudo pacman -U backup-tools-0.8.0-1-any.pkg.tar.zst
 ```
 
 Установленный пакет содержит:
 
-- `/usr/bin/backup-tools` — единственную общедоступную команду (симлинк в
-  `/usr/lib/backup-tools/`);
-- `/usr/lib/backup-tools/` — внутренние скрипты и общую библиотеку;
-- `/etc/backup-tools/backup.conf`, `include_list.txt`, `exclude_list.txt` —
-  конфигурацию и списки include/exclude;
-- `/usr/share/doc/backup-tools/help.md` и `help.ru.md` — полную справку;
-- `/usr/share/licenses/backup-tools/LICENSE`.
+| Назначение | Путь |
+|---|---|
+| Общедоступная команда | `/usr/bin/backup-tools` (симлинк на лаунчер) |
+| Ядро и лаунчер | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
+| Модули | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Конфигурация | `/etc/backup-tools/backup.toml` |
+| Systemd units (не включены по умолчанию) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
+| Документация | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
+| Лицензия | `/usr/share/licenses/backup-tools/LICENSE` |
+
+После установки создайте `/etc/backup-tools/include_list.txt` и
+`/etc/backup-tools/exclude_list.txt` для своей системы либо укажите в
+`[modules.files].include_list` / `exclude_list` другие файлы. Пакет содержит
+только общий пример `backup.toml` без личных путей и списков.
 
 ### Запуск из исходников
 
 Для разработки и тестирования установка не требуется. Структура проекта:
 
 ```
-src/                  CLI, внутренние скрипты, конфигурация, списки include/exclude
-docs/                 help.md (английская справка) и help.ru.md (русская)
-tests/run_tests.sh    набор интеграционных тестов
-packaging/arch/       PKGBUILD для Arch Linux
+src/backup-tools             Python-лаунчер
+src/backup.toml              конфигурация для запуска из исходников
+src/backup_tools/            Python-ядро
+src/modules/files/           модуль files (Python-обёртка + Bash payload)
+src/modules/incus/           модуль incus (Python)
+docs/                        help.md (EN), help.ru.md (RU), architecture.md
+tests/run_tests.sh           набор интеграционных тестов
+packaging/arch/              PKGBUILD для Arch Linux
+packaging/systemd/           backup-tools.service, backup-tools.timer
 ```
 
 Команды запускаются из каталога `src/`:
@@ -72,35 +106,68 @@ packaging/arch/       PKGBUILD для Arch Linux
 ```bash
 cd src
 ./backup-tools --version
-./backup-tools create --system --dry-run
+./backup-tools --dry-run files create
 ./backup-tools --help
+./backup-tools modules
+./backup-tools doctor files
 ```
 
-При запуске из `src/` автоматически используется `src/backup.conf`; его можно
-изменить или указать другой файл через `BACKUP_CONFIG=/path/to/backup.conf`.
-Переменные окружения имеют приоритет над значениями из файла конфигурации.
+При запуске из `src/` автоматически используется `src/backup.toml`. Его можно
+изменить или указать другой файл через `--config=PATH` или
+`BACKUP_CONFIG=/path/to/backup.toml`. Относительные пути в конфигурации
+считаются от каталога файла конфигурации.
 
 ## Конфигурация
 
-Конфигурация ищется в следующем порядке:
+Конфигурация — один TOML-файл; поиск выполняется в порядке:
 
-1. `BACKUP_CONFIG` (явный путь, если задан);
-2. `backup.conf` рядом со скриптами (при запуске из исходников);
-3. `/etc/backup-tools/backup.conf` (для установленного пакета).
+1. `--config=PATH`;
+2. переменная окружения `BACKUP_CONFIG`;
+3. `backup.toml` рядом со скриптами (при запуске из исходников);
+4. `/etc/backup-tools/backup.toml` (установленный пакет; в тестах системный
+   путь можно переопределить переменной `BACKUP_SYSTEM_CONFIG`).
 
-Основные параметры `backup.conf`:
+Пример:
 
-- `BACKUP_DIR` — корень хранилища резервных копий;
-- `BACKUP_GPG_KEYS` — получатели GPG через запятую;
-- `INCLUDE_LIST`, `EXCLUDE_LIST` — пути к спискам включаемых и исключаемых
-  файлов;
-- `ZSTD_SYSTEM_LEVEL`, `ZSTD_INCUS_LEVEL`, `ZSTD_THREADS` — параметры сжатия;
-- `BACKUP_MIN_FREE_MB` — минимальный свободный объём на целевой файловой
-  системе.
+```toml
+[general]
+backup_dir = "/mnt/backup"
+min_free_mb = 2048
+modules = ["files"]
+on_error = "continue"
 
-Во время чтения `backup.conf` доступна переменная `BACKUP_CONFIG_DIR`,
-указывающая на каталог выбранной конфигурации, поэтому списки можно задавать
-как `${BACKUP_CONFIG_DIR}/include_list.txt`.
+[modules.files]
+include_list = "/etc/backup-tools/include_list.txt"
+exclude_list = "/etc/backup-tools/exclude_list.txt"
+encryption = "gpg"          # "gpg" | "none"
+verify = "auto"             # "auto" | "always" | "never"
+gpg_recipients = [
+  "Backup Key <backup@example.org>",
+]
+# gpg_home = "/etc/backup-tools/gnupg"
+zstd_level = 19
+threads = 0
+
+[modules.incus]
+zstd_level = 10
+threads = 0
+```
+
+Ключи `[general]`:
+
+- `backup_dir` — корень хранилища резервных копий; не должен находиться на
+  корневой файловой системе;
+- `min_free_mb` — минимальный свободный объём перед запуском (по умолчанию
+  1024);
+- `modules` — включённые модули и порядок их запуска (по умолчанию
+  `["files"]`);
+- `on_error` — `"continue"` (по умолчанию) продолжает остальные модули после
+  ошибки; `"stop"` останавливается на первом сбойном модуле. При сбое модуля
+  `backup-tools create` возвращает код 1.
+
+Неизвестные секции и ключи отклоняются. `modules` и `doctor` — встроенные
+команды ядра, а не обычные модули; имена `create`, `modules`, `doctor`, `help`
+и `version` зарезервированы.
 
 ## Использование
 
@@ -108,49 +175,175 @@ cd src
 # Версия и справка
 backup-tools --version
 backup-tools --help
-backup-tools help create
-backup-tools help repack
-backup-tools help mount
+backup-tools help files
+backup-tools help files create
+backup-tools files create --help
 
-# Системный бэкап и бэкап Incus
-backup-tools create                  # обе части (Incus пропускается, если не установлен)
-backup-tools create --system         # только система
-backup-tools create --incus          # только Incus
-backup-tools create --system --full  # начать новую полную системную цепочку
-backup-tools create --dry-run        # показать план действий
+# Служебные команды ядра
+backup-tools --config=/path/to/backup.toml --dry-run create
+backup-tools modules
+backup-tools modules info files
+backup-tools doctor
+backup-tools doctor files
 
-# Перепаковать месячную цепочку tar в SquashFS/LUKS2
-backup-tools repack /path/to/BACKUP_DIR/YYYY.MM/system
+# Запуск всех включённых модулей в заданном порядке
+backup-tools create
+backup-tools create --full
+backup-tools --dry-run create --full
+backup-tools --non-interactive create
+
+# Запуск одного модуля напрямую (коды возврата модуля сохраняются)
+backup-tools files create [--full]
+backup-tools --dry-run files create [--full]
+backup-tools incus create
+backup-tools --dry-run incus create
+
+# Перепаковка месячной цепочки files в образ
+backup-tools files repack [DIRECTORY]
 
 # Работа с образом
-backup-tools list IMAGE
-backup-tools mount IMAGE MOUNTPOINT
-backup-tools umount MOUNTPOINT
-backup-tools extract IMAGE DEST
+backup-tools files list IMAGE
+backup-tools files mount IMAGE MOUNTPOINT
+backup-tools files umount MOUNTPOINT
+backup-tools files extract IMAGE DEST
 ```
 
-`backup-tools create` без селекторов запускает Incus (если установлен), а затем
-системный бэкап, удерживая общую блокировку `BACKUP_DIR/.backup.lock`. Коды
-возврата: `0` — успех, `1` — ошибка системы или подготовки, `2` — системный
-бэкап успешен, но бэкап Incus завершился с ошибкой.
+Глобальные опции (`--config=PATH`, `--dry-run`, `--non-interactive`) задаются
+до модуля/команды; опции действия, например `--full`, — после действия.
+Опции со значением принимают `--key=value` (предпочтительно) и `--key value`.
+Действия с образом принимают позиционные аргументы или именованные опции:
+`backup-tools files mount --image=IMAGE --mountpoint=MOUNTPOINT`,
+`files umount --mountpoint=MOUNTPOINT`, `files list --image=IMAGE` и
+`files extract --image=IMAGE --destination=DEST`.
+
+`backup-tools create` запускает модули из `[general].modules` по порядку,
+удерживая общую блокировку `BACKUP_DIR/.backup.lock` и staging-каталог.
+`--full` передаётся только модулям, чей action `create` объявляет опцию `full`
+(`files`), и отклоняется, если ни один включённый модуль его не поддерживает.
+Если `incus` установлен, но не включён в `modules`, его можно запустить явно
+командой `backup-tools incus create`.
+
+Коды возврата:
+
+- `0` — успех;
+- `1` — ошибка модуля во время выполнения либо любая ошибка модуля в
+  `backup-tools create` (включая `ModulePreconditionError`, ошибки аргументов и
+  конфигурации модуля);
+- `2` — ошибка конфигурации, аргументов, предусловий, блокировки или загрузки
+  модуля до начала работы модулей; при прямом вызове действия модуля
+  `ModuleUsageError`, `ModuleConfigError` и `ModulePreconditionError` также
+  дают код 2;
+- `doctor` возвращает 0, если все проверки прошли; при ошибках — 2, если хотя
+  бы одна проверка вернула 2, иначе первый код ошибки; код сигнала имеет
+  приоритет.
+
+Сигналы (`SIGHUP`/`SIGINT`/`SIGTERM`) передаются как `129`/`130`/`143`.
+`backup-tools files mount/umount/list/extract` не берут общую блокировку и
+могут выполняться параллельно с созданием или перепаковкой резервных копий.
+
+## Шифрование и проверка
+
+Настройки находятся в `[modules.files]`. Резервные копии `incus` в версии 1 не
+шифруются.
+
+| Режим | Tar-архивы | Образ после перепаковки | Repack/mount/list/extract |
+|---|---|---|---|
+| `encryption = "gpg"` | `.tar.zst.gpg`, шифруются для всех `gpg_recipients` | `*_full.squashfs.luks.img` + `*.luks-key.gpg` + `*.luks-header` | Нужен приватный ключ хотя бы одного получателя; для создания архивов GPG-ключи не нужны, если проверка пропускается |
+| `encryption = "none"` | обычные `.tar.zst` | обычный `*_full.squashfs.img` | Без GPG, LUKS2 и key bundle |
+
+`verify` управляет проверкой созданных архивов и образов:
+
+- `auto` (по умолчанию): в режиме `gpg` проверяет, если доступен приватный
+  ключ получателя; иначе пропускает проверку с предупреждением и записывает в
+  манифест `# verified	false`. В режиме `none` проверка выполняется всегда.
+- `always`: в режиме `gpg` требует приватный ключ хотя бы одного получателя и
+  полную проверку; при отсутствии приватного ключа завершается ошибкой на
+  этапе preflight.
+- `never`: пропускает проверку после создания и записывает
+  `# verified	false`. В режиме `gpg` для `repack` всё равно нужен приватный
+  ключ получателя, потому что исходные tar-архивы необходимо расшифровать.
+
+`gpg_home` задаёт необязательный каталог GNUPGHOME с keyring для проверки,
+расшифровки, перепаковки и работы с образом. Относительные пути считаются от
+каталога конфигурации. В сервисном режиме systemd укажите `gpg_home`, если
+приватные ключи находятся не в keyring root по умолчанию.
+
+Режим шифрования фиксируется для месячной цепочки/образа: для его смены нужна
+новая цепочка (`--full`) или новый месяц. Режим `none` не обеспечивает
+шифрование и защиту целостности сверх файловой системы/диска, где расположен
+`BACKUP_DIR`. Подробности и команды ручного восстановления — в
+[docs/help.ru.md](docs/help.ru.md).
+
+## Структура каталогов
+
+```
+BACKUP_DIR/
+  YYYY.MM/
+    files/
+      manifest.txt
+      backup_files_YYYY.MM.snar
+      backup_files_<дата-время>_full.tar.zst[.gpg]
+      backup_files_<дата-время>_inc.tar.zst[.gpg]
+      backup_files_<дата-время>_full.squashfs.luks.img   # gpg после repack
+      backup_files_<дата-время>.luks-key.gpg             # gpg после repack
+      backup_files_<дата-время>.luks-header              # gpg после repack
+      backup_files_<дата-время>_full.squashfs.img        # none после repack
+    incus/
+      containers/<имя>_<дата-время>.tar.gz
+      profiles_<дата-время>.tar.zst
+      networks_<дата-время>.tar.zst
+      database_<дата-время>.tar.zst
+```
+
+`manifest.txt` начинается со строк-комментариев `# encryption` и `# verified`,
+затем идут строки архивов (`full`, `inc`) либо образа (`image`, а в режиме
+`gpg` также `key` и `header`). После успешной перепаковки исходные tar-архивы
+и `.snar` удаляются; при ошибке старая цепочка и манифест остаются без
+изменений.
+
+## Привилегии и сервисный режим
+
+В ручном режиме ядро один раз запрашивает пароль sudo перед привилегированным
+действием модуля и поддерживает sudo timestamp в фоне. Модули используют
+неинтерактивный `sudo` и никогда не запрашивают пароль. `--non-interactive`
+отключает запрос пароля и вывод прогресса; он требует sudo без пароля или
+запуска от root. Строка прогресса показывается только в TTY; `NO_COLOR=1`
+отключает цвета.
+
+Для автоматических резервных копий установите и включите предоставленный
+systemd timer (сервис запускается от root, поэтому пароль sudo не нужен):
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now backup-tools.timer
+systemctl status backup-tools.timer
+journalctl -u backup-tools.service
+```
+
+Сервис запускает `backup-tools --non-interactive create` с `NO_COLOR=1`. При
+установке пакета он не включается автоматически. Автоматическая настройка
+`NOPASSWD` в sudoers никогда не выполняется.
 
 ## Документация
 
 - [English help](docs/help.md)
 - [Русская справка](docs/help.ru.md)
+- [Архитектура и план (русский)](docs/architecture.md)
 
-Та же документация устанавливается в `/usr/share/doc/backup-tools/`.
+Та же справка устанавливается в `/usr/share/doc/backup-tools/`.
 
 ## Тесты
 
-Набор тестов использует временные каталоги и локальные заглушки для
-привилегированных команд (GnuPG, tar и zstd при этом настоящие):
+Интеграционный набор использует временные каталоги, локальные заглушки и
+настоящие GnuPG, tar, zstd, cryptsetup и squashfs-tools; привилегированные
+команды (`sudo`, `mount`, `umount`) и `incus` заменяются заглушками:
 
 ```bash
-./tests/run_tests.sh
+bash tests/run_tests.sh
 ```
 
-CI запускает проверку синтаксиса, набор тестов и сборку пакета Arch Linux.
+CI проверяет синтаксис Bash/Python, запускает набор тестов, собирает пакет Arch
+Linux и проверяет его состав.
 
 ## Лицензия
 
