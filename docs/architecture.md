@@ -317,13 +317,19 @@ validates its `[modules.files]` section and invokes the Bash entry point
 `src/modules/files/bin/files` with a private environment and response-file
 protocol. The Bash payload sources helpers from `src/modules/files/lib/`:
 
-- `common.sh` — shared helpers, configuration, logging, GPG/tar/zstd utilities;
+- `common.sh` — shared helpers, configuration, logging, GPG/tar/zstd utilities,
+  and the shared manifest parser/writer;
 - `check.sh` — dependency, list, GPG, and keyring checks;
 - `create.sh` — full/incremental monthly tar/zstd/GPG archives and manifest;
 - `repack.sh` — validation and SquashFS/LUKS2 repacking;
 - `verify.sh` — read-only verification of existing manifests, archives, and
   images;
 - `image.sh` — `mount`, `umount`, `list`, `extract` for repacked images.
+
+`repack` and `verify` use the same manifest parser and validator, including
+header/metadata order, row types and order, filenames, timestamps, duplicate
+filenames, and mode-specific naming; `repack` writes image manifests through
+the shared manifest writer helpers.
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,

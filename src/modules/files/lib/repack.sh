@@ -157,66 +157,21 @@ repack_check_dependencies() {
 load_and_verify_manifest() {
     local verify_content="${1:-1}"
     local mpath="${TARGET_DIR}/manifest.txt"
-    [[ -f "$mpath" ]] || die_preflight "Manifest not found: $mpath"
 
-    local existing_mode
-    existing_mode="$(manifest_encryption "$mpath")"
-    if [[ -z "$existing_mode" ]]; then
-        die_preflight "Manifest is missing encryption metadata: $mpath (use a new month or create a new full chain)"
-    fi
-    if [[ "$existing_mode" != "$FILES_ENCRYPTION" ]]; then
-        die_preflight "Encryption mode mismatch for existing chain: manifest uses '$existing_mode', configuration uses '$FILES_ENCRYPTION' (use a new month or create a new full chain)"
+    manifest_parse "$mpath" 0
+    if [[ "$MANIFEST_MODE" != "$FILES_ENCRYPTION" ]]; then
+        die_preflight "Encryption mode mismatch for existing chain: manifest uses '$MANIFEST_MODE', configuration uses '$FILES_ENCRYPTION' (use a new month or create a new full chain)"
     fi
 
-    local type file created size sha extra
-    local line_no=0
-    local seen_full=0
-
-    while IFS=$'\t' read -r type file created size sha extra || [[ -n "${type:-}" ]]; do
-        line_no=$((line_no + 1))
-        [[ -z "${type:-}" || "$type" == \#* ]] && continue
-
-        if [[ "$type" == "image" || "$type" == "key" || "$type" == "header" ]]; then
-            die_preflight "Directory is already repacked (manifest describes a SquashFS image): ${mpath}"
-        fi
-        if [[ "$type" != "full" && "$type" != "inc" ]]; then
-            die_preflight "Invalid manifest entry type on line ${line_no}: ${type}"
-        fi
-        if [[ -z "${file:-}" || "$file" == */* || "$file" == "." || "$file" == ".." ]]; then
-            die_preflight "Invalid filename in manifest on line ${line_no}: ${file:-}"
-        fi
-        if [[ ! "${size:-}" =~ ^[0-9]+$ ]]; then
-            die_preflight "Invalid size in manifest on line ${line_no}: ${size:-}"
-        fi
-        if [[ ! "${sha:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            die_preflight "Invalid sha256 in manifest on line ${line_no}: ${sha:-}"
-        fi
-        if [[ -n "${extra:-}" ]]; then
-            die_preflight "Unexpected extra field in manifest on line ${line_no}"
-        fi
-        if [[ -z "${created:-}" ]]; then
-            die_preflight "Missing creation timestamp in manifest on line ${line_no}"
-        fi
-
-        if [[ "$type" == "full" ]]; then
-            if ((seen_full)); then
-                die_preflight "Manifest contains more than one full archive (line ${line_no})"
-            fi
-            if ((${#MANIFEST_FILES[@]} != 0)); then
-                die_preflight "Manifest must start with a full archive (line ${line_no})"
-            fi
-            seen_full=1
-        else
-            if ((!seen_full)); then
-                die_preflight "Manifest must start with a full archive (line ${line_no})"
-            fi
-        fi
-
-        if ((verify_content)); then
-            local fpath="${TARGET_DIR}/${file}"
+    if ((verify_content)); then
+        local i file size sha fpath actual_size actual_sha
+        for i in "${!MANIFEST_FILES[@]}"; do
+            file="${MANIFEST_FILES[$i]}"
+            size="${MANIFEST_SIZES[$i]}"
+            sha="${MANIFEST_SHAS[$i]}"
+            fpath="${TARGET_DIR}/${file}"
             [[ -f "$fpath" && -r "$fpath" ]] || die "Archive listed in manifest does not exist: $fpath"
 
-            local actual_size actual_sha
             actual_size="$(stat -c '%s' -- "$fpath")" || die "Cannot get size: $fpath"
             if [[ "$actual_size" != "$size" ]]; then
                 die "Size mismatch for $file (manifest=${size}, actual=${actual_size})"
@@ -226,19 +181,7 @@ load_and_verify_manifest() {
             if [[ "${actual_sha,,}" != "${sha,,}" ]]; then
                 die "SHA-256 mismatch for $file (manifest=${sha}, actual=${actual_sha})"
             fi
-        fi
-
-        MANIFEST_TYPES+=("$type")
-        MANIFEST_FILES+=("$file")
-        MANIFEST_SIZES+=("$size")
-        MANIFEST_SHAS+=("$sha")
-    done < "$mpath"
-
-    if ((${#MANIFEST_FILES[@]} == 0)); then
-        die_preflight "Manifest contains no entries: $mpath"
-    fi
-    if [[ "${MANIFEST_TYPES[0]}" != "full" ]]; then
-        die_preflight "Manifest must start with a full archive: $mpath"
+        done
     fi
 }
 
@@ -247,19 +190,16 @@ write_manifest_image() {
     local image_name="$2" image_size="$3" image_sha="$4"
     local verified="$5"
     shift 5
-    local header=$'# type\tfilename\tcreated\tsize_bytes\tsha256'
 
     MANIFEST_TMP="$(mktemp "${TARGET_DIR}/.manifest.XXXXXX")" || die "Cannot create temporary manifest"
     {
-        printf '%s\n' "$header"
-        printf '# encryption\t%s\n' "$FILES_ENCRYPTION"
-        printf '# verified\t%s\n' "$verified"
-        printf '%s\t%s\t%s\t%s\t%s\n' "image" "$image_name" "$created" "$image_size" "$image_sha"
+        manifest_header "$FILES_ENCRYPTION" "$verified"
+        manifest_line "image" "$image_name" "$created" "$image_size" "$image_sha"
         if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
             local key_name="$1" key_size="$2" key_sha="$3"
             local header_name="$4" header_size="$5" header_sha="$6"
-            printf '%s\t%s\t%s\t%s\t%s\n' "key" "$key_name" "$created" "$key_size" "$key_sha"
-            printf '%s\t%s\t%s\t%s\t%s\n' "header" "$header_name" "$created" "$header_size" "$header_sha"
+            manifest_line "key" "$key_name" "$created" "$key_size" "$key_sha"
+            manifest_line "header" "$header_name" "$created" "$header_size" "$header_sha"
         fi
     } > "$MANIFEST_TMP" || die "Cannot write temporary manifest"
 }

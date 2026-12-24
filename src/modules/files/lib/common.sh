@@ -530,3 +530,233 @@ manifest_encryption() {
     local mpath="$1"
     awk -F '\t' '$1=="# encryption" { print $2; exit }' "$mpath"
 }
+
+# Parse and validate manifest.txt into MANIFEST_* globals:
+# MANIFEST_MODE, MANIFEST_VERIFIED, MANIFEST_KIND, MANIFEST_TYPES,
+# MANIFEST_FILES, MANIFEST_CREATED, MANIFEST_SIZES, MANIFEST_SHAS.
+# With allow_image=0 only tar chains are accepted and image manifests are
+# rejected as already repacked; allow_image=1 accepts a tar chain or one
+# repacked image manifest.
+manifest_parse() {
+    local mpath="$1"
+    local allow_image="${2:-1}"
+    local tab=$'\t'
+    local line line_no=0 stage=0 seen_full=0
+    local -A seen_names=()
+    local type file created size sha row_kind value count
+    local -a fields=()
+    local rest
+
+    MANIFEST_MODE=""
+    MANIFEST_VERIFIED=""
+    MANIFEST_KIND=""
+    MANIFEST_TYPES=()
+    MANIFEST_FILES=()
+    MANIFEST_CREATED=()
+    MANIFEST_SIZES=()
+    MANIFEST_SHAS=()
+
+    [[ -f "$mpath" ]] || die_preflight "Manifest not found: $mpath"
+    [[ -r "$mpath" ]] || die_preflight "Manifest is not readable: $mpath"
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line_no=$((line_no + 1))
+        [[ -z "$line" ]] && continue
+
+        if [[ "$line" == \#* ]]; then
+            if ((stage == 3)); then
+                die_preflight "Unexpected manifest metadata after entries on line ${line_no}"
+            fi
+            if ((stage == 0)); then
+                if [[ "$line" != "# type${tab}filename${tab}created${tab}size_bytes${tab}sha256" ]]; then
+                    die_preflight "Manifest must start with the header row: $mpath"
+                fi
+                stage=1
+            elif ((stage == 1)); then
+                if [[ "$line" != "# encryption${tab}"* ]]; then
+                    die_preflight "Manifest is missing encryption metadata: $mpath"
+                fi
+                value="${line#"# encryption${tab}"}"
+                if [[ "$value" == *"$tab"* || ("$value" != "gpg" && "$value" != "none") ]]; then
+                    die_preflight "Invalid encryption metadata in manifest on line ${line_no}: $value"
+                fi
+                MANIFEST_MODE="$value"
+                stage=2
+            else
+                if [[ "$line" != "# verified${tab}"* ]]; then
+                    die_preflight "Manifest is missing verification metadata: $mpath"
+                fi
+                value="${line#"# verified${tab}"}"
+                if [[ "$value" == *"$tab"* || ("$value" != "true" && "$value" != "false") ]]; then
+                    die_preflight "Invalid verification metadata in manifest on line ${line_no}: $value"
+                fi
+                MANIFEST_VERIFIED="$value"
+                stage=3
+            fi
+            continue
+        fi
+
+        if ((stage < 3)); then
+            if ((stage == 0)); then
+                die_preflight "Manifest must start with the header row: $mpath"
+            elif ((stage == 1)); then
+                die_preflight "Manifest is missing encryption metadata: $mpath"
+            else
+                die_preflight "Manifest is missing verification metadata: $mpath"
+            fi
+        fi
+
+        fields=()
+        rest="$line"
+        while [[ "$rest" == *"$tab"* ]]; do
+            fields+=("${rest%%"$tab"*}")
+            rest="${rest#*"$tab"}"
+        done
+        fields+=("$rest")
+        if ((${#fields[@]} > 5)); then
+            die_preflight "Unexpected extra field in manifest on line ${line_no}"
+        fi
+        if ((${#fields[@]} < 5)); then
+            die_preflight "Invalid manifest entry on line ${line_no}: expected 5 tab-separated fields"
+        fi
+
+        type="${fields[0]}"
+        file="${fields[1]}"
+        created="${fields[2]}"
+        size="${fields[3]}"
+        sha="${fields[4]}"
+
+        case "$type" in
+            full|inc)
+                row_kind="tar"
+                ;;
+            image|key|header)
+                if ((allow_image == 0)); then
+                    die_preflight "Directory is already repacked (manifest describes a SquashFS image): $mpath"
+                fi
+                row_kind="image"
+                ;;
+            *)
+                die_preflight "Invalid manifest entry type on line ${line_no}: $type"
+                ;;
+        esac
+        if [[ -z "$file" || "$file" == */* || "$file" == "." || "$file" == ".." ]]; then
+            die_preflight "Invalid filename in manifest on line ${line_no}: $file"
+        fi
+        if [[ -n "${seen_names[$file]+x}" ]]; then
+            die_preflight "Duplicate filename in manifest on line ${line_no}: $file"
+        fi
+        seen_names["$file"]=1
+        if [[ ! "$size" =~ ^[0-9]+$ ]]; then
+            die_preflight "Invalid size in manifest on line ${line_no}: $size"
+        fi
+        if [[ ! "$sha" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            die_preflight "Invalid sha256 in manifest on line ${line_no}: $sha"
+        fi
+        if [[ -z "$created" ]]; then
+            die_preflight "Missing creation timestamp in manifest on line ${line_no}"
+        fi
+        if [[ ! "$created" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}$ ]]; then
+            die_preflight "Invalid creation timestamp in manifest on line ${line_no}: $created"
+        fi
+
+        if [[ -z "$MANIFEST_KIND" ]]; then
+            MANIFEST_KIND="$row_kind"
+        elif [[ "$MANIFEST_KIND" != "$row_kind" ]]; then
+            die_preflight "Manifest mixes archive and image entries on line ${line_no}"
+        fi
+        count=${#MANIFEST_FILES[@]}
+
+        if [[ "$row_kind" == "tar" ]]; then
+            if [[ "$type" == "full" ]]; then
+                if ((seen_full)); then
+                    die_preflight "Manifest contains more than one full archive (line ${line_no})"
+                fi
+                if ((count != 0)); then
+                    die_preflight "Manifest must start with a full archive (line ${line_no})"
+                fi
+                seen_full=1
+            else
+                if ((!seen_full)); then
+                    die_preflight "Manifest must start with a full archive (line ${line_no})"
+                fi
+            fi
+            if [[ "$MANIFEST_MODE" == "gpg" ]]; then
+                if [[ "$file" != *.tar.zst.gpg ]]; then
+                    die_preflight "Archive filename does not match gpg encryption mode on line ${line_no}: $file"
+                fi
+            else
+                if [[ "$file" != *.tar.zst || "$file" == *.tar.zst.gpg ]]; then
+                    die_preflight "Archive filename does not match none encryption mode on line ${line_no}: $file"
+                fi
+            fi
+        elif [[ "$MANIFEST_MODE" == "none" ]]; then
+            if [[ "$type" != "image" ]]; then
+                die_preflight "Manifest entry type '$type' is not valid for encryption mode 'none' on line ${line_no}"
+            fi
+            if ((count != 0)); then
+                die_preflight "Plain repacked manifest must contain exactly one image entry (line ${line_no})"
+            fi
+            if [[ "$file" != *.squashfs.img || "$file" == *.squashfs.luks.img ]]; then
+                die_preflight "Image filename does not match none encryption mode on line ${line_no}: $file"
+            fi
+        else
+            case "${count}:${type}" in
+                0:image)
+                    [[ "$file" == *.squashfs.luks.img ]] ||
+                        die_preflight "Image filename does not match gpg encryption mode on line ${line_no}: $file"
+                    ;;
+                1:key)
+                    [[ "$file" == *.luks-key.gpg ]] ||
+                        die_preflight "Invalid key bundle filename in manifest on line ${line_no}: $file"
+                    ;;
+                2:header)
+                    [[ "$file" == *.luks-header ]] ||
+                        die_preflight "Invalid header backup filename in manifest on line ${line_no}: $file"
+                    ;;
+                *)
+                    die_preflight "Invalid entry order or type in repacked gpg manifest on line ${line_no}: expected image, key, header"
+                    ;;
+            esac
+        fi
+
+        MANIFEST_TYPES+=("$type")
+        MANIFEST_FILES+=("$file")
+        MANIFEST_CREATED+=("$created")
+        MANIFEST_SIZES+=("$size")
+        MANIFEST_SHAS+=("$sha")
+    done < "$mpath"
+
+    if ((stage == 0)); then
+        die_preflight "Manifest is empty or missing header: $mpath"
+    fi
+    if ((stage == 1)); then
+        die_preflight "Manifest is missing encryption metadata: $mpath"
+    fi
+    if ((stage == 2)); then
+        die_preflight "Manifest is missing verification metadata: $mpath"
+    fi
+    if ((${#MANIFEST_FILES[@]} == 0)); then
+        die_preflight "Manifest contains no entries: $mpath"
+    fi
+    if [[ "$MANIFEST_KIND" == "image" && "$MANIFEST_MODE" == "gpg" ]] &&
+        ((${#MANIFEST_TYPES[@]} != 3)); then
+        die_preflight "Repacked gpg manifest must contain image, key and header entries: $mpath"
+    fi
+    if [[ "$MANIFEST_KIND" == "image" && "$MANIFEST_MODE" == "none" ]] &&
+        ((${#MANIFEST_TYPES[@]} != 1)); then
+        die_preflight "Repacked plain manifest must contain exactly one image entry: $mpath"
+    fi
+    if [[ "$MANIFEST_KIND" == "image" && "$MANIFEST_MODE" == "gpg" ]]; then
+        local image_base="${MANIFEST_FILES[0]%.squashfs.luks.img}"
+        local sidecar_base="${image_base%_full}"
+        local expected_key="${sidecar_base}.luks-key.gpg"
+        local expected_header="${sidecar_base}.luks-header"
+        if [[ "${MANIFEST_FILES[1]}" != "$expected_key" ]]; then
+            die_preflight "Key bundle filename does not match image sidecar naming: ${MANIFEST_FILES[1]} (expected ${expected_key})"
+        fi
+        if [[ "${MANIFEST_FILES[2]}" != "$expected_header" ]]; then
+            die_preflight "Header backup filename does not match image sidecar naming: ${MANIFEST_FILES[2]} (expected ${expected_header})"
+        fi
+    fi
+}

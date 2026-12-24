@@ -602,17 +602,21 @@ backup-tools --dry-run files repack /mnt/backup/2026.01/files
 ```
 
 `files repack` does not search by wildcard. It reads `manifest.txt`, rejects
-manifests missing encryption metadata, rejects mismatched encryption modes,
-rejects already-repacked manifests, validates row types/fields/filenames, and
-checks the recorded size and SHA-256 of every `full`/`inc` archive. The first
-row must be `full` and there must be exactly one full archive.
+manifests missing or with invalid `# encryption`/`# verified` metadata,
+mismatched encryption modes, and already-repacked manifests, and checks the
+recorded size and SHA-256 of every `full`/`inc` archive. Manifest validation is
+shared with `files verify`: it validates metadata order,
+row order/types/fields/filenames, timestamps, duplicate filenames, one initial
+`full` archive, filename/mode consistency, and rejects comments after entries.
+The first row must be `full` and there must be exactly one full archive.
 
 `backup-tools --dry-run files repack [DIRECTORY]` validates arguments,
 configuration, the target directory and its placement under `BACKUP_DIR`, and
-manifest structure (including missing/mismatched encryption metadata and
-already-repacked manifests). It prints the target directory, manifest
-composition, encryption mode, and planned image, then exits `0` without
-creating a lock, staging directory, or files. It does not check archive
+manifest structure (including metadata, row order/types/fields/filenames,
+timestamps, duplicates, mismatched encryption metadata, and already-repacked
+manifests). It prints the target directory, manifest composition, encryption
+mode, and planned image, then exits `0` without creating a lock, staging
+directory, or files. It does not check archive
 existence, size, or SHA-256, does not require a private GPG key, and invokes
 neither `sudo`, `gpg`, `cryptsetup`, `tar`, `mksquashfs`, nor `unsquashfs`.
 Argument, configuration, target-directory, missing-manifest, and structural

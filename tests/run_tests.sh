@@ -3511,7 +3511,8 @@ EOF
     {
         printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
         printf '%s\n' $'# encryption\tgpg'
-        printf '%s\n' $'full\tfake.tar.zst.gpg\t2026.01.01-000000\t12\tnot-a-sha256'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\tfake.tar.zst.gpg\t2026.01.01-000000\t12\tnot-a-sha256\n'
     } > "$TEST_BACKUP_DIR/bad/files/manifest.txt"
     : > "$TEST_BACKUP_DIR/bad/files/fake.tar.zst.gpg"
     RUN_INPUT="$PASSWORD"
@@ -3529,6 +3530,102 @@ EOF
     assert_no_residue "$TEST_BACKUP_DIR" "already repacked error leaves no residue"
 }
 
+test_files_repack_manifest_validation() {
+    local out rc files_dir zero_sha header
+    init_case t_repack_manifest_validation
+    out="$T/out"
+    files_dir="$TEST_BACKUP_DIR/bad-manifest/files"
+    zero_sha="$(printf '%064d' 0)"
+    header=$'# type\tfilename\tcreated\tsize_bytes\tsha256'
+    write_files_config none never
+    mkdir -p "$files_dir"
+
+    write_manifest() {
+        local enc="$1" verified="$2"
+        shift 2
+        printf '%s\n' "$header" > "$files_dir/manifest.txt"
+        if [[ "$enc" != "-" ]]; then
+            printf '# encryption\t%s\n' "$enc" >> "$files_dir/manifest.txt"
+        fi
+        if [[ "$verified" != "-" ]]; then
+            printf '# verified\t%s\n' "$verified" >> "$files_dir/manifest.txt"
+        fi
+        if (($#)); then
+            printf '%s\n' "$@" >> "$files_dir/manifest.txt"
+        fi
+    }
+    check_bad_manifest() {
+        local label="$1" expected="$2"
+        RUN_INPUT=""
+        run_cli "$out" --dry-run files repack "$files_dir"
+        rc=$?
+        assert_status 2 "$rc" "repack rejects $label"
+        assert_contains "$out" "$expected" "repack $label error is reported"
+    }
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "repack accepts valid manifest in dry-run"
+
+    printf 'bad header\n' > "$files_dir/manifest.txt"
+    check_bad_manifest "manifest with bad header" "Manifest must start with the header row"
+
+    write_manifest none true
+    check_bad_manifest "manifest without entries" "Manifest contains no entries"
+
+    : > "$files_dir/manifest.txt"
+    check_bad_manifest "empty manifest" "Manifest is empty or missing header"
+
+    write_manifest none - \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"
+    check_bad_manifest "manifest without verification metadata" "Manifest is missing verification metadata"
+
+    write_manifest bogus true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with invalid encryption metadata" "Invalid encryption metadata"
+
+    write_manifest none maybe \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with invalid verification metadata" "Invalid verification metadata"
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\tbadtime\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with invalid timestamp" "Invalid creation timestamp"
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha" \
+        $'inc\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000001\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with duplicate filename" "Duplicate filename"
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha" \
+        '# trailing comment'
+    check_bad_manifest "manifest with comment after entries" "Unexpected manifest metadata after entries"
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"$'\textra'
+    check_bad_manifest "manifest entry with extra field" "Unexpected extra field"
+
+    write_manifest none true \
+        $'bogus\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with invalid entry type" "Invalid manifest entry type"
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha" \
+        $'full\tbackup_files_2026.01.01-000001_full.tar.zst\t2026.01.01-000001\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with two full archives" "Manifest contains more than one full archive"
+
+    write_manifest none true \
+        $'inc\tbackup_files_2026.01.01-000000_inc.tar.zst\t2026.01.01-000000\t1\t'"$zero_sha"
+    check_bad_manifest "manifest starting with incremental archive" "Manifest must start with a full archive"
+
+    write_manifest none true \
+        $'full\tbackup_files_2026.01.01-000000_full.tar.zst.gpg\t2026.01.01-000000\t1\t'"$zero_sha"
+    check_bad_manifest "manifest with mode-inconsistent archive filename" "Archive filename does not match none encryption mode"
+}
 test_files_repack_plain() {
     local out rc mnow files_dir D full inc new_image restore gpg_marker manifest
     local list_out
@@ -4322,7 +4419,8 @@ test_files_dry_run_repack() {
     {
         printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
         printf '%s\n' $'# encryption\tgpg'
-        printf '%s\n' $'full\tfake.tar.zst.gpg\t2026.01.01-000000\t12\tnot-a-sha256'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\tfake.tar.zst.gpg\t2026.01.01-000000\t12\tnot-a-sha256\n'
     } > "$TEST_BACKUP_DIR/bad-dry/files/manifest.txt"
     : > "$TEST_BACKUP_DIR/bad-dry/files/fake.tar.zst.gpg"
     RUN_INPUT=""
@@ -6710,6 +6808,7 @@ test_files_chain_state_and_errors
 test_files_create_failure_atomic
 test_files_create_atomic_rollback
 test_files_repack_gpg
+test_files_repack_manifest_validation
 test_files_repack_plain
 test_files_repack_requires_private_key
 test_files_repack_failures_and_signals
