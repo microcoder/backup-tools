@@ -16,6 +16,8 @@ source "${MODULE_DIR}/lib/create.sh"
 source "${MODULE_DIR}/lib/repack.sh"
 # shellcheck source=../lib/image.sh
 source "${MODULE_DIR}/lib/image.sh"
+# shellcheck source=../lib/verify.sh
+source "${MODULE_DIR}/lib/verify.sh"
 
 files_usage() {
     local action="${1:-}"
@@ -47,6 +49,9 @@ EOF
         repack)
             repack_usage
             ;;
+        verify)
+            verify_usage
+            ;;
         mount|umount|list|extract)
             image_usage
             ;;
@@ -57,6 +62,7 @@ Usage: backup-tools files ACTION [ARGS...]
 Actions:
   create [--full]       Create a full/incremental files archive
   repack [DIRECTORY]    Repack a monthly tar chain into a SquashFS image
+  verify [DIRECTORY]    Verify an existing files backup without modifying it
   mount IMAGE MOUNTPOINT
                         Mount an image read-only
   umount MOUNTPOINT     Unmount an image and close its LUKS mapper
@@ -106,6 +112,9 @@ case "$action" in
         ;;
     repack)
         cmd_repack "$@"
+        ;;
+    verify)
+        cmd_verify "$@"
         ;;
     mount)
         cmd_mount "$@"

@@ -1061,6 +1061,7 @@ test_core_cli_help_config() {
     assert_status 0 "$rc" "help files exits 0"
     assert_contains "$out" "Usage: backup-tools files" "help files shows module usage"
     assert_contains "$out" "repack [DIRECTORY]" "files help documents repack"
+    assert_contains "$out" "verify [DIRECTORY]" "files help documents verify"
     assert_contains "$out" "mount IMAGE MOUNTPOINT" "files help documents mount"
     assert_contains "$out" "umount MOUNTPOINT" "files help documents umount"
     assert_contains "$out" "list IMAGE" "files help documents list"
@@ -1114,6 +1115,16 @@ test_core_cli_help_config() {
     assert_contains "$out" 'encryption = "none"' "files repack help mentions plain mode"
     assert_contains "$out" ".luks-key.gpg" "files repack help mentions key bundle"
     assert_contains "$out" ".luks-header" "files repack help mentions header backup"
+
+    "$CLI" files verify --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "files verify --help exits 0"
+    assert_contains "$out" "Usage: backup-tools files verify" "files verify help shows usage"
+    assert_contains "$out" "without modifying any files" "files verify help describes read-only verification"
+    assert_contains "$out" "manifest.txt" "files verify help mentions manifest metadata"
+    assert_contains "$out" "Temporary" "files verify help mentions temporary leftovers"
+    "$CLI" help files verify >"$T/files-verify-help" 2>&1
+    assert_true "help files verify matches files verify --help" cmp -s "$T/files-verify-help" "$out"
     "$CLI" files mount --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "files mount --help exits 0"
@@ -1147,9 +1158,9 @@ test_core_cli_help_config() {
     assert_contains "$out" "Module: files" "modules info shows module id"
     assert_contains "$out" "Version: $PROJECT_VERSION" "modules info shows module version"
     assert_contains "$out" "API version: 1" "modules info shows API version"
-    assert_contains "$out" "Actions: create, repack, mount, umount, list, extract" \
+    assert_contains "$out" "Actions: create, repack, verify, mount, umount, list, extract" \
         "modules info hides internal check from files actions"
-    assert_contains "$out" "Privileged actions: create, repack, mount, umount, list, extract" \
+    assert_contains "$out" "Privileged actions: create, repack, verify, mount, umount, list, extract" \
         "modules info shows privileged actions"
     assert_contains "$out" "Lock actions: create, repack" "modules info shows lock actions"
     assert_contains "$out" "Supports --full: yes" "modules info shows supports_full"
@@ -4027,6 +4038,651 @@ EOF
         "plain extract with named options restores content"
     assert_eq "" "$(cat "$gpg_marker" 2>/dev/null || true)" "plain list/extract do not invoke gpg"
 }
+test_files_verify_tar() {
+    local out rc mnow files_dir D manifest full inc snapshot
+    local gpg_marker cryptsetup_marker stubs_ready tamper_dir tamper_full
+    local new_size new_sha full_name inc_name pub_home
+    init_case t_verify_cli
+    out="$T/out"
+
+    "$CLI" files verify --help > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "files verify help exits 0"
+    printf '%s\n' "$PASSWORD" | "$CLI" files verify one two > "$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "files verify rejects too many arguments"
+    assert_contains "$out" "at most one DIRECTORY" "files verify argument usage error is reported"
+
+    mkdir -p "$T/outside"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$T/outside"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects directory outside BACKUP_DIR"
+    assert_contains "$out" "inside BACKUP_DIR" "verify outside path error message"
+
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$T/does-not-exist"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects missing target directory"
+    assert_contains "$out" "Target directory does not exist" "verify missing target error message"
+
+    mkdir -p "$TEST_BACKUP_DIR/empty/files"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/empty/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects directory without manifest"
+    assert_contains "$out" "Manifest not found" "verify missing manifest error message"
+
+    init_case t_verify_plain
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    manifest="$files_dir/manifest.txt"
+    gpg_marker="$T/gpg-called"
+    cryptsetup_marker="$T/cryptsetup-called"
+
+    printf 'verify-v1\n' > "$D/v.txt"
+    printf '%s\n' "$D/v.txt" > "$TEST_INCLUDE"
+    write_files_config none never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify plain setup full backup succeeds"
+    printf 'verify-v2\n' > "$D/v.txt"
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify plain setup incremental backup succeeds"
+
+    full="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    inc="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print -quit)"
+    assert_file_exists "$full" "verify plain setup full archive exists"
+    assert_file_exists "$inc" "verify plain setup incremental archive exists"
+    full_name="${full##*/}"
+    inc_name="${inc##*/}"
+
+    rm -f -- "$T/bin/cryptsetup"
+    cat > "$T/bin/cryptsetup" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$cryptsetup_marker"
+exit 99
+EOF
+    cat > "$T/bin/gpg" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$gpg_marker"
+exit 99
+EOF
+    chmod +x "$T/bin/cryptsetup" "$T/bin/gpg"
+    stubs_ready=1
+
+    snapshot="$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)"
+    : > "$TEST_SUDO_LOG"
+    printf '' | "$CLI" --dry-run files verify "$files_dir" > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "verify --dry-run succeeds"
+    assert_contains "$out" "Dry run: no files will be changed" "verify dry-run reports read-only mode"
+    assert_contains "$out" "Verification target: $files_dir" "verify dry-run reports target"
+    assert_contains "$out" "Manifest mode: none (tar)" "verify dry-run reads manifest mode"
+    assert_contains "$out" "Would verify full: $full_name" "verify dry-run plans full archive"
+    assert_contains "$out" "Would verify inc: $inc_name" "verify dry-run plans incremental archive"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "verify dry-run does not invoke sudo"
+    assert_file_missing "$gpg_marker" "verify dry-run does not invoke gpg"
+    assert_file_missing "$cryptsetup_marker" "verify dry-run does not invoke cryptsetup"
+    assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
+        "verify dry-run does not change backup files"
+
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify plain tar chain succeeds even with verify=never"
+    assert_contains "$out" "Manifest mode: none (tar)" "verify reports manifest tar mode"
+    assert_contains "$out" "previous verification as incomplete" \
+        "verify warns when manifest was recorded unverified"
+    assert_contains "$out" "Verified archive: $full_name" "verify verifies full archive stream"
+    assert_contains "$out" "Verified archive: $inc_name" "verify verifies incremental archive stream"
+    assert_contains "$out" "Files backup verification passed: 2 manifest entries" \
+        "verify reports successful plain tar chain"
+    assert_contains "$out" "Verifying files backup: $files_dir" "verify logs target directory"
+    assert_file_missing "$gpg_marker" "verify plain tar does not invoke gpg"
+    assert_file_missing "$cryptsetup_marker" "verify plain tar does not invoke cryptsetup"
+    assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
+        "verify plain tar does not modify files"
+    assert_no_residue "$TEST_BACKUP_DIR" "verify plain tar leaves no staging residue"
+
+    # The manifest mode wins over a mismatched configuration and still avoids
+    # invoking GPG/cryptsetup for plain data.
+    write_files_config gpg never
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify follows manifest mode despite config mismatch"
+    assert_contains "$out" "Manifest encryption mode 'none' differs from configuration 'gpg'" \
+        "verify warns about manifest/config mode mismatch"
+    assert_contains "$out" "follows manifest metadata" "verify explains manifest mode precedence"
+    assert_file_missing "$gpg_marker" "verify plain manifest with gpg config does not invoke gpg"
+    assert_file_missing "$cryptsetup_marker" "verify plain manifest with gpg config does not invoke cryptsetup"
+
+    # DIRECTORY defaults to the current directory.
+    write_files_config none never
+    (
+        cd "$files_dir" || exit 1
+        printf '%s\n' "$PASSWORD" | "$CLI" files verify
+    ) > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "verify succeeds from cwd without directory argument"
+    assert_contains "$out" "Verifying files backup: $files_dir" \
+        "verify cwd default resolves target"
+
+    # Permission and residue warnings do not fail verification.
+    chmod 755 "$files_dir"
+    chmod 644 "$manifest" "$full" "$inc"
+    : > "$files_dir/leftover.part"
+    : > "$files_dir/.manifest.RESIDUE"
+    : > "$files_dir/.tmp-leftover"
+    : > "$TEST_BACKUP_DIR/.tmp-backup-tools-residue"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify succeeds with permissions and residue warnings"
+    assert_contains "$out" "Overly open permissions on $files_dir" "verify warns about open directory mode"
+    assert_contains "$out" "Overly open permissions on $manifest" "verify warns about open manifest mode"
+    assert_contains "$out" "Overly open permissions on $full" "verify warns about open archive mode"
+    assert_contains "$out" "Temporary residue found: $files_dir/leftover.part" \
+        "verify warns about .part residue"
+    assert_contains "$out" "Temporary residue found: $files_dir/.manifest.RESIDUE" \
+        "verify warns about manifest temp residue"
+    assert_contains "$out" "Temporary residue found: $TEST_BACKUP_DIR/.tmp-backup-tools-residue" \
+        "verify warns about backup-root staging residue"
+    rm -f -- "$files_dir/leftover.part" "$files_dir/.manifest.RESIDUE" \
+        "$files_dir/.tmp-leftover" "$TEST_BACKUP_DIR/.tmp-backup-tools-residue"
+    chmod 700 "$files_dir"
+    chmod 600 "$manifest" "$full" "$inc"
+
+    # Missing archive is an integrity failure, not a structural error.
+    mkdir -p "$TEST_BACKUP_DIR/missing"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/missing/files"
+    rm -f -- "$TEST_BACKUP_DIR/missing/files/$inc_name"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/missing/files"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects missing archive"
+    assert_contains "$out" "Archive listed in manifest does not exist or is not readable" \
+        "verify missing archive error is reported"
+
+    # Tampering with an archive whose manifest hash was updated is caught by
+    # the zstd stream check.
+    mkdir -p "$TEST_BACKUP_DIR/tamper"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/tamper/files"
+    tamper_dir="$TEST_BACKUP_DIR/tamper/files"
+    tamper_full="$tamper_dir/$full_name"
+    printf 'X' | dd of="$tamper_full" bs=1 seek=0 conv=notrunc status=none
+    new_size="$(stat -c '%s' -- "$tamper_full")"
+    new_sha="$(sha256sum -- "$tamper_full" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$full_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="full" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects archive with corrupted zstd stream"
+    assert_contains "$out" "Archive verification failed for $full_name" \
+        "verify zstd stream failure is reported"
+    assert_not_contains "$out" "SHA-256 mismatch" "verify zstd failure is distinct from checksum mismatch"
+
+    # Checksum mismatch without manifest update.
+    mkdir -p "$TEST_BACKUP_DIR/sha"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/sha/files"
+    printf 'Y' | dd of="$TEST_BACKUP_DIR/sha/files/$inc_name" bs=1 seek=5 conv=notrunc status=none
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/sha/files"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects archive with checksum mismatch"
+    assert_contains "$out" "SHA-256 mismatch for $inc_name" "verify checksum mismatch is reported"
+
+    # Structural manifest errors exit 2.
+    mkdir -p "$TEST_BACKUP_DIR/bad-extra/files" "$TEST_BACKUP_DIR/bad-ts/files" \
+        "$TEST_BACKUP_DIR/bad-mode/files" "$TEST_BACKUP_DIR/bad-meta/files" \
+        "$TEST_BACKUP_DIR/bad-nometa/files" "$TEST_BACKUP_DIR/bad-dup/files" \
+        "$TEST_BACKUP_DIR/bad-order/files"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\t%s\t2026.01.01-000000\t1\t%s\textra\n' \
+            "$full_name" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-extra/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-extra/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects manifest row with extra field"
+    assert_contains "$out" "Unexpected extra field" "verify extra field error is reported"
+
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\t%s\t2026.01.01-000000\t1\t%s\n' \
+            "$full_name" "$(printf '%064d' 0)"
+        printf 'inc\t%s\t2026.01.01-000001\t1\t%s\n' \
+            "$full_name" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-dup/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-dup/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects duplicate manifest filename"
+    assert_contains "$out" "Duplicate filename" "verify duplicate filename error is reported"
+
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'inc\t%s\t2026.01.01-000000\t1\t%s\n' \
+            "$inc_name" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-order/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-order/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects manifest that does not start with full"
+    assert_contains "$out" "Manifest must start with a full archive" \
+        "verify manifest order error is reported"
+
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\t%s\t2026.01.01-000000\t1\t%s\n' \
+            "$full_name" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-nometa/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-nometa/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects manifest missing encryption metadata"
+    assert_contains "$out" "Manifest is missing encryption metadata" \
+        "verify missing encryption metadata error is reported"
+
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\t%s\tbadtime\t1\t%s\n' "$full_name" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-ts/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-ts/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects manifest with invalid timestamp"
+    assert_contains "$out" "Invalid creation timestamp" "verify timestamp error is reported"
+
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\t%s\t2026.01.01-000000\t1\t%s\n' \
+            "${full_name%.tar.zst}.tar.zst.gpg" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-mode/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-mode/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects filename inconsistent with manifest mode"
+    assert_contains "$out" "Archive filename does not match none encryption mode" \
+        "verify mode filename error is reported"
+
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tgpg'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\t%s\t2026.01.01-000000\t1\t%s\n' "$full_name" "$(printf '%064d' 0)"
+    } > "$TEST_BACKUP_DIR/bad-meta/files/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/bad-meta/files"
+    rc=$?
+    assert_status 2 "$rc" "verify rejects manifest metadata/filename mismatch"
+    assert_contains "$out" "Archive filename does not match gpg encryption mode" \
+        "verify gpg filename mismatch error is reported"
+
+    # GPG tar chain verification and failure modes.
+    init_case t_verify_gpg
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    manifest="$files_dir/manifest.txt"
+    printf 'gpg-v1\n' > "$D/g.txt"
+    printf '%s\n' "$D/g.txt" > "$TEST_INCLUDE"
+    write_files_config gpg never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify gpg setup full backup succeeds"
+    printf 'gpg-v2\n' > "$D/g.txt"
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify gpg setup incremental backup succeeds"
+    full="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst.gpg' -print -quit)"
+    inc="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst.gpg' -print -quit)"
+    full_name="${full##*/}"
+    inc_name="${inc##*/}"
+    snapshot="$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)"
+
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify gpg tar chain succeeds"
+    assert_contains "$out" "Manifest mode: gpg (tar)" "verify reports gpg tar mode"
+    assert_contains "$out" "Verifying encrypted archive stream: $full_name" \
+        "verify decrypts full gpg archive"
+    assert_contains "$out" "Verified archive: $inc_name" "verify decrypts incremental gpg archive"
+    assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
+        "verify gpg tar does not modify files"
+    assert_no_residue "$TEST_BACKUP_DIR" "verify gpg tar leaves no residue"
+
+    mkdir -p "$TEST_BACKUP_DIR/tamper"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/tamper/files"
+    tamper_dir="$TEST_BACKUP_DIR/tamper/files"
+    tamper_full="$tamper_dir/$inc_name"
+    printf 'Z' | dd of="$tamper_full" bs=1 seek=20 conv=notrunc status=none
+    new_size="$(stat -c '%s' -- "$tamper_full")"
+    new_sha="$(sha256sum -- "$tamper_full" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$inc_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="inc" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects corrupted gpg archive"
+    assert_contains "$out" "Archive verification failed for $inc_name" \
+        "verify gpg archive failure is reported"
+
+    pub_home="$T/pub-gnupg"
+    make_public_only_home "$GPG_UID" "$pub_home"
+    write_files_config gpg never "gpg_home = \"$pub_home\""
+    RUN_INPUT=""
+    printf '' | "$CLI" --dry-run files verify "$files_dir" > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "verify dry-run does not require a private key"
+    assert_contains "$out" "Manifest mode: gpg (tar)" "verify gpg dry-run reports mode"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 2 "$rc" "verify gpg without private key exits 2"
+    assert_contains "$out" "No recipient GPG key has a usable secret key for verification" \
+        "verify missing private key error is reported"
+    assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
+        "verify missing private key does not modify files"
+}
+test_files_verify_images() {
+    local out rc mnow files_dir D manifest image key header snapshot
+    local gpg_marker cryptsetup_marker full_name image_name key_name header_name
+    local tamper_dir tamper_image new_size new_sha pub_home marker
+    init_case t_verify_img_plain
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    manifest="$files_dir/manifest.txt"
+    gpg_marker="$T/gpg-called"
+    cryptsetup_marker="$T/cryptsetup-called"
+
+    printf 'plain-image-verify\n' > "$D/p.txt"
+    printf '%s\n' "$D/p.txt" > "$TEST_INCLUDE"
+    write_files_config none never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify plain image setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify plain image setup repack succeeds"
+    image="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.img' -print -quit)"
+    assert_file_exists "$image" "verify plain image exists"
+    image_name="${image##*/}"
+
+    rm -f -- "$T/bin/cryptsetup"
+    cat > "$T/bin/cryptsetup" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$cryptsetup_marker"
+exit 99
+EOF
+    cat > "$T/bin/gpg" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$gpg_marker"
+exit 99
+EOF
+    chmod +x "$T/bin/cryptsetup" "$T/bin/gpg"
+    snapshot="$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)"
+
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify repacked plain image succeeds"
+    assert_contains "$out" "Manifest mode: none (image)" "verify reports plain image mode"
+    assert_contains "$out" "Verified plain SquashFS image" "verify checks plain SquashFS image"
+    assert_contains "$out" "Files backup verification passed: 1 manifest entries" \
+        "verify reports successful plain image"
+    assert_file_missing "$gpg_marker" "verify plain image does not invoke gpg"
+    assert_file_missing "$cryptsetup_marker" "verify plain image does not invoke cryptsetup"
+    assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
+        "verify plain image does not modify files"
+    assert_no_residue "$TEST_BACKUP_DIR" "verify plain image leaves no residue"
+
+    mkdir -p "$TEST_BACKUP_DIR/tamper"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/tamper/files"
+    tamper_dir="$TEST_BACKUP_DIR/tamper/files"
+    tamper_image="$tamper_dir/$image_name"
+    printf 'X' | dd of="$tamper_image" bs=1 seek=0 conv=notrunc status=none
+    new_size="$(stat -c '%s' -- "$tamper_image")"
+    new_sha="$(sha256sum -- "$tamper_image" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$image_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="image" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects corrupted plain SquashFS image"
+    assert_contains "$out" "SquashFS verification failed: $tamper_image" \
+        "verify plain SquashFS failure is reported"
+
+    mkdir -p "$TEST_BACKUP_DIR/missing"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/missing/files"
+    rm -f -- "$TEST_BACKUP_DIR/missing/files/$image_name"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/missing/files"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects missing image file"
+    assert_contains "$out" "File listed in manifest does not exist or is not readable" \
+        "verify missing image error is reported"
+
+    # GPG-repacked image verification.
+    init_case t_verify_img_gpg
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    manifest="$files_dir/manifest.txt"
+    printf 'gpg-image-verify\n' > "$D/g.txt"
+    printf '%s\n' "$D/g.txt" > "$TEST_INCLUDE"
+    write_files_config gpg auto
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify gpg image setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify gpg image setup repack succeeds"
+    image="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.luks.img' -print -quit)"
+    key="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*.luks-key.gpg' -print -quit)"
+    header="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*.luks-header' -print -quit)"
+    image_name="${image##*/}"
+    key_name="${key##*/}"
+    header_name="${header##*/}"
+    snapshot="$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)"
+
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify repacked gpg image succeeds"
+    assert_contains "$out" "Manifest mode: gpg (image)" "verify reports gpg image mode"
+    assert_contains "$out" "Verified LUKS2 header backup: $header_name" \
+        "verify checks LUKS2 header backup"
+    assert_contains "$out" "Verified LUKS2 image and SquashFS filesystem: $image_name" \
+        "verify opens and checks LUKS2 SquashFS image"
+    assert_contains "$out" "Files backup verification passed: 3 manifest entries" \
+        "verify reports successful repacked gpg image"
+    assert_not_contains "$out" "Overly open permissions" "verify reports no permission warnings for valid backup"
+    assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
+        "verify gpg image does not modify files"
+    assert_no_residue "$TEST_BACKUP_DIR" "verify gpg image leaves no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify gpg image closes LUKS mapper"
+
+    : > "$TEST_SUDO_LOG"
+    : > "$FAKE_CRYPTSETUP_LOG"
+    printf '' | "$CLI" --dry-run files verify "$files_dir" > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "verify gpg image dry-run succeeds"
+    assert_contains "$out" "Dry run: no files will be changed" "verify gpg image dry-run reports read-only mode"
+    assert_contains "$out" "Manifest mode: gpg (image)" "verify gpg image dry-run reports mode"
+    assert_contains "$out" "Would verify image: $image_name" "verify gpg image dry-run plans image"
+    assert_contains "$out" "Would verify key: $key_name" "verify gpg image dry-run plans key bundle"
+    assert_contains "$out" "Would verify header: $header_name" "verify gpg image dry-run plans header"
+    assert_eq "" "$(cat "$TEST_SUDO_LOG")" "verify gpg image dry-run does not invoke sudo"
+    assert_eq "" "$(cat "$FAKE_CRYPTSETUP_LOG")" "verify gpg image dry-run does not invoke cryptsetup"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify gpg image dry-run creates no mapper"
+
+    # Missing header backup is an integrity failure while the image itself
+    # remains verifiable.
+    mkdir -p "$TEST_BACKUP_DIR/nohdr"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/nohdr/files"
+    rm -f -- "$TEST_BACKUP_DIR/nohdr/files/$header_name"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$TEST_BACKUP_DIR/nohdr/files"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects missing LUKS header backup"
+    assert_contains "$out" "File listed in manifest does not exist or is not readable" \
+        "verify missing header backup error is reported"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify missing header backup closes mapper"
+
+    # Corrupted header backup is an integrity failure; the embedded header
+    # still allows the image content to be checked.
+    mkdir -p "$TEST_BACKUP_DIR/badhdrfile"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badhdrfile/files"
+    tamper_dir="$TEST_BACKUP_DIR/badhdrfile/files"
+    printf 'corrupted header backup\n' > "$tamper_dir/$header_name"
+    new_size="$(stat -c '%s' -- "$tamper_dir/$header_name")"
+    new_sha="$(sha256sum -- "$tamper_dir/$header_name" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$header_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="header" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects corrupted LUKS header backup"
+    assert_contains "$out" "LUKS2 header backup is invalid or unreadable" \
+        "verify corrupted header backup error is reported"
+    assert_contains "$out" "Verified LUKS2 image and SquashFS filesystem: $image_name" \
+        "verify checks image content despite corrupted header backup"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify corrupted header backup closes mapper"
+
+    # Corrupted key bundle is reported and prevents image opening.
+    mkdir -p "$TEST_BACKUP_DIR/badkey"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badkey/files"
+    tamper_dir="$TEST_BACKUP_DIR/badkey/files"
+    printf 'corrupted key bundle\n' > "$tamper_dir/$key_name"
+    new_size="$(stat -c '%s' -- "$tamper_dir/$key_name")"
+    new_sha="$(sha256sum -- "$tamper_dir/$key_name" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$key_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="key" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects corrupted key bundle"
+    assert_contains "$out" "Failed to decrypt key bundle" "verify key bundle failure is reported"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify corrupted key bundle opens no mapper"
+
+    # A key bundle with an invalid created timestamp is rejected even though
+    # the GPG encryption itself is valid.
+    mkdir -p "$TEST_BACKUP_DIR/badkeyts"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badkeyts/files"
+    tamper_dir="$TEST_BACKUP_DIR/badkeyts/files"
+    gpg --quiet --decrypt "$tamper_dir/$key_name" > "$T/bundle-plain"
+    sed -i 's/^created=.*/created=not-a-timestamp/' "$T/bundle-plain"
+    gpg --batch --yes --trust-model always --quiet \
+        --encrypt --recipient "$GPG_UID" --compress-algo=none \
+        --output "$tamper_dir/$key_name.new" < "$T/bundle-plain"
+    mv -f -- "$tamper_dir/$key_name.new" "$tamper_dir/$key_name"
+    new_size="$(stat -c '%s' -- "$tamper_dir/$key_name")"
+    new_sha="$(sha256sum -- "$tamper_dir/$key_name" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$key_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="key" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects key bundle with invalid created timestamp"
+    assert_contains "$out" "Invalid created timestamp in key bundle" \
+        "verify key bundle timestamp error is reported"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify malformed key bundle opens no mapper"
+
+    # Damaged embedded LUKS header falls back to the header backup for
+    # verification but still fails because the image/key mismatch is detected.
+    mkdir -p "$TEST_BACKUP_DIR/badhdr"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badhdr/files"
+    tamper_dir="$TEST_BACKUP_DIR/badhdr/files"
+    tamper_image="$tamper_dir/$image_name"
+    dd if=/dev/zero of="$tamper_image" bs=65536 count=1 conv=notrunc status=none
+    new_size="$(stat -c '%s' -- "$tamper_image")"
+    new_sha="$(sha256sum -- "$tamper_image" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$image_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="image" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects damaged embedded LUKS header"
+    assert_contains "$out" "Image integrity check failed" "verify header damage reports image mismatch"
+    assert_contains "$out" "Embedded LUKS2 header is damaged or invalid" \
+        "verify header damage error is reported"
+    assert_contains "$out" "Verified LUKS2 header backup" "verify validates damaged image via header backup"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify damaged header closes mapper"
+
+    # Missing private key is a preflight error for encrypted images.
+    pub_home="$T/pub-gnupg"
+    make_public_only_home "$GPG_UID" "$pub_home"
+    write_files_config gpg never "gpg_home = \"$pub_home\""
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    assert_status 2 "$rc" "verify gpg image without private key exits 2"
+    assert_contains "$out" "No recipient GPG key has a usable secret key for verification" \
+        "verify gpg image missing private key error is reported"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "verify missing private key creates no mapper"
+
+    # SIGINT while checking the mapped filesystem closes the mapper.
+    write_files_config gpg auto
+    marker="$T/verify-hang.marker"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    rm -f -- "$TEST_SUDO_AUTH"
+    export FAKE_SUDO_HANG_MARKER="$marker"
+    export FAKE_SUDO_HANG_CMD="unsquashfs -s"
+    export FAKE_SUDO_HANG_SECONDS=30
+    rc="$(run_cli_with_sigint "$out" "$marker" "$T/input" files verify "$files_dir")"
+    unset FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_CMD FAKE_SUDO_HANG_SECONDS
+    assert_status 130 "$rc" "SIGINT during verify exits 130"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT during verify logs cleanup"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during verify closes LUKS mapper"
+}
 write_incus_config() {
     local modules="${1:-[\"incus\"]}" on_error="${2:-continue}"
     TEST_CONFIG="$T/backup.toml"
@@ -5370,6 +6026,8 @@ test_files_repack_failures_and_signals
 test_files_image_gpg_mount_and_umount
 test_files_image_restore_salvage_and_header
 test_files_image_plain_mount_and_header_errors
+test_files_verify_tar
+test_files_verify_images
 test_incus_success_and_cli
 test_incus_absent_and_dry_run
 test_incus_partial_failures

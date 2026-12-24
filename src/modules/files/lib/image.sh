@@ -209,59 +209,94 @@ read_key_bundle() {
     local bundle
 
     if ! bundle="$(gpg --quiet --decrypt "$key_file")"; then
-        die "Failed to decrypt key bundle: $key_file (is a private recipient GPG key available?)"
+        log_error "Failed to decrypt key bundle: $key_file (is a private recipient GPG key available?)"
+        return 1
     fi
 
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ -z "$line" ]] && continue
-        [[ "$line" == *=* ]] || die "Malformed key bundle line: $line"
+        if [[ "$line" != *=* ]]; then
+            log_error "Malformed key bundle line: $line"
+            return 1
+        fi
         key="${line%%=*}"
         value="${line#*=}"
         case "$key" in
             format|created|image|image_size|image_sha256|luks_uuid|key_hex) ;;
-            *) die "Unknown key bundle field: $key" ;;
+            *)
+                log_error "Unknown key bundle field: $key"
+                return 1
+                ;;
         esac
-        [[ -z "${meta[$key]+x}" ]] || die "Duplicate key bundle field: $key"
+        if [[ -n "${meta[$key]+x}" ]]; then
+            log_error "Duplicate key bundle field: $key"
+            return 1
+        fi
         meta["$key"]="$value"
     done <<< "$bundle"
     unset bundle
 
     for key in format created image image_size image_sha256 luks_uuid key_hex; do
-        [[ -n "${meta[$key]:-}" ]] || die "Key bundle is missing field: $key"
+        if [[ -z "${meta[$key]:-}" ]]; then
+            log_error "Key bundle is missing field: $key"
+            return 1
+        fi
     done
-    [[ "${meta[format]}" == "squashfs-luks-key-v1" ]] ||
-        die "Unsupported key bundle format: ${meta[format]}"
-    [[ "${meta[image]}" == "$expected_image" ]] ||
-        die "Key bundle is for a different image: ${meta[image]} (expected ${expected_image})"
-    [[ "${meta[image_size]}" =~ ^[0-9]+$ && "${meta[image_size]}" -gt 0 ]] ||
-        die "Invalid image_size in key bundle: ${meta[image_size]}"
-    [[ "${meta[image_sha256]}" =~ ^[0-9a-fA-F]{64}$ ]] ||
-        die "Invalid image_sha256 in key bundle: ${meta[image_sha256]}"
-    [[ "${meta[luks_uuid]}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
-        die "Invalid luks_uuid in key bundle: ${meta[luks_uuid]}"
-    [[ "${meta[key_hex]}" =~ ^[0-9a-f]{64}$ ]] ||
-        die "Invalid key_hex in key bundle"
+    if [[ "${meta[format]}" != "squashfs-luks-key-v1" ]]; then
+        log_error "Unsupported key bundle format: ${meta[format]}"
+        return 1
+    fi
+    if [[ ! "${meta[created]}" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}$ ]]; then
+        log_error "Invalid created timestamp in key bundle: ${meta[created]}"
+        return 1
+    fi
+    if [[ "${meta[image]}" != "$expected_image" ]]; then
+        log_error "Key bundle is for a different image: ${meta[image]} (expected ${expected_image})"
+        return 1
+    fi
+    if [[ ! "${meta[image_size]}" =~ ^[0-9]+$ || "${meta[image_size]}" -le 0 ]]; then
+        log_error "Invalid image_size in key bundle: ${meta[image_size]}"
+        return 1
+    fi
+    if [[ ! "${meta[image_sha256]}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        log_error "Invalid image_sha256 in key bundle: ${meta[image_sha256]}"
+        return 1
+    fi
+    if [[ ! "${meta[luks_uuid]}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+        log_error "Invalid luks_uuid in key bundle: ${meta[luks_uuid]}"
+        return 1
+    fi
+    if [[ ! "${meta[key_hex]}" =~ ^[0-9a-f]{64}$ ]]; then
+        log_error "Invalid key_hex in key bundle"
+        return 1
+    fi
 
     BUNDLE_IMAGE_SIZE="${meta[image_size]}"
     BUNDLE_IMAGE_SHA="${meta[image_sha256],,}"
     BUNDLE_LUKS_UUID="${meta[luks_uuid],,}"
     KEY_HEX="${meta[key_hex]}"
     unset 'meta[key_hex]'
+    return 0
 }
 
 verify_image_integrity() {
-    local image="$1"
+    local image="$1" strict="${2:-0}"
     local actual_size actual_sha
     local mismatch=0 details=""
 
-    actual_size="$(stat -c '%s' -- "$image")" || die "Cannot get image size: $image"
+    if ! actual_size="$(stat -c '%s' -- "$image")"; then
+        log_error "Cannot get image size: $image"
+        return 1
+    fi
     if [[ "$actual_size" != "$BUNDLE_IMAGE_SIZE" ]]; then
         mismatch=1
         details="size mismatch (bundle=${BUNDLE_IMAGE_SIZE}, actual=${actual_size})"
     fi
 
-    actual_sha="$(sha256sum -- "$image")" ||
-        die "Cannot compute SHA-256 of image: $image"
+    if ! actual_sha="$(sha256sum -- "$image")"; then
+        log_error "Cannot compute SHA-256 of image: $image"
+        return 1
+    fi
     actual_sha="${actual_sha%% *}"
     if [[ "${actual_sha,,}" != "$BUNDLE_IMAGE_SHA" ]]; then
         mismatch=1
@@ -270,20 +305,29 @@ verify_image_integrity() {
     fi
 
     if ((mismatch)); then
+        if ((strict)); then
+            log_error "Image integrity check failed: ${details}"
+            return 1
+        fi
         log_warn "Image integrity check failed: ${details}"
         log_warn "Continuing in read-only salvage mode"
     fi
+    return 0
 }
 
 check_image_header() {
-    local image="$1"
-    local actual_uuid
+    local image="$1" strict="${2:-0}"
+    local actual_uuid header_uuid
 
     HEADER_MODE="embedded"
     if actual_uuid="$(sudo_n cryptsetup luksUUID "$image" 2>/dev/null)"; then
         actual_uuid="${actual_uuid//$'\r'/}"
         actual_uuid="${actual_uuid//$'\n'/}"
         if [[ "${actual_uuid,,}" != "$BUNDLE_LUKS_UUID" ]]; then
+            if ((strict)); then
+                log_error "LUKS UUID mismatch (bundle=${BUNDLE_LUKS_UUID}, actual=${actual_uuid,,}): $image"
+                return 1
+            fi
             log_warn "LUKS UUID mismatch (bundle=${BUNDLE_LUKS_UUID}, actual=${actual_uuid,,}); continuing in read-only salvage mode"
         fi
         return 0
@@ -292,9 +336,24 @@ check_image_header() {
     if [[ -f "$HEADER_FILE" && -r "$HEADER_FILE" ]]; then
         log_warn "Image LUKS header is damaged or invalid; trying header backup: $HEADER_FILE"
         HEADER_MODE="backup"
+        if ((strict)); then
+            if ! header_uuid="$(sudo_n cryptsetup luksUUID --header "$HEADER_FILE" "$image" 2>/dev/null)"; then
+                log_error "LUKS2 header backup is invalid or unreadable: $HEADER_FILE"
+                return 1
+            fi
+            header_uuid="${header_uuid//$'\r'/}"
+            header_uuid="${header_uuid//$'\n'/}"
+            if [[ "${header_uuid,,}" != "$BUNDLE_LUKS_UUID" ]]; then
+                log_error "LUKS2 header backup UUID mismatch (bundle=${BUNDLE_LUKS_UUID}, actual=${header_uuid,,}): $HEADER_FILE"
+                return 1
+            fi
+            log_error "Embedded LUKS2 header is damaged or invalid: $image"
+            return 1
+        fi
         return 0
     fi
-    die "Cannot read LUKS UUID from image and header backup is missing: $HEADER_FILE ($image)"
+    log_error "Cannot read LUKS UUID from image and header backup is missing: $HEADER_FILE ($image)"
+    return 1
 }
 
 open_luks_readonly() {
@@ -319,6 +378,7 @@ open_image() {
         elif [[ -f "$HEADER_FILE" && -r "$HEADER_FILE" ]]; then
             log_warn "Could not open image with its embedded LUKS header; trying header backup: $HEADER_FILE"
             open_luks_readonly "$image" "$mapper" "$HEADER_FILE" || return 1
+            HEADER_MODE="backup"
         else
             return 1
         fi
@@ -377,10 +437,10 @@ validate_image_destination() {
 
 prepare_gpg_image_access() {
     log_info "Reading key bundle: $KEY_FILE"
-    read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")"
+    read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")" || return 1
     log_info "Verifying image integrity (size and SHA-256): $IMAGE"
-    verify_image_integrity "$IMAGE"
-    check_image_header "$IMAGE"
+    verify_image_integrity "$IMAGE" || return 1
+    check_image_header "$IMAGE" || return 1
 }
 
 mount_image_path() {

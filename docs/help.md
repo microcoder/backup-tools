@@ -15,7 +15,8 @@ The project includes:
 - `backup-tools` — the public launcher and Python core;
 - the `files` module (Python wrapper around the Bash implementation) —
   file-level system backups, monthly tar chains,
-  optional GPG encryption, SquashFS/LUKS2 repacking, and image operations;
+  optional GPG encryption, SquashFS/LUKS2 repacking, verification of existing
+  archives and images, and image operations;
 - the `incus` module (Python) — backup of Incus instances, profiles, networks,
   and databases without `jq` (unencrypted in v1);
 - one TOML configuration file, `backup.toml`;
@@ -114,9 +115,9 @@ For tests or unusual setups, the mount point check can be disabled with
 `min_free_mb = 0`.
 
 A shared lock, `BACKUP_DIR/.backup.lock`, prevents concurrent `create` and
-`repack` operations across all modules. `backup-tools files
-mount/umount/list/extract` and `backup-tools check` do not take the lock and
-may run while backups or repacking are in progress.
+`repack` operations across all modules. `backup-tools check`, `backup-tools
+files verify`, and `backup-tools files mount/umount/list/extract` do not take
+the lock and may run while backups or repacking are in progress.
 
 ## Encryption, GPG keys, and verification
 
@@ -147,8 +148,8 @@ interactive `create` offers to generate it; other missing keys are an error.
 | Repacked image | `backup_files_<date-time>_full.squashfs.luks.img` plus `backup_files_<date-time>.luks-key.gpg` and `.luks-header` | `backup_files_<date-time>_full.squashfs.img` |
 | Create archives | Public keys of all recipients; private key of at least one for verification unless skipped | No GPG keys |
 | Repack | Private key of at least one recipient required to decrypt source archives; public keys of all recipients for the new key bundle | No GPG keys |
-| Mount/list/extract/umount | Private key of at least one recipient to decrypt the key bundle | No GPG keys or LUKS2 |
-| Verification | Decryption + `zstd --test`; LUKS key bundle decrypt, open read-only, SquashFS checks | `zstd --test`, SHA-256, SquashFS checks |
+| Verify/mount/list/extract/umount | Private key of at least one recipient to decrypt archives/key bundle | No GPG keys or LUKS2 |
+| Verification | Decryption + `zstd --test`; key bundle decrypt, LUKS2 UUID/header checks, read-only open, SquashFS checks | `zstd --test`, SHA-256, SquashFS checks |
 
 In `none` mode there is no encryption or LUKS2 container: data is protected
 only by the filesystem and disk holding `BACKUP_DIR`. Do not use `none` for
@@ -181,6 +182,12 @@ archives are always decrypted with a private key; with `verify = "never"` the
 new key bundle decryption/mount verification is skipped (the LUKS key is still
 tested against the image). In `none` mode `verify = "never"` skips the
 SquashFS verification step.
+
+The explicit `backup-tools files verify [DIRECTORY]` command is independent of
+the post-creation `verify` policy: it always runs, including when
+`verify = "never"`, and follows the encryption mode recorded in `manifest.txt`
+rather than the configured `encryption` value (see
+[Verifying existing backups](#verifying-existing-backups)).
 
 `backup-tools check files` runs the module's `check` action and verifies
 dependencies, include/exclude lists, configured recipients, and the keyring.
@@ -217,10 +224,10 @@ gpg --import recovery-public.asc
 
 ### Manual mode
 
-For privileged module actions (`files create`, `repack`, `mount`, `umount`,
-`list`, `extract`), the core obtains sudo credentials once before invoking the
-module. It first tries passwordless `sudo`; otherwise it prompts once for the
-sudo password and validates it. A background refresher keeps the sudo
+For privileged module actions (`files create`, `repack`, `verify`, `mount`,
+`umount`, `list`, `extract`), the core obtains sudo credentials once before
+invoking the module. It first tries passwordless `sudo`; otherwise it prompts
+once for the sudo password and validates it. A background refresher keeps the sudo
 timestamp fresh while the module runs. Modules call non-interactive sudo
 (`sudo --non-interactive`) and never prompt for a password themselves. The
 password prompt appears before module-level argument/path validation.
@@ -376,6 +383,8 @@ Module commands:
 backup-tools files create [--full]
 backup-tools --dry-run files create [--full]
 backup-tools files repack [DIRECTORY]
+backup-tools files verify [DIRECTORY]
+backup-tools --dry-run files verify [DIRECTORY]
 backup-tools files mount IMAGE MOUNTPOINT
 backup-tools files umount MOUNTPOINT
 backup-tools files list IMAGE
@@ -642,6 +651,74 @@ header	backup_files_2026.01.31-120000.luks-header	2026.01.31-120000	12345	<sha25
 In `none` mode the manifest contains only the `image` row for
 `backup_files_<date-time>_full.squashfs.img` with `# encryption	none`.
 
+## Verifying existing backups
+
+`backup-tools files verify [DIRECTORY]` checks an existing monthly `files`
+directory without modifying it. `DIRECTORY` defaults to the current directory,
+must exist and be readable, and must be inside `BACKUP_DIR`. It is a privileged
+module action (the core obtains sudo once when not root, unless `--dry-run`),
+takes no shared lock, creates no staging directory, and writes nothing to the
+backup directory. In `gpg` mode a usable private key for decrypting the
+encrypted data must be available in the configured keyring (`gpg_home` or the
+default keyring), and `gpg` and `cryptsetup` are used. Plain mode never invokes
+`gpg` or `cryptsetup`.
+
+The encryption mode and expected files come from `manifest.txt`, not from the
+configured `encryption` value. `verify = "never"` in `[modules.files]` only
+disables post-creation verification and does not skip this explicit command. If
+the manifest mode differs from configured `encryption`, verification warns and
+follows the manifest. The command validates the manifest header and metadata
+(`# encryption`, `# verified`), metadata order, row order/types/fields/filenames,
+timestamps, duplicate filenames, one initial `full` archive for tar chains, and
+sidecar names for repacked images (`image`, `key`, `header` in `gpg` mode; one
+`image` in `none` mode). Missing manifests and structural manifest errors exit
+`2`.
+
+```bash
+backup-tools files verify --help
+
+# From the month's files directory (DIRECTORY defaults to current directory):
+cd /mnt/backup/2026.01/files
+backup-tools files verify
+
+# With an explicit path, or only showing the plan:
+backup-tools files verify /mnt/backup/2026.01/files
+backup-tools --dry-run files verify /mnt/backup/2026.01/files
+```
+
+For every manifest row, `verify` checks that the file exists, is readable, has
+the recorded size, and matches the recorded SHA-256.
+
+- Tar chains: in `gpg` mode the archive stream is decrypted with GnuPG and
+  checked with `zstd --test`; in `none` mode only `zstd --test` runs.
+- Plain repacked image: `unsquashfs -s` and `unsquashfs -ll` validate the
+  SquashFS image.
+- `gpg` repacked image: the key bundle is decrypted and validated (all seven
+  fields, `format`, `created`, image name, size/SHA-256/UUID/key formats);
+  bundle image size/SHA-256 and the embedded or backup LUKS2 UUID are compared
+  strictly; the header backup is checked with `luksUUID` and
+  `cryptsetup open --test-passphrase`; the image is opened read-only using the
+  embedded header or, if damaged, the header backup, and validated with
+  `unsquashfs -s` and `-ll`. LUKS mappers are closed on success, failure, or
+  interruption.
+
+`verify` is strict rather than a salvage tool: size/SHA-256 mismatches, invalid
+or unusable key bundles/header backups, decryption or SquashFS failures, and
+failed read-only LUKS2 opens are reported as errors and exit `1`. A damaged
+embedded header fails verification even when the header backup can still open
+the image. Warnings are reported for overly open permissions (expected mode
+`0700` for `DIRECTORY` and `0600` for manifest/files), temporary leftovers
+(`*.part`, `.tmp-*`, `.manifest.*` in `DIRECTORY` or `BACKUP_DIR`), a manifest
+whose `# verified` value is not `true`, and mode mismatch with the
+configuration.
+
+`--dry-run` (a global option before `files`) validates the target and manifest
+structure, prints the planned checks, exits `0`, does not request sudo, does not
+require a private GPG key, and invokes neither GPG nor `cryptsetup`. It creates
+no lock, staging, or LUKS mapper. Target, configuration, usage, missing-manifest,
+and structural manifest problems exit `2`; actual verification, integrity, or
+decryption failures exit `1`.
+
 ## Working with a SquashFS image
 
 Images are identified by filename suffix:
@@ -852,6 +929,10 @@ backup-tools modules info files
 backup-tools check
 backup-tools check files
 backup-tools check incus
+
+# Verify an existing files backup directory without modifying it:
+backup-tools files verify /mnt/backup/2026.01/files
+backup-tools --dry-run files verify /mnt/backup/2026.01/files
 ```
 
 `backup-tools check` runs each module's `check` action and prints a summary; it
@@ -864,6 +945,11 @@ lists, encryption settings, recipient keys, and the optional `gpg_home`
 directory. The `incus` module's `check` action verifies `incus`, `tar`, and
 `zstd`. `backup-tools doctor` is a hidden deprecated alias for
 `backup-tools check` and prints a warning to stderr.
+
+`backup-tools files verify` validates existing backup data against
+`manifest.txt` (see [Verifying existing backups](#verifying-existing-backups));
+it is separate from the local environment check performed by `backup-tools check
+files`.
 
 ## License
 

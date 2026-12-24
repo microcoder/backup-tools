@@ -21,6 +21,10 @@ key bundle, or as a plain SquashFS image.
   "never"`), and a monthly `manifest.txt`.
 - Monthly repacking into either a SquashFS/LUKS2 image with a GPG-encrypted
   key bundle and LUKS2 header backup, or a plain SquashFS image.
+- Read-only verification of existing monthly backups with
+  `backup-tools files verify [DIRECTORY]`: manifest structure and checksums,
+  archive decryption/`zstd --test`, key bundle/LUKS2/SquashFS checks, and
+  permission/residue warnings.
 - Read-only mounting, listing, extraction, unmounting, and salvage of damaged
   LUKS2 images.
 - `incus` module: exports instances, profiles, networks, and databases without
@@ -51,7 +55,8 @@ archives; a private key of at least one recipient is needed for verification
 by decryption, repacking, and image operations (see [Encryption and
 verification](#encryption-and-verification)). In `encryption = "none"` mode no
 GPG keys are needed. `sudo` access is required for file backups, repacking,
-and image operations unless the tool runs as root (for example from systemd).
+verification, and image operations unless the tool runs as root (for example
+from systemd).
 
 ## Installation
 
@@ -197,6 +202,10 @@ backup-tools --dry-run incus create
 # Repack a monthly files chain into an image
 backup-tools files repack [DIRECTORY]
 
+# Verify an existing monthly files directory without modifying it
+backup-tools files verify [DIRECTORY]
+backup-tools --dry-run files verify [DIRECTORY]
+
 # Work with an image
 backup-tools files list IMAGE
 backup-tools files mount IMAGE MOUNTPOINT
@@ -236,14 +245,15 @@ Exit codes:
   code; signal exit codes take precedence.
 
 Signals (`SIGHUP`/`SIGINT`/`SIGTERM`) propagate as `129`/`130`/`143`.
-`backup-tools files mount/umount/list/extract` do not take the shared lock and
-may run concurrently with backup creation or repacking.
+`backup-tools check` and `backup-tools files verify/mount/umount/list/extract`
+do not take the shared lock and may run concurrently with backup creation or
+repacking.
 
 ## Encryption and verification
 
 Settings live in `[modules.files]`. `incus` backups are unencrypted in v1.
 
-| Mode | Tar archives | Repacked image | Repack/mount/list/extract |
+| Mode | Tar archives | Repacked image | Repack/verify/mount/list/extract |
 |---|---|---|---|
 | `encryption = "gpg"` | `.tar.zst.gpg`, encrypted for all `gpg_recipients` | `*_full.squashfs.luks.img` + `*.luks-key.gpg` + `*.luks-header` | Need private key of at least one recipient; no GPG keys needed to create archives if verification is skipped |
 | `encryption = "none"` | plain `.tar.zst` | plain `*_full.squashfs.img` | No GPG, LUKS2, or key bundle |
@@ -263,6 +273,14 @@ Settings live in `[modules.files]`. `incus` backups are unencrypted in v1.
 verification, decryption, repacking, and image access. Relative paths resolve
 against the configuration directory. In systemd service mode, set `gpg_home`
 if private keys do not live in root's default keyring.
+
+The explicit `backup-tools files verify [DIRECTORY]` command validates an
+existing monthly directory without modifying it, follows the encryption mode
+recorded in `manifest.txt` regardless of `verify` settings, and reports overly
+open permissions or temporary leftovers as warnings. In `gpg` mode it needs a
+private key and uses `gpg`/`cryptsetup`; plain mode never invokes them. See
+[docs/help.md](docs/help.md#verifying-existing-backups) for all checks and exit
+codes.
 
 The encryption mode is fixed for a monthly chain/image: changing it requires a
 new chain (use `--full`) or a new month. Plain mode provides no encryption or

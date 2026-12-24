@@ -20,8 +20,8 @@ CLI usage, encryption workflows, and recovery procedures see
   external process or script in any language.
 - **Official modules:**
   - `files`: a Python wrapper around a Bash payload for incremental tar/zstd
-    archives, optional GPG encryption, SquashFS/LUKS2 repacking, and image
-    operations.
+    archives, optional GPG encryption, SquashFS/LUKS2 repacking, verification
+    of existing archives and images, and image operations.
   - `incus`: a pure Python exporter for Incus instances, profiles, networks,
     and databases. It does not require `jq`; backups are unencrypted in this
     version; `incus` itself is an optional dependency.
@@ -102,8 +102,8 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 - signals map to `128 + signal`: `SIGHUP` → `129`, `SIGINT` → `130`,
   `SIGTERM` → `143`. Signal exit codes take precedence.
 
-`files mount/umount/list/extract` do not take the shared backup lock and may
-run concurrently with backup creation or repacking.
+`files verify` and `files mount/umount/list/extract` do not take the shared
+backup lock and may run concurrently with backup creation or repacking.
 
 ## 3. Core and module API
 
@@ -321,6 +321,8 @@ protocol. The Bash payload sources helpers from `src/modules/files/lib/`:
 - `check.sh` — dependency, list, GPG, and keyring checks;
 - `create.sh` — full/incremental monthly tar/zstd/GPG archives and manifest;
 - `repack.sh` — validation and SquashFS/LUKS2 repacking;
+- `verify.sh` — read-only verification of existing manifests, archives, and
+  images;
 - `image.sh` — `mount`, `umount`, `list`, `extract` for repacked images.
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
@@ -333,6 +335,7 @@ Actions:
 - `check` (no privileged/lock flags);
 - `create` (`privileged=True`, `lock=True`, option `full`);
 - `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`);
+- `verify` (`privileged=True`, optional `DIRECTORY`; no lock or staging);
 - `mount` (`privileged=True`, image + mountpoint or named options);
 - `umount` (`privileged=True`, mountpoint or `--mountpoint=`);
 - `list` (`privileged=True`, image or `--image=`; implemented by
@@ -454,10 +457,11 @@ against the configuration directory. The package ships a generic
 - Staging directories are created under `BACKUP_DIR` as `.tmp-backup-tools-*`
   with mode `0700`. They are used for monthly staging and cleaned up in
   `finally`; cleanup may fall back to sudo after privileged work.
-- Mutating actions declare `lock=True`; image operations (`files
-  mount/umount/list/extract`) do not take the lock. Direct module actions
-  create staging for `create`/`repack`; orchestrated `create` creates lock and
-  staging once for the whole run.
+- Mutating actions declare `lock=True`; verification and image operations
+  (`files verify`, `files mount/umount/list/extract`) do not take the lock.
+  Direct module actions create staging for `create`/`repack` only; `verify`
+  creates no staging and does not write to backup directories. Orchestrated
+  `create` creates lock and staging once for the whole run.
 - `repack` and `create` use staging and atomic publication patterns in the
   Bash payload to avoid leaving partial final artifacts.
 
@@ -519,7 +523,7 @@ chain and manifest remain intact. Incus backups are stored separately under
 
 Settings live in `[modules.files]`:
 
-| Mode | Tar archives | Repacked image | Repack/mount/list/extract |
+| Mode | Tar archives | Repacked image | Repack/verify/mount/list/extract |
 |---|---|---|---|
 | `encryption = "gpg"` | `.tar.zst.gpg`, encrypted for all `gpg_recipients` | `*_full.squashfs.luks.img` + `*.luks-key.gpg` + `*.luks-header` | Require private key of at least one recipient; archives can be created with public keys only if verification is skipped |
 | `encryption = "none"` | plain `.tar.zst` | plain `*_full.squashfs.img` | No GPG, LUKS2, or key bundle |
@@ -538,6 +542,20 @@ integrity protection beyond the filesystem/disk holding `BACKUP_DIR`.
 - `never`: skip post-creation verification and record `# verified false`. In
   `gpg` mode, `repack` still requires a private recipient key because it must
   decrypt the source tar archives.
+
+The explicit `backup-tools files verify [DIRECTORY]` action is independent of
+these policies. It is read-only, takes no lock or staging, ignores
+`verify = "never"`, and derives plain/encrypted mode and expected artifacts
+from `manifest.txt` rather than the configured `encryption`. It validates
+manifest structure (missing manifests and structural errors exit `2`) and each
+listed file's presence, size, and SHA-256; tar streams are checked with
+`zstd --test` and, in `gpg` mode, GPG decryption. Plain images use
+`unsquashfs -s`/`-ll`; `gpg` images validate the key bundle, LUKS2 UUID and
+header backup, open read-only, and verify SquashFS. Plain mode never invokes
+`gpg` or `cryptsetup`. Overly open permissions and temporary leftovers are
+warnings. In `gpg` mode a usable private key is a preflight requirement;
+integrity/decryption failures exit `1`, while `--dry-run` reports the plan
+without sudo, GPG, or `cryptsetup` calls.
 
 `gpg_home` selects an optional `GNUPGHOME` directory for verification,
 decryption, repacking, and image access. Public keys are sufficient to create
@@ -612,5 +630,6 @@ temporary directories for backup data and configuration, real `tar`, `zstd`,
 GnuPG, `cryptsetup`, and `squashfs-tools`, and local stubs for privileged
 commands (`sudo`, `mount`, `umount`) and `incus`. It exercises CLI parsing,
 module API validation, plugin loading, config validation, lock/staging
-behavior, `files` encryption/verification/repacking/image operations, `incus`
-export behavior, packaging expectations, and documentation/help regressions.
+behavior, `files` encryption/verification (including explicit `files verify`),
+repacking/image operations, `incus` export behavior, packaging expectations,
+and documentation/help regressions.

@@ -301,6 +301,33 @@ sha256_of_file() {
     sha256sum -- "$1" | awk '{print $1}'
 }
 
+# Verify a tar/zstd archive stream. In gpg mode the archive is decrypted and
+# checked by zstd --test; in none mode only zstd --test runs. Pipeline exit
+# statuses are exposed through ARCHIVE_TEST_GPG_STATUS and
+# ARCHIVE_TEST_ZSTD_STATUS for diagnostics at the call site.
+ARCHIVE_TEST_GPG_STATUS=0
+ARCHIVE_TEST_ZSTD_STATUS=0
+verify_tar_archive_stream() {
+    local archive="$1" mode="$2"
+    local -a ps=()
+    ARCHIVE_TEST_GPG_STATUS=0
+    ARCHIVE_TEST_ZSTD_STATUS=0
+    if [[ "$mode" == "gpg" ]]; then
+        set +e
+        gpg --quiet --decrypt "$archive" | zstd --test --quiet
+        ps=("${PIPESTATUS[@]}")
+        set -e
+        ARCHIVE_TEST_GPG_STATUS="${ps[0]:-1}"
+        ARCHIVE_TEST_ZSTD_STATUS="${ps[1]:-1}"
+    else
+        set +e
+        zstd --test --quiet "$archive"
+        ARCHIVE_TEST_ZSTD_STATUS=$?
+        set -e
+    fi
+    ((ARCHIVE_TEST_GPG_STATUS == 0 && ARCHIVE_TEST_ZSTD_STATUS == 0))
+}
+
 existing_ancestor() {
     local p="$1"
     while [[ ! -e "$p" ]]; do
@@ -386,6 +413,15 @@ gpg_secret_recipient_available() {
         fi
     done
     return 1
+}
+
+gpg_any_secret_key_available() {
+    gpg --batch --with-colons --list-secret-keys 2>/dev/null |
+        awk -F: '
+            $1=="sec" || $1=="ssb" { enc = ($12 ~ /[eE]/); next }
+            $1=="fpr" && enc { found=1; exit }
+            END { exit found ? 0 : 1 }
+        '
 }
 
 # Resolve configured recipients.  allow_create=1 is used by the files create

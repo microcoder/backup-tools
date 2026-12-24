@@ -361,12 +361,8 @@ backup_files() {
     elif [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
         if gpg_secret_recipient_available; then
             log_info "Verifying encrypted files archive (GnuPG may ask for the key passphrase)..."
-            set +e
-            gpg --quiet --decrypt "$part_archive" | zstd --test --quiet
-            local -a verify_ps=("${PIPESTATUS[@]}")
-            set -e
-            if ((${verify_ps[0]:-1} != 0 || ${verify_ps[1]:-1} != 0)); then
-                log_error "Archive verification failed (gpg=${verify_ps[0]:-1}, zstd=${verify_ps[1]:-1}); partial archive removed; snapshot and manifest unchanged"
+            if ! verify_tar_archive_stream "$part_archive" gpg; then
+                log_error "Archive verification failed (gpg=${ARCHIVE_TEST_GPG_STATUS}, zstd=${ARCHIVE_TEST_ZSTD_STATUS}); partial archive removed; snapshot and manifest unchanged"
                 rm -f -- "$part_archive" || true
                 return 1
             fi
@@ -381,7 +377,7 @@ backup_files() {
         fi
     else
         log_info "Verifying files archive with zstd..."
-        if ! zstd --test --quiet "$part_archive"; then
+        if ! verify_tar_archive_stream "$part_archive" none; then
             log_error "Archive verification failed (zstd); partial archive removed; snapshot and manifest unchanged"
             rm -f -- "$part_archive" || true
             return 1

@@ -294,6 +294,14 @@ class FilesModule(BackupModule):
             raise ModuleUsageError("files repack accepts at most one DIRECTORY")
         return self._run_bash("repack", positional)
 
+    @action(privileged=True)
+    def verify(self, args: Sequence[str]) -> ModuleResult:
+
+        positional = list(args)
+        if len(positional) > 1:
+            raise ModuleUsageError("files verify accepts at most one DIRECTORY")
+        return self._run_bash("verify", positional)
+
     @staticmethod
     def _single_argument(
         action: str, args: Sequence[str], option: str | None,
