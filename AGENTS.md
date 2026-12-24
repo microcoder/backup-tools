@@ -127,6 +127,14 @@ not duplicate those rules here.
 
 ## Working rules
 
+### Tracking proposals and tasks
+
+- Product proposals, backlog ideas, and implementation tasks are tracked in
+  GitHub Issues (`microcoder/backup-tools`), not in repository files; do not
+  add a proposals document. Use issue types `Task`, `Bug`, and `Feature`.
+  Final behavior is documented in `docs/help*.md` and
+  `docs/architecture*.md`.
+
 ### Git and environment
 
 - **Commit messages must be in English**, concise and descriptive, in plain
