@@ -532,7 +532,10 @@ xattrs, POSIX ACLs, sparse files, hardlinks, symlinks, and FIFOs. Tar warnings
 for changed/disappearing files cause a warning but do not fail the backup; real
 tar failure, zstd failure, or GPG failure removes the partial archive and
 leaves the snapshot and manifest unchanged. Archive publication is atomic via
-a `.part` file; the manifest is replaced atomically.
+a `.part` file; the manifest is replaced atomically. If publication or manifest
+update fails after the archive or snapshot has been published, the new archive
+is removed and the previous snapshot and manifest are restored (or removed for
+a new chain), leaving a consistent previous state.
 
 Manifest layout before repacking:
 

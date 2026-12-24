@@ -327,6 +327,8 @@ BACKUP_DIR/
 followed by archive rows (`full`, `inc`) or image rows (`image`, and in `gpg`
 mode `key` and `header`). After successful repacking the source tar archives
 and `.snar` are deleted; on failure the old chain and manifest stay intact.
+Failed `files create` publication removes the new archive and restores the
+previous snapshot and manifest (or removes them for a new chain).
 
 ## Privileges and service mode
 

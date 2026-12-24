@@ -9,11 +9,85 @@ TEMP_PATHS=()
 PART_FILES=()
 FILES_ARCHIVE_PATH=""
 FILES_ARCHIVE_BYTES=0
+CREATE_COMMITTED=0
+CREATE_ARCHIVE_PUBLISHED=""
+CREATE_SNAR_PATH=""
+CREATE_SNAR_BACKUP=""
+CREATE_SNAR_EXISTED=0
+CREATE_SNAR_TOUCHED=0
+CREATE_MANIFEST_PATH=""
+CREATE_MANIFEST_BACKUP=""
+CREATE_MANIFEST_EXISTED=0
+CREATE_MANIFEST_TOUCHED=0
+
+rollback_create_publication() {
+    if ((CREATE_COMMITTED)); then
+        return 0
+    fi
+    if [[ -n "$CREATE_ARCHIVE_PUBLISHED" ]] || ((CREATE_SNAR_TOUCHED || CREATE_MANIFEST_TOUCHED)); then
+        log_warn "Rolling back published archive and chain metadata"
+    fi
+
+    local failed=0
+    if [[ -n "$CREATE_ARCHIVE_PUBLISHED" && -e "$CREATE_ARCHIVE_PUBLISHED" ]]; then
+        if ! rm -f -- "$CREATE_ARCHIVE_PUBLISHED" 2>/dev/null; then
+            log_error "Failed to remove published archive during rollback: $CREATE_ARCHIVE_PUBLISHED"
+            failed=1
+        fi
+    fi
+    CREATE_ARCHIVE_PUBLISHED=""
+
+    if ((CREATE_SNAR_TOUCHED)); then
+        if ((CREATE_SNAR_EXISTED)); then
+            if [[ -f "$CREATE_SNAR_BACKUP" ]]; then
+                if ! mv -f -- "$CREATE_SNAR_BACKUP" "$CREATE_SNAR_PATH" 2>/dev/null; then
+                    log_error "Failed to restore snapshot during rollback: $CREATE_SNAR_PATH"
+                    failed=1
+                fi
+            else
+                log_error "Snapshot backup is missing during rollback: $CREATE_SNAR_BACKUP"
+                failed=1
+            fi
+        elif [[ -e "$CREATE_SNAR_PATH" ]]; then
+            if ! rm -f -- "$CREATE_SNAR_PATH" 2>/dev/null; then
+                log_error "Failed to remove new snapshot during rollback: $CREATE_SNAR_PATH"
+                failed=1
+            fi
+        fi
+        CREATE_SNAR_TOUCHED=0
+    fi
+
+    if ((CREATE_MANIFEST_TOUCHED)); then
+        if ((CREATE_MANIFEST_EXISTED)); then
+            if [[ -f "$CREATE_MANIFEST_BACKUP" ]]; then
+                if ! mv -f -- "$CREATE_MANIFEST_BACKUP" "$CREATE_MANIFEST_PATH" 2>/dev/null; then
+                    log_error "Failed to restore manifest during rollback: $CREATE_MANIFEST_PATH"
+                    failed=1
+                fi
+            else
+                log_error "Manifest backup is missing during rollback: $CREATE_MANIFEST_BACKUP"
+                failed=1
+            fi
+        elif [[ -e "$CREATE_MANIFEST_PATH" ]]; then
+            if ! rm -f -- "$CREATE_MANIFEST_PATH" 2>/dev/null; then
+                log_error "Failed to remove new manifest during rollback: $CREATE_MANIFEST_PATH"
+                failed=1
+            fi
+        fi
+        CREATE_MANIFEST_TOUCHED=0
+    fi
+
+    if ((failed)); then
+        log_error "Backup rollback is incomplete; inspect $BACKUP_DIR_FILES manually"
+    fi
+    return 0
+}
 
 cleanup_create() {
     local rc=$?
     trap - EXIT INT TERM HUP
     abort_progress
+    rollback_create_publication || true
     local p
     for p in "${PART_FILES[@]:-}"; do
         [[ -n "$p" && -e "$p" ]] && rm -f -- "$p" 2>/dev/null || true
@@ -388,22 +462,46 @@ backup_files() {
         verified="true"
     fi
 
+    local mpath="${files_dir}/manifest.txt"
+    CREATE_SNAR_PATH="$snar_file"
+    CREATE_MANIFEST_PATH="$mpath"
+    if [[ -f "$snar_file" ]]; then
+        CREATE_SNAR_EXISTED=1
+        CREATE_SNAR_BACKUP="${work_dir}/snapshot.previous"
+        if ! cp -p -- "$snar_file" "$CREATE_SNAR_BACKUP"; then
+            log_error "Cannot back up snapshot file before update: $snar_file"
+            return 1
+        fi
+    fi
+    if [[ -f "$mpath" ]]; then
+        CREATE_MANIFEST_EXISTED=1
+        CREATE_MANIFEST_BACKUP="${work_dir}/manifest.previous"
+        if ! cp -p -- "$mpath" "$CREATE_MANIFEST_BACKUP"; then
+            log_error "Cannot back up manifest before update: $mpath"
+            return 1
+        fi
+    fi
+
     if ! mv -f -- "$part_archive" "$final_archive"; then
         log_error "Failed to move archive to final path: $final_archive"
         return 1
     fi
+    CREATE_ARCHIVE_PUBLISHED="$final_archive"
     sync "$final_archive" 2>/dev/null || log_warn "sync failed for $final_archive"
 
+    CREATE_SNAR_TOUCHED=1
     if ! mv -f -- "$tmp_snar" "$snar_file"; then
         log_error "Failed to update snapshot file: $snar_file"
         return 1
     fi
     sync "$snar_file" 2>/dev/null || true
 
+    CREATE_MANIFEST_TOUCHED=1
     if ! update_manifest "$files_dir" "$archive_type" "$base_name" "$final_archive" "$DATETIME" "$verified"; then
         log_error "Failed to update manifest in $files_dir"
         return 1
     fi
+    CREATE_COMMITTED=1
 
     FILES_ARCHIVE_PATH="$final_archive"
     FILES_ARCHIVE_BYTES="$(stat -c '%s' -- "$final_archive" 2>/dev/null || echo 0)"

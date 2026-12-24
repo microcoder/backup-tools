@@ -532,7 +532,10 @@ BACKUP_DIR/
 starts with `# encryption` and `# verified` metadata rows, and lists archive
 or image rows with filename, creation time, size, and SHA-256. After successful
 repacking, source tar archives and `.snar` are deleted; on failure the existing
-chain and manifest remain intact. Incus backups are stored separately under
+chain and manifest remain intact. If a `files create` manifest update or
+snapshot publication fails after the archive or snapshot was published, the
+new archive is removed and the previous `.snar` and `manifest.txt` are restored
+(or removed for a new chain). Incus backups are stored separately under
 `YYYY.MM/incus/`.
 
 ### `files` encryption modes

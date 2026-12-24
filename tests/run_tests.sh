@@ -26,6 +26,7 @@ REAL_GPG="$(type -P gpg)"
 REAL_CRYPTSETUP="$(type -P cryptsetup)"
 REAL_MKSQUASHFS="$(type -P mksquashfs)"
 REAL_SHA256SUM="$(type -P sha256sum)"
+REAL_MV="$(type -P mv)"
 if [[ -z "$REAL_CRYPTSETUP" || -z "$REAL_MKSQUASHFS" ]]; then
     echo "cryptsetup and squashfs-tools are required for tests" >&2
     exit 1
@@ -692,6 +693,7 @@ init_case() {
         FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH FAKE_INCUS_HANG_SECONDS \
         FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS FAKE_SUDO_HANG_CMD \
         FAKE_SUDO_FAIL_TAR INCUS_SOCKET FAKE_TAR_FORCE_EXIT1 NO_COLOR \
+        FAKE_SHA256_FAIL FAKE_MV_FAIL_SNAR \
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
         FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL FAKE_IMAGE_VERIFY_AUTH_LOG \
@@ -3009,6 +3011,171 @@ EOF
     assert_eq "" "$(find "$TEST_BACKUP_DIR" -name 'manifest.txt' -print -quit 2>/dev/null)" \
         "gpg encryption failure leaves no manifest"
     assert_no_residue "$TEST_BACKUP_DIR" "gpg encryption failure leaves no residue"
+}
+test_files_create_atomic_rollback() {
+    local out rc mnow files_dir D manifest snar old_full old_full_sha
+    local manifest_sha snar_sha new_files new_manifest new_snar
+    init_case t_create_rollback
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    write_files_config none auto
+
+    printf 'rollback-v1\n' > "$D/rollback.txt"
+    printf '%s\n' "$D/rollback.txt" > "$TEST_INCLUDE"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "rollback test setup full backup succeeds"
+    old_full="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    manifest="$files_dir/manifest.txt"
+    snar="$files_dir/backup_files_${mnow}.snar"
+    assert_file_exists "$old_full" "rollback test setup full archive exists"
+    assert_file_exists "$manifest" "rollback test setup manifest exists"
+    assert_file_exists "$snar" "rollback test setup snapshot exists"
+
+    printf 'rollback-v2\n' > "$D/rollback.txt"
+    printf 'rollback-added\n' > "$D/rollback-added.txt"
+    printf '%s\n%s\n' "$D/rollback.txt" "$D/rollback-added.txt" > "$TEST_INCLUDE"
+    sleep 1
+    old_full_sha="$(sha256sum -- "$old_full" | awk '{print $1}')"
+    manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+    snar_sha="$(sha256sum -- "$snar" | awk '{print $1}')"
+
+    # Fail manifest publication after the new archive and snapshot are published.
+    cat > "$T/bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+if [[ "\${FAKE_SHA256_FAIL:-0}" == "1" ]]; then
+    last=""
+    for arg in "\$@"; do
+        last="\$arg"
+    done
+    if [[ "\$last" == "$files_dir"/backup_files_* ]]; then
+        echo "simulated sha256sum failure during manifest update" >&2
+        exit 1
+    fi
+fi
+exec "$REAL_SHA256SUM" "\$@"
+EOF
+    chmod +x "$T/bin/sha256sum"
+    export FAKE_SHA256_FAIL=1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    unset FAKE_SHA256_FAIL
+    rm -f -- "$T/bin/sha256sum"
+    assert_status 1 "$rc" "manifest update failure exits 1"
+    assert_contains "$out" "Failed to update manifest in $files_dir" \
+        "manifest update failure is reported"
+    assert_contains "$out" "Rolling back published archive and chain metadata" \
+        "manifest update failure rolls back published archive"
+    assert_contains "$out" "simulated sha256sum failure during manifest update" \
+        "manifest update failure includes injected error"
+    assert_eq 0 "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print | wc -l)" \
+        "manifest update failure removes new incremental archive"
+    assert_eq 1 "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print | wc -l)" \
+        "manifest update failure keeps previous full archive"
+    assert_eq "$old_full_sha" "$(sha256sum -- "$old_full" | awk '{print $1}')" \
+        "manifest update failure keeps previous full archive unchanged"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "manifest update failure restores previous manifest"
+    assert_eq "$snar_sha" "$(sha256sum -- "$snar" | awk '{print $1}')" \
+        "manifest update failure restores previous snapshot"
+    assert_eq "600" "$(stat -c '%a' -- "$manifest")" \
+        "manifest rollback preserves manifest permissions"
+    assert_eq "600" "$(stat -c '%a' -- "$snar")" \
+        "snapshot rollback preserves snapshot permissions"
+    assert_eq 1 "$(manifest_row_count "$manifest")" \
+        "manifest update failure leaves previous manifest row"
+    assert_no_residue "$TEST_BACKUP_DIR" "manifest update rollback leaves no residue"
+
+    # Fail snapshot publication after the new archive is published.
+    cat > "$T/bin/mv" <<EOF
+#!/usr/bin/env bash
+if [[ "\${FAKE_MV_FAIL_SNAR:-0}" == "1" && ! -e "$T/mv-snar-failed" ]]; then
+    last=""
+    for arg in "\$@"; do
+        last="\$arg"
+    done
+    if [[ "\$last" == "$files_dir"/backup_files_*.snar ]]; then
+        : > "$T/mv-snar-failed"
+        echo "simulated snapshot move failure" >&2
+        exit 1
+    fi
+fi
+exec "$REAL_MV" "\$@"
+EOF
+    chmod +x "$T/bin/mv"
+    export FAKE_MV_FAIL_SNAR=1
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    unset FAKE_MV_FAIL_SNAR
+    rm -f -- "$T/mv-snar-failed" "$T/bin/mv"
+    assert_status 1 "$rc" "snapshot update failure exits 1"
+    assert_contains "$out" "Failed to update snapshot file: $snar" \
+        "snapshot update failure is reported"
+    assert_contains "$out" "simulated snapshot move failure" \
+        "snapshot update failure includes injected error"
+    assert_eq 0 "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print | wc -l)" \
+        "snapshot update failure removes new incremental archive"
+    assert_eq 1 "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print | wc -l)" \
+        "snapshot update failure keeps previous full archive"
+    assert_eq "$old_full_sha" "$(sha256sum -- "$old_full" | awk '{print $1}')" \
+        "snapshot update failure keeps previous full archive unchanged"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "snapshot update failure keeps previous manifest"
+    assert_eq "$snar_sha" "$(sha256sum -- "$snar" | awk '{print $1}')" \
+        "snapshot update failure restores previous snapshot"
+    assert_eq 1 "$(manifest_row_count "$manifest")" \
+        "snapshot update failure leaves previous manifest row"
+    assert_no_residue "$TEST_BACKUP_DIR" "snapshot update rollback leaves no residue"
+
+    # A new month/full backup with no previous manifest or snapshot also rolls
+    # back to an empty backup directory.
+    init_case t_create_rollback_new
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    new_files="$TEST_BACKUP_DIR/$mnow/files"
+    new_manifest="$new_files/manifest.txt"
+    new_snar="$new_files/backup_files_${mnow}.snar"
+    write_files_config none auto
+    printf 'rollback-new\n' > "$T/data/new-month.txt"
+    printf '%s\n' "$T/data/new-month.txt" > "$TEST_INCLUDE"
+
+    cat > "$T/bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+if [[ "\${FAKE_SHA256_FAIL:-0}" == "1" ]]; then
+    last=""
+    for arg in "\$@"; do
+        last="\$arg"
+    done
+    if [[ "\$last" == "$new_files"/backup_files_* ]]; then
+        echo "simulated sha256sum failure for new full backup" >&2
+        exit 1
+    fi
+fi
+exec "$REAL_SHA256SUM" "\$@"
+EOF
+    chmod +x "$T/bin/sha256sum"
+    export FAKE_SHA256_FAIL=1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out" --full
+    rc=$?
+    unset FAKE_SHA256_FAIL
+    rm -f -- "$T/bin/sha256sum"
+    assert_status 1 "$rc" "new full backup manifest failure exits 1"
+    assert_contains "$out" "Failed to update manifest in $new_files" \
+        "new full backup manifest failure is reported"
+    assert_contains "$out" "Rolling back published archive and chain metadata" \
+        "new full backup manifest failure rolls back publication"
+    assert_file_missing "$new_manifest" "new full rollback leaves no manifest"
+    assert_file_missing "$new_snar" "new full rollback leaves no snapshot"
+    assert_eq "" "$(find "$new_files" -maxdepth 1 -name 'backup_files_*' -print -quit 2>/dev/null || true)" \
+        "new full rollback leaves no archive"
+    assert_no_residue "$TEST_BACKUP_DIR" "new full rollback leaves no residue"
 }
 test_files_repack_gpg() {
     local out rc mnow files_dir D full inc new_image new_key new_header restore
@@ -6541,6 +6708,7 @@ test_files_create_none
 test_files_gpg_keys_and_verify_policies
 test_files_chain_state_and_errors
 test_files_create_failure_atomic
+test_files_create_atomic_rollback
 test_files_repack_gpg
 test_files_repack_plain
 test_files_repack_requires_private_key
