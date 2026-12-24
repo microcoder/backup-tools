@@ -55,8 +55,8 @@ archives; a private key of at least one recipient is needed for verification
 by decryption, repacking, and image operations (see [Encryption and
 verification](#encryption-and-verification)). In `encryption = "none"` mode no
 GPG keys are needed. `sudo` access is required for file backups, repacking,
-verification, and image operations unless the tool runs as root (for example
-from systemd).
+verification, and image operations unless the tool runs as root or `--dry-run`
+is used (dry-runs never require `sudo`).
 
 ## Installation
 
@@ -201,6 +201,7 @@ backup-tools --dry-run incus create
 
 # Repack a monthly files chain into an image
 backup-tools files repack [DIRECTORY]
+backup-tools --dry-run files repack [DIRECTORY]
 
 # Verify an existing monthly files directory without modifying it
 backup-tools files verify [DIRECTORY]
@@ -211,6 +212,10 @@ backup-tools files list IMAGE
 backup-tools files mount IMAGE MOUNTPOINT
 backup-tools files umount MOUNTPOINT
 backup-tools files extract IMAGE DEST
+backup-tools --dry-run files list IMAGE
+backup-tools --dry-run files mount IMAGE MOUNTPOINT
+backup-tools --dry-run files umount MOUNTPOINT
+backup-tools --dry-run files extract IMAGE DEST
 ```
 
 Global options (`--config=PATH`, `--dry-run`, `--non-interactive`) are given
@@ -220,6 +225,16 @@ accept positional arguments or named options:
 `backup-tools files mount --image=IMAGE --mountpoint=MOUNTPOINT`,
 `files umount --mountpoint=MOUNTPOINT`, `files list --image=IMAGE`, and
 `files extract --image=IMAGE --destination=DEST`.
+
+`--dry-run` skips the shared lock, staging directory, and sudo preparation.
+`files` dry-runs validate arguments/configuration and print planned actions
+without changing backup files: `create` does not require `sudo`; `repack`
+validates the directory and manifest structure without requiring a private GPG
+key or invoking `sudo`, `gpg`, `cryptsetup`, `tar`, `mksquashfs`, or
+`unsquashfs`; image actions validate image paths and destinations without
+requiring the key bundle or a private key, mounting, decrypting, extracting, or
+creating directories. `verify --dry-run` reports planned checks without `sudo`,
+GPG, or `cryptsetup`. See the English help for exact plans and exit codes.
 
 `backup-tools create` runs the modules listed in `[general].modules` in order
 while holding the shared lock `BACKUP_DIR/.backup.lock` and a staging
@@ -317,10 +332,11 @@ and `.snar` are deleted; on failure the old chain and manifest stay intact.
 
 In manual mode the core prompts for the sudo password once before a privileged
 module action and keeps the sudo timestamp fresh in the background. Modules
-use non-interactive `sudo` and never prompt. `--non-interactive` disables
+use non-interactive `sudo` and never prompt. `--dry-run` skips sudo preparation
+and requires no sudo for any module action. `--non-interactive` disables
 password prompts and progress output; it requires passwordless sudo or
-running as root. Progress lines are shown only in a TTY; `NO_COLOR=1` disables
-colors.
+running as root (not relevant to dry-runs). Progress lines are shown only in a
+TTY; `NO_COLOR=1` disables colors.
 
 For unattended backups, install and enable the provided systemd timer (root
 runs the service, so no sudo password is needed):

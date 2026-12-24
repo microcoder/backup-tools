@@ -226,11 +226,14 @@ gpg --import recovery-public.asc
 
 For privileged module actions (`files create`, `repack`, `verify`, `mount`,
 `umount`, `list`, `extract`), the core obtains sudo credentials once before
-invoking the module. It first tries passwordless `sudo`; otherwise it prompts
-once for the sudo password and validates it. A background refresher keeps the sudo
-timestamp fresh while the module runs. Modules call non-interactive sudo
-(`sudo --non-interactive`) and never prompt for a password themselves. The
-password prompt appears before module-level argument/path validation.
+invoking the module in normal (non-dry-run) mode. It first tries passwordless
+`sudo`; otherwise it prompts once for the sudo password and validates it. A
+background refresher keeps the sudo timestamp fresh while the module runs.
+Modules call non-interactive sudo (`sudo --non-interactive`) and never prompt
+for a password themselves. The password prompt appears before module-level
+argument/path validation. With `--dry-run`, the core skips sudo preparation and
+asks for no password for all module actions, including `files create`; the
+`files` payload also does not require `sudo` on `PATH` in that mode.
 
 If the whole tool runs as root, sudo is not required. Progress lines are shown
 only when stderr is a TTY and interactive mode is active. `NO_COLOR=1`
@@ -383,21 +386,29 @@ Module commands:
 backup-tools files create [--full]
 backup-tools --dry-run files create [--full]
 backup-tools files repack [DIRECTORY]
+backup-tools --dry-run files repack [DIRECTORY]
 backup-tools files verify [DIRECTORY]
 backup-tools --dry-run files verify [DIRECTORY]
 backup-tools files mount IMAGE MOUNTPOINT
 backup-tools files umount MOUNTPOINT
 backup-tools files list IMAGE
 backup-tools files extract IMAGE DEST
-backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
 backup-tools files extract --image=IMAGE --destination=DEST
+backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
+backup-tools --dry-run files umount --mountpoint=MOUNTPOINT
+backup-tools --dry-run files list --image=IMAGE
+backup-tools --dry-run files extract --image=IMAGE --destination=DEST
 
 backup-tools incus create
 backup-tools --dry-run incus create
 ```
 
 `--dry-run` is a global option and must precede the module/command; `--full`
-is an action option of `create`.
+is an action option of `create`. A dry run skips the shared lock, staging
+directory, and sudo preparation, and module actions report planned work without
+modifying backup files. `create --dry-run` does not require `sudo`; GPG-mode
+`repack` dry-runs do not require a private key, and image dry-runs do not
+require the key bundle or a private key.
 
 `backup-tools create` runs the modules listed in `[general].modules` in
 configured order while holding the shared lock and one shared staging
@@ -582,6 +593,9 @@ backup-tools files repack
 
 # With an explicit path:
 backup-tools files repack /mnt/backup/2026.01/files
+
+# Validate and show the plan only:
+backup-tools --dry-run files repack /mnt/backup/2026.01/files
 ```
 
 `files repack` does not search by wildcard. It reads `manifest.txt`, rejects
@@ -589,6 +603,17 @@ manifests missing encryption metadata, rejects mismatched encryption modes,
 rejects already-repacked manifests, validates row types/fields/filenames, and
 checks the recorded size and SHA-256 of every `full`/`inc` archive. The first
 row must be `full` and there must be exactly one full archive.
+
+`backup-tools --dry-run files repack [DIRECTORY]` validates arguments,
+configuration, the target directory and its placement under `BACKUP_DIR`, and
+manifest structure (including missing/mismatched encryption metadata and
+already-repacked manifests). It prints the target directory, manifest
+composition, encryption mode, and planned image, then exits `0` without
+creating a lock, staging directory, or files. It does not check archive
+existence, size, or SHA-256, does not require a private GPG key, and invokes
+neither `sudo`, `gpg`, `cryptsetup`, `tar`, `mksquashfs`, nor `unsquashfs`.
+Argument, configuration, target-directory, missing-manifest, and structural
+manifest errors exit `2`.
 
 Requirements:
 
@@ -753,7 +778,23 @@ backup-tools files umount /mnt/backup
 
 # Extract fully into an absent or empty directory (not /):
 backup-tools files extract "$IMG" /mnt/restore
+
+# Preview any image action without mounting or extracting:
+backup-tools --dry-run files mount "$IMG" /mnt/backup
+backup-tools --dry-run files umount /mnt/backup
+backup-tools --dry-run files list "$IMG"
+backup-tools --dry-run files extract "$IMG" /mnt/restore
 ```
+
+`--dry-run` (a global option before `files`) validates action arguments, the
+image path/existence and suffix, and for `mount`/`extract` the destination (or
+mount point) rules, then prints the image mode and planned action. It exits
+`0` without requiring the key bundle or a private GPG key and without invoking
+`sudo`, `mount`, `umount`, `cryptsetup`, `gpg`, or `unsquashfs`, creating mount
+points or destinations, or changing files. `umount --dry-run` works without a
+mounted image. Usage and configuration errors exit `2`; existing image-path and
+destination validation errors (missing/unreadable image, unknown suffix,
+non-empty destination, refusing `/`) exit `1`.
 
 For `gpg` images, `mount/list/extract`:
 

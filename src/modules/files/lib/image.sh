@@ -155,7 +155,7 @@ image_check_dependencies() {
     for cmd in date realpath sha256sum stat basename mkdir; do
         require_command "$cmd" coreutils
     done
-    if needs_sudo; then
+    if ((!DRY_RUN)) && needs_sudo; then
         require_command sudo sudo
     fi
 
@@ -412,7 +412,7 @@ ensure_mountpoint() {
 }
 
 validate_image_destination() {
-    if [[ "$IMAGE_MODE" == "gpg" ]]; then
+    if [[ "$IMAGE_MODE" == "gpg" ]] && ((!DRY_RUN)); then
         [[ -f "$KEY_FILE" && -r "$KEY_FILE" ]] ||
             die "Key bundle not found or not readable: $KEY_FILE"
     fi
@@ -445,6 +445,14 @@ prepare_gpg_image_access() {
 
 mount_image_path() {
     validate_image_destination
+    if ((DRY_RUN)); then
+        log_info "Dry run: no files will be created or changed"
+        log_info "Image: $IMAGE ($IMAGE_MODE)"
+        log_info "Mount point: $MOUNT_POINT"
+        log_info "Would mount image read-only at: $MOUNT_POINT"
+        write_response 1 0 "dry run: would mount $IMAGE at $MOUNT_POINT"
+        return 0
+    fi
     if ! ensure_mountpoint; then
         log_error "Cannot create mount point: $MOUNT_POINT"
         return 1
@@ -488,6 +496,14 @@ umount_image_path() {
     [[ -n "$UMOUNT_POINT" ]] || die "Invalid mount point path"
     [[ "$UMOUNT_POINT" != "/" ]] || die "Refusing to unmount /"
 
+    if ((DRY_RUN)); then
+        log_info "Dry run: no files will be created or changed"
+        log_info "Mount point: $UMOUNT_POINT"
+        log_info "Would unmount filesystem and close LUKS mapper (if any) for: $UMOUNT_POINT"
+        write_response 1 0 "dry run: would unmount $UMOUNT_POINT"
+        return 0
+    fi
+
     local mapper umount_ok=0 close_ok=0 mapper_active=0
     mapper="$(mapper_name_for_mountpoint "$UMOUNT_POINT")"
 
@@ -528,6 +544,13 @@ umount_image_path() {
 list_image_path() {
     resolve_image_and_mode
     image_check_dependencies list
+    if ((DRY_RUN)); then
+        log_info "Dry run: no files will be created or changed"
+        log_info "Image: $IMAGE ($IMAGE_MODE)"
+        log_info "Would list contents of image: $IMAGE"
+        write_response 1 0 "dry run: would list $IMAGE"
+        return 0
+    fi
     if [[ "$IMAGE_MODE" == "none" ]]; then
         if ! sudo_n unsquashfs -ll "$IMAGE"; then
             log_warn "Failed to list SquashFS filesystem"
@@ -566,6 +589,14 @@ extract_image_path() {
     resolve_image_and_mode
     image_check_dependencies extract
     validate_image_destination
+    if ((DRY_RUN)); then
+        log_info "Dry run: no files will be created or changed"
+        log_info "Image: $IMAGE ($IMAGE_MODE)"
+        log_info "Destination: $DEST"
+        log_info "Would extract image to: $DEST"
+        write_response 1 0 "dry run: would extract $IMAGE to $DEST"
+        return 0
+    fi
 
     if [[ "$IMAGE_MODE" == "none" ]]; then
         if [[ ! -e "$DEST" ]]; then
@@ -616,6 +647,7 @@ cmd_mount() {
     trap 'handle_signal HUP 129' HUP
     parse_image_two_args mount "$@"
     load_files_config
+    DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     resolve_image_and_mode
     image_check_dependencies mount
     mount_image_path
@@ -629,6 +661,7 @@ cmd_umount() {
     trap 'handle_signal HUP 129' HUP
     parse_image_single_arg umount "$@"
     load_files_config
+    DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     image_check_dependencies umount
     umount_image_path
 }
@@ -641,6 +674,7 @@ cmd_list() {
     trap 'handle_signal HUP 129' HUP
     parse_image_single_arg list "$@"
     load_files_config
+    DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     list_image_path
 }
 
@@ -652,5 +686,6 @@ cmd_extract() {
     trap 'handle_signal HUP 129' HUP
     parse_image_two_args extract "$@"
     load_files_config
+    DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     extract_image_path
 }

@@ -80,6 +80,25 @@ Global options (before files):
 EOF
 }
 
+print_repack_dry_run() {
+    local full_count=0 type
+    for type in "${MANIFEST_TYPES[@]}"; do
+        [[ "$type" == "full" ]] && full_count=$((full_count + 1))
+    done
+    log_info "Dry run: no files will be created or changed"
+    log_info "Target directory: $TARGET_DIR"
+    log_info "Loaded manifest: ${#MANIFEST_FILES[@]} archive(s) (full: ${full_count}, inc: $((${#MANIFEST_FILES[@]} - full_count)))"
+    log_info "Encryption mode: $FILES_ENCRYPTION (verify = $FILES_VERIFY)"
+    if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+        log_info "Would create LUKS2 image, GPG-encrypted key bundle and LUKS2 header backup in: $TARGET_DIR"
+    else
+        log_info "Would create plain SquashFS image in: $TARGET_DIR"
+    fi
+    log_info "Source archives and .snar files would be removed after successful verification and manifest update"
+    write_response 1 0 "dry run: would repack ${#MANIFEST_FILES[@]} archive(s)"
+    return 0
+}
+
 parse_repack_args() {
     local -a positional=()
     while (($#)); do
@@ -126,7 +145,7 @@ repack_check_dependencies() {
     require_command mksquashfs squashfs-tools
     require_command unsquashfs squashfs-tools
     require_command bash bash
-    if needs_sudo; then
+    if ((!DRY_RUN)) && needs_sudo; then
         require_command sudo sudo
     fi
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
@@ -136,6 +155,7 @@ repack_check_dependencies() {
 }
 
 load_and_verify_manifest() {
+    local verify_content="${1:-1}"
     local mpath="${TARGET_DIR}/manifest.txt"
     [[ -f "$mpath" ]] || die_preflight "Manifest not found: $mpath"
 
@@ -192,18 +212,20 @@ load_and_verify_manifest() {
             fi
         fi
 
-        local fpath="${TARGET_DIR}/${file}"
-        [[ -f "$fpath" && -r "$fpath" ]] || die "Archive listed in manifest does not exist: $fpath"
+        if ((verify_content)); then
+            local fpath="${TARGET_DIR}/${file}"
+            [[ -f "$fpath" && -r "$fpath" ]] || die "Archive listed in manifest does not exist: $fpath"
 
-        local actual_size actual_sha
-        actual_size="$(stat -c '%s' -- "$fpath")" || die "Cannot get size: $fpath"
-        if [[ "$actual_size" != "$size" ]]; then
-            die "Size mismatch for $file (manifest=${size}, actual=${actual_size})"
-        fi
-        log_info "Verifying $file ..."
-        actual_sha="$(sha256_of_file "$fpath")" || die "Cannot compute sha256: $fpath"
-        if [[ "${actual_sha,,}" != "${sha,,}" ]]; then
-            die "SHA-256 mismatch for $file (manifest=${sha}, actual=${actual_sha})"
+            local actual_size actual_sha
+            actual_size="$(stat -c '%s' -- "$fpath")" || die "Cannot get size: $fpath"
+            if [[ "$actual_size" != "$size" ]]; then
+                die "Size mismatch for $file (manifest=${size}, actual=${actual_size})"
+            fi
+            log_info "Verifying $file ..."
+            actual_sha="$(sha256_of_file "$fpath")" || die "Cannot compute sha256: $fpath"
+            if [[ "${actual_sha,,}" != "${sha,,}" ]]; then
+                die "SHA-256 mismatch for $file (manifest=${sha}, actual=${actual_sha})"
+            fi
         fi
 
         MANIFEST_TYPES+=("$type")
@@ -533,6 +555,7 @@ cmd_repack() {
 
     parse_repack_args "$@"
     load_files_config
+    DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
 
     TARGET_DIR="$(realpath -- "$TARGET_DIR" 2>/dev/null || true)"
     [[ -n "$TARGET_DIR" && -d "$TARGET_DIR" ]] || die_preflight "Target directory does not exist"
@@ -552,6 +575,26 @@ cmd_repack() {
 
     repack_check_dependencies
 
+    if ((DRY_RUN)); then
+        if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+            local ref trimmed has_recipient=0
+            for ref in "${GPG_CONFIG_REFS[@]:-}"; do
+                trimmed="$ref"
+                trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+                trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+                if [[ -n "$trimmed" ]]; then
+                    has_recipient=1
+                    break
+                fi
+            done
+            ((has_recipient)) ||
+                die_preflight "No GPG recipient keys configured (set modules.files.gpg_recipients in backup.toml)"
+        fi
+        load_and_verify_manifest 0
+        print_repack_dry_run
+        return 0
+    fi
+
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
         resolve_gpg_keys 0
         if ! gpg_secret_recipient_available; then
@@ -559,7 +602,7 @@ cmd_repack() {
         fi
     fi
 
-    load_and_verify_manifest
+    load_and_verify_manifest 1
     local full_count=0 type
     for type in "${MANIFEST_TYPES[@]}"; do
         [[ "$type" == "full" ]] && full_count=$((full_count + 1))

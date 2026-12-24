@@ -38,10 +38,13 @@ check_create_dependencies() {
         "cp coreutils" "mv coreutils" "rm coreutils" "chmod coreutils"
         "mkdir coreutils" "sync coreutils" "stat coreutils" "sha256sum coreutils"
         "df coreutils" "dirname coreutils" "basename coreutils" "id coreutils"
-        "awk gawk" "tar tar" "sudo sudo" "zstd zstd" "bash bash"
+        "awk gawk" "tar tar" "zstd zstd" "bash bash"
     )
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
         checks+=("gpg gnupg")
+    fi
+    if ((!DRY_RUN)) && needs_sudo; then
+        checks+=("sudo sudo")
     fi
     for entry in "${checks[@]}"; do
         cmd="${entry%% *}"

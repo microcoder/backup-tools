@@ -57,8 +57,8 @@ GPG key bundle либо в обычный SquashFS-образ.
 расшифровкой, перепаковки и работы с образом (см. [Шифрование и
 проверка](#шифрование-и-проверка)). В режиме `encryption = "none"` GPG-ключи не
 нужны. Для файловых резервных копий, перепаковки, проверки и работы с образом
-требуются права через `sudo`, если только инструмент не запущен от root
-(например, из systemd).
+требуются права через `sudo`, если только инструмент не запущен от root или с
+`--dry-run` (dry-run никогда не требует `sudo`).
 
 ## Установка
 
@@ -206,6 +206,7 @@ backup-tools --dry-run incus create
 
 # Перепаковка месячной цепочки files в образ
 backup-tools files repack [DIRECTORY]
+backup-tools --dry-run files repack [DIRECTORY]
 
 # Проверка существующего месячного каталога files без изменения файлов
 backup-tools files verify [DIRECTORY]
@@ -216,6 +217,10 @@ backup-tools files list IMAGE
 backup-tools files mount IMAGE MOUNTPOINT
 backup-tools files umount MOUNTPOINT
 backup-tools files extract IMAGE DEST
+backup-tools --dry-run files list IMAGE
+backup-tools --dry-run files mount IMAGE MOUNTPOINT
+backup-tools --dry-run files umount MOUNTPOINT
+backup-tools --dry-run files extract IMAGE DEST
 ```
 
 Глобальные опции (`--config=PATH`, `--dry-run`, `--non-interactive`) задаются
@@ -225,6 +230,16 @@ backup-tools files extract IMAGE DEST
 `backup-tools files mount --image=IMAGE --mountpoint=MOUNTPOINT`,
 `files umount --mountpoint=MOUNTPOINT`, `files list --image=IMAGE` и
 `files extract --image=IMAGE --destination=DEST`.
+
+`--dry-run` пропускает общую блокировку, staging-каталог и подготовку sudo.
+Dry-run `files` проверяет аргументы/конфигурацию и печатает планируемые
+действия без изменения файлов резервных копий: `create` не требует `sudo`;
+`repack` проверяет каталог и структуру манифеста без приватного GPG-ключа и
+без вызова `sudo`, `gpg`, `cryptsetup`, `tar`, `mksquashfs` или `unsquashfs`;
+действия с образом проверяют путь образа и назначение без key bundle и
+приватного ключа, монтирования, расшифровки, распаковки и создания каталогов.
+`verify --dry-run` показывает планируемые проверки без `sudo`, GPG и
+`cryptsetup`. Точные планы и коды возврата см. в русской справке.
 
 `backup-tools create` запускает модули из `[general].modules` по порядку,
 удерживая общую блокировку `BACKUP_DIR/.backup.lock` и staging-каталог.
@@ -327,10 +342,11 @@ BACKUP_DIR/
 
 В ручном режиме ядро один раз запрашивает пароль sudo перед привилегированным
 действием модуля и поддерживает sudo timestamp в фоне. Модули используют
-неинтерактивный `sudo` и никогда не запрашивают пароль. `--non-interactive`
-отключает запрос пароля и вывод прогресса; он требует sudo без пароля или
-запуска от root. Строка прогресса показывается только в TTY; `NO_COLOR=1`
-отключает цвета.
+неинтерактивный `sudo` и никогда не запрашивают пароль. `--dry-run` пропускает
+подготовку sudo и не требует его ни для одного действия модуля.
+`--non-interactive` отключает запрос пароля и вывод прогресса; он требует sudo
+без пароля или запуска от root (к dry-run не относится). Строка прогресса
+показывается только в TTY; `NO_COLOR=1` отключает цвета.
 
 Для автоматических резервных копий установите и включите предоставленный
 systemd timer (сервис запускается от root, поэтому пароль sudo не нужен):

@@ -955,6 +955,37 @@ manifest_row_count() {
     awk -F '\t' '!/^#/ && NF { n++ } END { print n + 0 }' "$manifest"
 }
 
+tree_snapshot() {
+    find "$1" -mindepth 1 -printf '%P\t%y\t%m\t%s\t%T@\n' | sort
+}
+
+install_invocation_stubs() {
+    local log="$1"
+    shift
+    local cmd
+    : > "$log"
+    for cmd in "$@"; do
+        rm -f -- "$T/bin/$cmd"
+        cat > "$T/bin/$cmd" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "$cmd" "\$*" >> "$log"
+exit 99
+EOF
+        chmod +x -- "$T/bin/$cmd"
+    done
+}
+
+make_nosudo_path() {
+    local dest="$1"
+    local tool path
+    mkdir -p -- "$dest"
+    for tool in python3 bash date realpath mktemp mkfifo cp mv rm chmod mkdir sync \
+        stat sha256sum df dirname basename id awk tar zstd grep gpg sed; do
+        path="$(PATH="$BASE_PATH" command -v "$tool" 2>/dev/null || true)"
+        [[ -n "$path" ]] && ln -sf -- "$path" "$dest/$tool"
+    done
+}
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Tests
@@ -4038,6 +4069,497 @@ EOF
         "plain extract with named options restores content"
     assert_eq "" "$(cat "$gpg_marker" 2>/dev/null || true)" "plain list/extract do not invoke gpg"
 }
+
+test_files_dry_run_repack() {
+    local out rc mnow files_dir D pub_home snapshot manifest manifest_sha
+    local stub_log archive snar
+    init_case t_dry_repack_gpg
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    stub_log="$T/commands.log"
+
+    printf 'dry-v1\n' > "$D/dry.txt"
+    printf '%s\n' "$D/dry.txt" > "$TEST_INCLUDE"
+    write_files_config gpg never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "repack dry-run setup gpg full backup succeeds"
+    printf 'dry-v2\n' > "$D/dry.txt"
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "repack dry-run setup gpg incremental backup succeeds"
+
+    pub_home="$T/dry-pub-gnupg"
+    make_public_only_home "$GPG_UID" "$pub_home"
+    write_files_config gpg never "gpg_home = \"$pub_home\""
+    snapshot="$(tree_snapshot "$TEST_BACKUP_DIR")"
+    manifest="$files_dir/manifest.txt"
+    manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+
+    install_invocation_stubs "$stub_log" \
+        sudo gpg cryptsetup tar mksquashfs unsquashfs mount umount
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "repack --dry-run succeeds in gpg mode without private key"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "repack gpg dry-run reports no changes"
+    assert_contains "$out" "Target directory: $files_dir" \
+        "repack gpg dry-run reports target directory"
+    assert_contains "$out" "Loaded manifest: 2 archive(s) (full: 1, inc: 1)" \
+        "repack gpg dry-run reports manifest composition"
+    assert_contains "$out" "Encryption mode: gpg (verify = never)" \
+        "repack gpg dry-run reports encryption mode"
+    assert_contains "$out" "Would create LUKS2 image, GPG-encrypted key bundle and LUKS2 header backup in: $files_dir" \
+        "repack gpg dry-run reports planned image and sidecars"
+    assert_eq "" "$(cat "$stub_log")" "repack gpg dry-run invokes no external tools"
+    assert_eq "$snapshot" "$(tree_snapshot "$TEST_BACKUP_DIR")" \
+        "repack gpg dry-run leaves backup files unchanged"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "repack gpg dry-run leaves manifest unchanged"
+    assert_eq 0 "$(find "$files_dir" -maxdepth 1 \( -name '*.squashfs.luks.img' \
+        -o -name '*.luks-key.gpg' -o -name '*.luks-header' \) -print | wc -l)" \
+        "repack gpg dry-run creates no image or sidecars"
+    assert_no_residue "$TEST_BACKUP_DIR" "repack gpg dry-run leaves no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "repack gpg dry-run creates no mapper"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$files_dir" extra
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects too many arguments"
+    assert_contains "$out" "at most one DIRECTORY" \
+        "repack dry-run argument error is reported"
+
+    mkdir -p "$T/outside"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$T/outside"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects directory outside BACKUP_DIR"
+    assert_contains "$out" "inside BACKUP_DIR" \
+        "repack dry-run outside path error is reported"
+
+    mkdir -p "$TEST_BACKUP_DIR/empty-dry/files"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$TEST_BACKUP_DIR/empty-dry/files"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects directory without manifest"
+    assert_contains "$out" "Manifest not found" \
+        "repack dry-run missing manifest error is reported"
+
+    mkdir -p "$TEST_BACKUP_DIR/bad-dry/files"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tgpg'
+        printf '%s\n' $'full\tfake.tar.zst.gpg\t2026.01.01-000000\t12\tnot-a-sha256'
+    } > "$TEST_BACKUP_DIR/bad-dry/files/manifest.txt"
+    : > "$TEST_BACKUP_DIR/bad-dry/files/fake.tar.zst.gpg"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$TEST_BACKUP_DIR/bad-dry/files"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects malformed manifest"
+    assert_contains "$out" "Invalid sha256" \
+        "repack dry-run malformed manifest error is reported"
+
+    local zero_sha
+    zero_sha="$(printf '%064d' 0)"
+    mkdir -p "$TEST_BACKUP_DIR/repacked-dry/files"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tgpg'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'image\t%s\t%s\t12\t%s\n' \
+            "backup_files_2026.01.01-000000_full.squashfs.luks.img" \
+            "2026.01.01-000000" "$zero_sha"
+    } > "$TEST_BACKUP_DIR/repacked-dry/files/manifest.txt"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$TEST_BACKUP_DIR/repacked-dry/files"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects already-repacked manifest"
+    assert_contains "$out" "already repacked" \
+        "repack dry-run already-repacked error is reported"
+
+    mkdir -p "$TEST_BACKUP_DIR/mode-dry/files"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\tfake.tar.zst\t2026.01.01-000000\t12\t%s\n' "$zero_sha"
+    } > "$TEST_BACKUP_DIR/mode-dry/files/manifest.txt"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$TEST_BACKUP_DIR/mode-dry/files"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects manifest mode mismatch"
+    assert_contains "$out" "Encryption mode mismatch" \
+        "repack dry-run mode mismatch error is reported"
+
+    sed -i '/^gpg_recipients = \[/,/^\]/c\gpg_recipients = ["   "]' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$files_dir"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects whitespace-only GPG recipients"
+    assert_contains "$out" "No GPG recipient keys configured" \
+        "repack dry-run whitespace recipient error is reported"
+    assert_eq "" "$(cat "$stub_log")" "repack dry-run errors invoke no external tools"
+}
+
+test_files_dry_run_repack_plain() {
+    local out rc mnow files_dir D snapshot manifest manifest_sha
+    local stub_log archive snar
+    init_case t_dry_repack_plain
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    stub_log="$T/commands.log"
+
+    printf 'dry-plain\n' > "$D/dry.txt"
+    printf '%s\n' "$D/dry.txt" > "$TEST_INCLUDE"
+    write_files_config none never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "plain repack dry-run setup backup succeeds"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    snar="$files_dir/backup_files_${mnow}.snar"
+    manifest="$files_dir/manifest.txt"
+    snapshot="$(tree_snapshot "$TEST_BACKUP_DIR")"
+    manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+
+    install_invocation_stubs "$stub_log" \
+        sudo gpg cryptsetup tar mksquashfs unsquashfs mount umount
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "repack --dry-run succeeds in plain mode"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "repack plain dry-run reports no changes"
+    assert_contains "$out" "Target directory: $files_dir" \
+        "repack plain dry-run reports target directory"
+    assert_contains "$out" "Loaded manifest: 1 archive(s) (full: 1, inc: 0)" \
+        "repack plain dry-run reports manifest composition"
+    assert_contains "$out" "Encryption mode: none (verify = never)" \
+        "repack plain dry-run reports encryption mode"
+    assert_contains "$out" "Would create plain SquashFS image in: $files_dir" \
+        "repack plain dry-run reports planned image"
+    assert_eq "" "$(cat "$stub_log")" "repack plain dry-run invokes no external tools"
+    assert_eq "$snapshot" "$(tree_snapshot "$TEST_BACKUP_DIR")" \
+        "repack plain dry-run leaves backup files unchanged"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "repack plain dry-run leaves manifest unchanged"
+    assert_file_exists "$archive" "repack plain dry-run keeps full archive"
+    assert_file_exists "$snar" "repack plain dry-run keeps .snar file"
+    assert_file_missing "$files_dir/backup_files_${mnow}.squashfs.img" \
+        "repack plain dry-run creates no image"
+    assert_no_residue "$TEST_BACKUP_DIR" "repack plain dry-run leaves no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "repack plain dry-run creates no mapper"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$T/does-not-exist"
+    rc=$?
+    assert_status 2 "$rc" "repack --dry-run rejects missing target directory"
+    assert_contains "$out" "Target directory does not exist" \
+        "repack plain dry-run missing target error is reported"
+    assert_eq "" "$(cat "$stub_log")" "repack plain dry-run errors invoke no external tools"
+}
+
+test_files_dry_run_images() {
+    local out rc mnow files_dir D pub_home snapshot manifest manifest_sha
+    local stub_log image key header mountpoint dest nonempty copy_dir copy_image
+    local lost_mountpoint lost_dest
+
+    init_case t_dry_images_gpg
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    stub_log="$T/commands.log"
+
+    printf 'image-dry\n' > "$D/dry.txt"
+    printf '%s\n' "$D/dry.txt" > "$TEST_INCLUDE"
+    write_files_config gpg never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "gpg image dry-run setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "gpg image dry-run setup repack succeeds"
+    image="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.luks.img' -print -quit)"
+    key="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*.luks-key.gpg' -print -quit)"
+    header="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*.luks-header' -print -quit)"
+    assert_file_exists "$image" "gpg image dry-run setup image exists"
+    assert_file_exists "$key" "gpg image dry-run setup key bundle exists"
+    assert_file_exists "$header" "gpg image dry-run setup header backup exists"
+
+    pub_home="$T/dry-pub-gnupg"
+    make_public_only_home "$GPG_UID" "$pub_home"
+    write_files_config gpg never "gpg_home = \"$pub_home\""
+    snapshot="$(tree_snapshot "$TEST_BACKUP_DIR")"
+    manifest="$files_dir/manifest.txt"
+    manifest_sha="$(sha256sum -- "$manifest" | awk '{print $1}')"
+
+    install_invocation_stubs "$stub_log" \
+        sudo gpg cryptsetup tar mksquashfs unsquashfs mount umount
+    mountpoint="$T/dry-mnt/backup"
+    dest="$T/dry-restore"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount --image="$image" --mountpoint="$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "gpg mount --dry-run succeeds without private key"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "gpg mount dry-run reports no changes"
+    assert_contains "$out" "Image: $image (gpg)" "gpg mount dry-run reports image and mode"
+    assert_contains "$out" "Mount point: $mountpoint" "gpg mount dry-run reports mount point"
+    assert_contains "$out" "Would mount image read-only at: $mountpoint" \
+        "gpg mount dry-run reports planned mount"
+    assert_true "gpg mount dry-run does not create mount point" test ! -e "$mountpoint"
+    assert_true "gpg mount dry-run does not create mount point parent" test ! -e "$T/dry-mnt"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files list "$image"
+    rc=$?
+    assert_status 0 "$rc" "gpg list --dry-run succeeds without private key"
+    assert_contains "$out" "Image: $image (gpg)" "gpg list dry-run reports image and mode"
+    assert_contains "$out" "Would list contents of image: $image" \
+        "gpg list dry-run reports planned listing"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files extract "$image" "$dest"
+    rc=$?
+    assert_status 0 "$rc" "gpg extract --dry-run succeeds without private key"
+    assert_contains "$out" "Destination: $dest" "gpg extract dry-run reports destination"
+    assert_contains "$out" "Would extract image to: $dest" \
+        "gpg extract dry-run reports planned extraction"
+    assert_true "gpg extract dry-run does not create destination" test ! -e "$dest"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files umount "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "gpg umount --dry-run succeeds without mounted image"
+    assert_contains "$out" "Mount point: $mountpoint" "gpg umount dry-run reports mount point"
+    assert_contains "$out" "Would unmount filesystem and close LUKS mapper (if any) for: $mountpoint" \
+        "gpg umount dry-run reports planned unmount"
+
+    assert_eq "" "$(cat "$stub_log")" "gpg image dry-runs invoke no external tools"
+    assert_eq "$snapshot" "$(tree_snapshot "$TEST_BACKUP_DIR")" \
+        "gpg image dry-runs leave backup files unchanged"
+    assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
+        "gpg image dry-runs leave manifest unchanged"
+    assert_no_residue "$TEST_BACKUP_DIR" "gpg image dry-runs leave no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "gpg image dry-runs create no mapper"
+
+    nonempty="$T/nonempty"
+    mkdir -p "$nonempty"
+    printf 'x\n' > "$nonempty/file"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount "$image" "$nonempty"
+    rc=$?
+    assert_status 1 "$rc" "gpg mount --dry-run rejects non-empty mount point"
+    assert_contains "$out" "Mount point directory is not empty" \
+        "gpg mount dry-run non-empty error is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files extract "$image" "$nonempty"
+    rc=$?
+    assert_status 1 "$rc" "gpg extract --dry-run rejects non-empty destination"
+    assert_contains "$out" "Destination directory is not empty" \
+        "gpg extract dry-run non-empty error is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount "$image" /
+    rc=$?
+    assert_status 1 "$rc" "gpg mount --dry-run refuses /"
+    assert_contains "$out" "Refusing to mount image at /" \
+        "gpg mount dry-run / error is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files umount /
+    rc=$?
+    assert_status 1 "$rc" "umount --dry-run refuses /"
+    assert_contains "$out" "Refusing to unmount /" "umount dry-run / error is reported"
+    printf 'not an image\n' > "$T/unknown.img"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files list "$T/unknown.img"
+    rc=$?
+    assert_status 1 "$rc" "image --dry-run rejects unknown suffix"
+    assert_contains "$out" "Image name must end with .squashfs.luks.img or .squashfs.img" \
+        "image dry-run unknown suffix error is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount "$T/missing.squashfs.luks.img" "$mountpoint"
+    rc=$?
+    assert_status 1 "$rc" "image --dry-run rejects missing image"
+    assert_contains "$out" "Image not found or not readable" \
+        "image dry-run missing image error is reported"
+    copy_dir="$T/lost-key"
+    mkdir -p "$copy_dir"
+    cp -a -- "$image" "$copy_dir/"
+    copy_image="$copy_dir/$(basename -- "$image")"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files list "$copy_image"
+    rc=$?
+    assert_status 0 "$rc" "gpg list --dry-run does not require key bundle"
+    assert_contains "$out" "Would list contents of image: $copy_image" \
+        "gpg list dry-run plans listing without key bundle"
+    lost_mountpoint="$T/lost-key-mnt"
+    lost_dest="$T/lost-key-restore"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount "$copy_image" "$lost_mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "gpg mount --dry-run does not require key bundle"
+    assert_contains "$out" "Would mount image read-only at: $lost_mountpoint" \
+        "gpg mount dry-run plans mounting without key bundle"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files extract "$copy_image" "$lost_dest"
+    rc=$?
+    assert_status 0 "$rc" "gpg extract --dry-run does not require key bundle"
+    assert_contains "$out" "Would extract image to: $lost_dest" \
+        "gpg extract dry-run plans extraction without key bundle"
+    assert_file_missing "$lost_mountpoint" "gpg mount dry-run without key bundle creates no mount point"
+    assert_file_missing "$lost_dest" "gpg extract dry-run without key bundle creates no destination"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files list "$image" extra
+    rc=$?
+    assert_status 2 "$rc" "list --dry-run rejects too many arguments"
+    assert_contains "$out" "requires exactly one argument" \
+        "list dry-run argument error is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount "$image"
+    rc=$?
+    assert_status 2 "$rc" "mount --dry-run rejects missing argument"
+    assert_contains "$out" "requires IMAGE and MOUNTPOINT" \
+        "mount dry-run missing argument error is reported"
+    assert_eq "" "$(cat "$stub_log")" "gpg image dry-run errors invoke no external tools"
+    assert_eq "$snapshot" "$(tree_snapshot "$TEST_BACKUP_DIR")" \
+        "gpg image dry-run errors leave backup files unchanged"
+    assert_file_missing "$mountpoint" "gpg image dry-run errors create no mount point"
+    assert_file_missing "$dest" "gpg image dry-run errors create no destination"
+
+    init_case t_dry_images_plain
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    stub_log="$T/commands.log"
+
+    printf 'plain-image-dry\n' > "$D/dry.txt"
+    printf '%s\n' "$D/dry.txt" > "$TEST_INCLUDE"
+    write_files_config none never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "plain image dry-run setup backup succeeds"
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "plain image dry-run setup repack succeeds"
+    image="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.img' -print -quit)"
+    assert_file_exists "$image" "plain image dry-run setup image exists"
+    snapshot="$(tree_snapshot "$TEST_BACKUP_DIR")"
+
+    install_invocation_stubs "$stub_log" \
+        sudo gpg cryptsetup tar mksquashfs unsquashfs mount umount
+    mountpoint="$T/dry-plain-mnt"
+    dest="$T/dry-plain-restore"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files mount "$image" "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "plain mount --dry-run succeeds"
+    assert_contains "$out" "Image: $image (none)" "plain mount dry-run reports image and mode"
+    assert_contains "$out" "Would mount image read-only at: $mountpoint" \
+        "plain mount dry-run reports planned mount"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files list "$image"
+    rc=$?
+    assert_status 0 "$rc" "plain list --dry-run succeeds"
+    assert_contains "$out" "Would list contents of image: $image" \
+        "plain list dry-run reports planned listing"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files extract "$image" "$dest"
+    rc=$?
+    assert_status 0 "$rc" "plain extract --dry-run succeeds"
+    assert_contains "$out" "Would extract image to: $dest" \
+        "plain extract dry-run reports planned extraction"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files umount "$mountpoint"
+    rc=$?
+    assert_status 0 "$rc" "plain umount --dry-run succeeds"
+    assert_contains "$out" "Would unmount filesystem and close LUKS mapper (if any) for: $mountpoint" \
+        "plain umount dry-run reports planned unmount"
+    assert_eq "" "$(cat "$stub_log")" "plain image dry-runs invoke no external tools"
+    assert_eq "$snapshot" "$(tree_snapshot "$TEST_BACKUP_DIR")" \
+        "plain image dry-runs leave backup files unchanged"
+    assert_no_residue "$TEST_BACKUP_DIR" "plain image dry-runs leave no residue"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "plain image dry-runs create no mapper"
+    assert_file_missing "$mountpoint" "plain mount dry-run creates no mount point"
+    assert_file_missing "$dest" "plain extract dry-run creates no destination"
+}
+
+test_files_dry_run_create_without_sudo() {
+    local out rc mnow files_dir nosudo_path
+    init_case t_dry_create_nosudo
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    nosudo_path="$T/no-sudo-bin"
+    make_nosudo_path "$nosudo_path"
+
+    printf 'nosudo-payload\n' > "$T/data/nosudo.txt"
+    printf '%s\n' "$T/data/nosudo.txt" > "$TEST_INCLUDE"
+    write_files_config none auto
+
+    PATH="$nosudo_path" "$CLI" --dry-run files create >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "files create dry-run succeeds without sudo on PATH"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "files create dry-run without sudo reports no changes"
+    assert_contains "$out" "Backup root: $TEST_BACKUP_DIR" \
+        "files create dry-run without sudo reports backup root"
+    assert_true "files create dry-run without sudo does not create month directory" \
+        test ! -e "$TEST_BACKUP_DIR/$mnow"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
+        "files create dry-run without sudo takes no lock"
+
+    write_files_config gpg auto
+    PATH="$nosudo_path" "$CLI" --dry-run files create >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "gpg files create dry-run succeeds without sudo on PATH"
+    assert_contains "$out" "would create full archive" \
+        "gpg files create dry-run without sudo reports plan"
+    assert_true "gpg files create dry-run without sudo does not create month directory" \
+        test ! -e "$TEST_BACKUP_DIR/$mnow"
+
+    write_files_config none auto
+    if unshare -Ur true 2>/dev/null; then
+        rc=0
+        unshare -Ur env PATH="$nosudo_path" BACKUP_SKIP_MOUNT_CHECK=1 \
+            BACKUP_CONFIG="$TEST_CONFIG" "$CLI" --dry-run files create \
+            >"$out" 2>&1 || rc=$?
+        assert_status 0 "$rc" "files create dry-run as root succeeds without sudo"
+        assert_contains "$out" "Dry run: no files will be created or changed" \
+            "root files create dry-run reports no changes"
+        assert_true "root files create dry-run does not create month directory" \
+            test ! -e "$TEST_BACKUP_DIR/$mnow"
+    else
+        skip "files create dry-run as root skipped: unshare unavailable"
+    fi
+
+    if [[ "$(id -u)" != "0" ]]; then
+        rc=0
+        PATH="$nosudo_path" "$CLI" files create >"$out" 2>&1 || rc=$?
+        assert_status 2 "$rc" "files create real run without sudo exits 2"
+        assert_contains "$out" "Command 'sudo' is not installed" \
+            "files create missing sudo error is still reported"
+        assert_true "files create without sudo creates no backup files" \
+            test ! -e "$files_dir"
+    else
+        skip "files create real run without sudo skipped when running as root"
+    fi
+}
 test_files_verify_tar() {
     local out rc mnow files_dir D manifest full inc snapshot
     local gpg_marker cryptsetup_marker stubs_ready tamper_dir tamper_full
@@ -6026,6 +6548,10 @@ test_files_repack_failures_and_signals
 test_files_image_gpg_mount_and_umount
 test_files_image_restore_salvage_and_header
 test_files_image_plain_mount_and_header_errors
+test_files_dry_run_repack
+test_files_dry_run_repack_plain
+test_files_dry_run_images
+test_files_dry_run_create_without_sudo
 test_files_verify_tar
 test_files_verify_images
 test_incus_success_and_cli

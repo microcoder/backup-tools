@@ -342,6 +342,20 @@ Actions:
   `list_images` with `@action("list", privileged=True)`);
 - `extract` (`privileged=True`, image + destination or named options).
 
+The `files` mutating, verification, and image actions honor `--dry-run`.
+`create` validates configuration and include/exclude setup and reports the
+planned archive without requiring `sudo` or creating staging, while still
+resolving configured public GPG keys. `repack` validates arguments, target
+placement, and manifest structure without requiring a private key or checking
+archive presence/size/SHA-256, and invokes no `sudo`, `gpg`, `cryptsetup`, `tar`,
+`mksquashfs`, or `unsquashfs`. `mount`, `umount`, `list`, and `extract` validate
+arguments and image paths (plus destinations for `mount`/`extract`) and report
+the plan without a key bundle or private key, with no `sudo`, `mount`, `umount`,
+`gpg`, `cryptsetup`, or `unsquashfs` calls and no mount point, destination, or
+mapper creation. `verify` reports the planned checks without `sudo`, GPG, or
+`cryptsetup`. Dry-runs take no lock, create no staging directory, and change no
+files.
+
 The Python wrapper passes context values (backup directory, month, datetime,
 dry-run/non-interactive/orchestrated/privileged/lock-held flags, staging
 directory) and module configuration to the Bash payload using
@@ -445,6 +459,8 @@ against the configuration directory. The package ships a generic
     runs.
 - Modules never prompt for a password and use non-interactive sudo (or direct
   execution when already root).
+- `--dry-run` bypasses sudo preparation entirely; the `files` payload also skips
+  its `sudo` dependency check in dry-run mode.
 - `ModuleContext.privileged` and `lock_held` tell modules which resources the
   core prepared.
 - Automatic `NOPASSWD` sudoers configuration is never performed.

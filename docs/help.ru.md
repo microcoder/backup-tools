@@ -226,11 +226,14 @@ gpg --import recovery-public.asc
 
 Для привилегированных действий модуля (`files create`, `repack`, `verify`,
 `mount`, `umount`, `list`, `extract`) ядро один раз получает права sudo перед
-вызовом модуля. Сначала проверяется sudo без пароля; иначе ядро один раз
-запрашивает пароль sudo и проверяет его. Фоновый поток поддерживает sudo
-timestamp свежим, пока работает модуль. Модули вызывают sudo неинтерактивно
-(`sudo --non-interactive`) и никогда не запрашивают пароль сами. Запрос пароля
-появляется до проверки аргументов/путей внутри модуля.
+вызовом модуля в обычном (не dry-run) режиме. Сначала проверяется sudo без
+пароля; иначе ядро один раз запрашивает пароль sudo и проверяет его. Фоновый
+поток поддерживает sudo timestamp свежим, пока работает модуль. Модули вызывают
+sudo неинтерактивно (`sudo --non-interactive`) и никогда не запрашивают пароль
+сами. Запрос пароля появляется до проверки аргументов/путей внутри модуля. При
+`--dry-run` ядро пропускает подготовку sudo и не запрашивает пароль для всех
+действий модулей, включая `files create`; payload `files` в этом режиме также
+не требует наличия `sudo` в `PATH`.
 
 Если инструмент запущен от root, sudo не требуется. Строка прогресса
 показывается только если stderr является TTY и включён интерактивный режим.
@@ -383,21 +386,29 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 backup-tools files create [--full]
 backup-tools --dry-run files create [--full]
 backup-tools files repack [DIRECTORY]
+backup-tools --dry-run files repack [DIRECTORY]
 backup-tools files verify [DIRECTORY]
 backup-tools --dry-run files verify [DIRECTORY]
 backup-tools files mount IMAGE MOUNTPOINT
 backup-tools files umount MOUNTPOINT
 backup-tools files list IMAGE
 backup-tools files extract IMAGE DEST
-backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
 backup-tools files extract --image=IMAGE --destination=DEST
+backup-tools --dry-run files mount --image=IMAGE --mountpoint=MOUNTPOINT
+backup-tools --dry-run files umount --mountpoint=MOUNTPOINT
+backup-tools --dry-run files list --image=IMAGE
+backup-tools --dry-run files extract --image=IMAGE --destination=DEST
 
 backup-tools incus create
 backup-tools --dry-run incus create
 ```
 
 `--dry-run` — глобальная опция, она указывается до модуля/команды; `--full` —
-опция действия `create`.
+опция действия `create`. Dry-run пропускает общую блокировку, staging-каталог
+и подготовку sudo, а действия модулей сообщают план работы без изменения
+файлов резервных копий. `create --dry-run` не требует `sudo`; dry-run `repack`
+в режиме `gpg` не требует приватного ключа, а dry-run действий с образом не
+требует key bundle или приватного ключа.
 
 `backup-tools create` запускает модули из `[general].modules` в заданном
 порядке, удерживая общую блокировку и один общий staging-каталог. `--full`
@@ -583,6 +594,9 @@ backup-tools files repack
 
 # С явным путём:
 backup-tools files repack /mnt/backup/2026.01/files
+
+# Проверить и показать только план:
+backup-tools --dry-run files repack /mnt/backup/2026.01/files
 ```
 
 `files repack` не ищет по маске. Он читает `manifest.txt`, отклоняет манифесты
@@ -590,6 +604,17 @@ backup-tools files repack /mnt/backup/2026.01/files
 перепакованные, проверяет типы/поля/имена файлов в строках и сверяет размер и
 SHA-256 каждого архива `full`/`inc`. Первая строка должна быть `full`, полный
 архив должен быть ровно один.
+
+`backup-tools --dry-run files repack [DIRECTORY]` проверяет аргументы,
+конфигурацию, целевой каталог и его расположение внутри `BACKUP_DIR`, а также
+структуру манифеста (включая отсутствующие или несовпадающие метаданные
+шифрования и уже перепакованные манифесты). Он печатает целевой каталог,
+состав манифеста, режим шифрования и планируемый образ, затем завершается с
+кодом `0` без создания блокировки, staging-каталога или файлов. Наличие, размер
+и SHA-256 архивов не проверяются, приватный GPG-ключ не требуется, а `sudo`,
+`gpg`, `cryptsetup`, `tar`, `mksquashfs` и `unsquashfs` не вызываются. Ошибки
+аргументов, конфигурации, целевого каталога, отсутствующего манифеста и
+структуры манифеста завершаются с кодом `2`.
 
 Требования:
 
@@ -758,7 +783,24 @@ backup-tools files umount /mnt/backup
 
 # Полностью распаковать в отсутствующий или пустой каталог (не /):
 backup-tools files extract "$IMG" /mnt/restore
+
+# Предварительный просмотр любого действия с образом:
+backup-tools --dry-run files mount "$IMG" /mnt/backup
+backup-tools --dry-run files umount /mnt/backup
+backup-tools --dry-run files list "$IMG"
+backup-tools --dry-run files extract "$IMG" /mnt/restore
 ```
+
+`--dry-run` (глобальная опция перед `files`) проверяет аргументы действия,
+существование и суффикс пути образа, а для `mount`/`extract` — правила
+назначения (точки монтирования), затем печатает режим образа и планируемое
+действие. Команда завершается с кодом `0`, не требуя key bundle или приватного
+GPG-ключа, не вызывая `sudo`, `mount`, `umount`, `cryptsetup`, `gpg` или
+`unsquashfs`, не создавая точки монтирования или каталоги назначения и не
+изменяя файлы. `umount --dry-run` работает без смонтированного образа. Ошибки
+аргументов и конфигурации дают код `2`; существующие ошибки проверки пути образа
+и каталога назначения (отсутствующий/нечитаемый образ, неизвестный суффикс,
+непустой каталог назначения, отказ для `/`) дают код `1`.
 
 Для образов `gpg` команды `mount/list/extract`:
 
