@@ -180,6 +180,66 @@ handle_signal() {
     exit "$rc"
 }
 
+install_signal_traps() {
+    trap 'handle_signal INT 130' INT
+    trap 'handle_signal TERM 143' TERM
+    trap 'handle_signal HUP 129' HUP
+}
+
+install_cleanup_traps() {
+    local cleanup_fn="$1"
+    trap "$cleanup_fn" EXIT
+    install_signal_traps
+}
+
+# Parse positional arguments shared by module actions. Supports -h/--help,
+# --, and rejects unknown options; the caller supplies the usage function and
+# the array variable that receives positional arguments.
+parse_positional_args() {
+    local usage_fn="$1"
+    local -n out_ref="$2"
+    shift 2
+    out_ref=()
+    while (($#)); do
+        case "$1" in
+            -h|--help)
+                "$usage_fn"
+                exit 0
+                ;;
+            --)
+                shift
+                while (($#)); do
+                    out_ref+=("$1")
+                    shift
+                done
+                ;;
+            -*)
+                die_usage "Unknown option: $1 (use --help)"
+                ;;
+            *)
+                out_ref+=("$1")
+                shift
+                ;;
+        esac
+    done
+}
+
+# Parse an optional single DIRECTORY argument into the named variable.
+parse_optional_directory_arg() {
+    local usage_fn="$1" target_var="$2"
+    shift 2
+    local -a positional=()
+    parse_positional_args "$usage_fn" positional "$@"
+    if ((${#positional[@]} > 1)); then
+        die_usage "Too many arguments (use --help)"
+    fi
+    local target="$PWD"
+    if ((${#positional[@]} == 1)); then
+        target="${positional[0]}"
+    fi
+    printf -v "$target_var" '%s' "$target"
+}
+
 # ---------------------------------------------------------------------------
 # Configuration helpers (provided by the core through the module contract)
 # ---------------------------------------------------------------------------
@@ -271,14 +331,6 @@ load_files_config() {
     mapfile -t GPG_CONFIG_REFS < <(cfg_list GPG_RECIPIENTS)
 }
 
-require_command() {
-    local cmd="$1"
-    local pkg="${2:-$1}"
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        die_preflight "Command '$cmd' is not installed. Please install package: sudo pacman -S $pkg"
-    fi
-}
-
 # Check command specs of the form "cmd[:package]". Reports every missing
 # command, sets REQUIRE_COMMANDS_FAILURES, and returns non-zero if any are
 # missing so callers can either exit with code 2 or aggregate check failures.
@@ -321,6 +373,35 @@ close_mapper() {
     sudo_n cryptsetup close "$mapper" >/dev/null 2>&1
 }
 
+cleanup_luks_mapper() {
+    if (( ${LUKS_OPEN:-0} )) && [[ -n "${MAPPER_NAME:-}" ]]; then
+        close_mapper "$MAPPER_NAME" || true
+        LUKS_OPEN=0
+        MAPPER_NAME=""
+    fi
+}
+
+# Check SquashFS metadata and listing through an already opened LUKS mapper.
+# Results are exposed via MAPPER_SQUASHFS_S_OK and MAPPER_SQUASHFS_LL_OK so
+# callers can report failures with their own messages. With stop_after_s=1 the
+# listing check is skipped when the metadata check fails.
+MAPPER_SQUASHFS_S_OK=0
+MAPPER_SQUASHFS_LL_OK=0
+check_mapper_squashfs() {
+    local mapper="$1" stop_after_s="${2:-0}"
+    MAPPER_SQUASHFS_S_OK=0
+    MAPPER_SQUASHFS_LL_OK=0
+    if sudo_n unsquashfs -s "/dev/mapper/$mapper" >/dev/null 2>&1; then
+        MAPPER_SQUASHFS_S_OK=1
+    elif ((stop_after_s)); then
+        return 0
+    fi
+    if sudo_n unsquashfs -ll "/dev/mapper/$mapper" >/dev/null 2>&1; then
+        MAPPER_SQUASHFS_LL_OK=1
+    fi
+    return 0
+}
+
 sha256_of_file() {
     local output hash
     if ! output="$(sha256sum -- "$1")"; then
@@ -356,14 +437,6 @@ verify_tar_archive_stream() {
         set -e
     fi
     ((ARCHIVE_TEST_GPG_STATUS == 0 && ARCHIVE_TEST_ZSTD_STATUS == 0))
-}
-
-existing_ancestor() {
-    local p="$1"
-    while [[ ! -e "$p" ]]; do
-        p="$(dirname "$p")"
-    done
-    printf '%s\n' "$p"
 }
 
 check_writable_dir() {
@@ -445,6 +518,16 @@ gpg_register_recipient() {
     fi
     GPG_RECIPIENTS+=("$fpr")
     return 0
+}
+
+# Fill the named array with --recipient arguments for all resolved recipients.
+gpg_recipient_args() {
+    local -n out_ref="$1"
+    local fpr
+    out_ref=()
+    for fpr in "${GPG_RECIPIENTS[@]}"; do
+        out_ref+=(--recipient "$fpr")
+    done
 }
 
 gpg_encryption_fpr() {
@@ -726,7 +809,7 @@ manifest_parse() {
                     die_preflight "Archive filename does not match gpg encryption mode on line ${line_no}: $file"
                 fi
             else
-                if [[ "$file" != *.tar.zst || "$file" == *.tar.zst.gpg ]]; then
+                if [[ "$file" != *.tar.zst ]]; then
                     die_preflight "Archive filename does not match none encryption mode on line ${line_no}: $file"
                 fi
             fi
@@ -737,7 +820,7 @@ manifest_parse() {
             if ((count != 0)); then
                 die_preflight "Plain repacked manifest must contain exactly one image entry (line ${line_no})"
             fi
-            if [[ "$file" != *.squashfs.img || "$file" == *.squashfs.luks.img ]]; then
+            if [[ "$file" != *.squashfs.img ]]; then
                 die_preflight "Image filename does not match none encryption mode on line ${line_no}: $file"
             fi
         else

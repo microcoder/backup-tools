@@ -45,11 +45,7 @@ cleanup_verify() {
     local rc=$?
     trap - EXIT INT TERM HUP
 
-    if ((LUKS_OPEN)) && [[ -n "$MAPPER_NAME" ]]; then
-        close_mapper "$MAPPER_NAME" || true
-        LUKS_OPEN=0
-        MAPPER_NAME=""
-    fi
+    cleanup_luks_mapper
     unset KEY_HEX BUNDLE_IMAGE_SIZE BUNDLE_IMAGE_SHA BUNDLE_LUKS_UUID 2>/dev/null || true
     exit "$rc"
 }
@@ -60,37 +56,7 @@ v_fail() {
 }
 
 parse_verify_args() {
-    local -a positional=()
-    while (($#)); do
-        case "$1" in
-            -h|--help)
-                verify_usage
-                exit 0
-                ;;
-            --)
-                shift
-                while (($#)); do
-                    positional+=("$1")
-                    shift
-                done
-                ;;
-            -*)
-                die_usage "Unknown option: $1 (use --help)"
-                ;;
-            *)
-                positional+=("$1")
-                shift
-                ;;
-        esac
-    done
-    if ((${#positional[@]} > 1)); then
-        die_usage "Too many arguments (use --help)"
-    fi
-    if ((${#positional[@]} == 1)); then
-        VERIFY_TARGET_DIR="${positional[0]}"
-    else
-        VERIFY_TARGET_DIR="$PWD"
-    fi
+    parse_optional_directory_arg verify_usage VERIFY_TARGET_DIR "$@"
 }
 
 verify_check_base_dependencies() {
@@ -152,23 +118,16 @@ verify_warn_permissions() {
 }
 
 verify_warn_residue() {
-    local -A seen=()
-    local path pattern
+    local path
     while IFS= read -r -d '' path; do
-        if [[ -z "${seen[$path]+x}" ]]; then
-            seen["$path"]=1
-            log_warn "Temporary residue found: $path"
-        fi
+        log_warn "Temporary residue found: $path"
     done < <(find "$VERIFY_TARGET_DIR" -mindepth 1 -maxdepth 1 \
         \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' \) \
         -print0 2>/dev/null)
 
     if [[ "$VERIFY_TARGET_DIR" != "$V_BACKUP_DIR" ]]; then
         while IFS= read -r -d '' path; do
-            if [[ -z "${seen[$path]+x}" ]]; then
-                seen["$path"]=1
-                log_warn "Temporary residue found: $path"
-            fi
+            log_warn "Temporary residue found: $path"
         done < <(find "$V_BACKUP_DIR" -mindepth 1 -maxdepth 1 \
             \( -name '*.part' -o -name '.tmp-*' -o -name '.manifest.*' \) \
             -print0 2>/dev/null)
@@ -295,21 +254,10 @@ verify_plain_image_artifact() {
 }
 
 verify_luks_artifacts() {
-    local i type image_file="" key_file="" header_file=""
-    local image_index=-1 key_index=-1 header_index=-1
-    for i in "${!V_ROW_TYPES[@]}"; do
-        type="${V_ROW_TYPES[$i]}"
-        case "$type" in
-            image) image_file="${V_ROW_FILES[$i]}"; image_index="$i" ;;
-            key) key_file="${V_ROW_FILES[$i]}"; key_index="$i" ;;
-            header) header_file="${V_ROW_FILES[$i]}"; header_index="$i" ;;
-        esac
-    done
-    if [[ -z "$image_file" || -z "$key_file" || -z "$header_file" ]] ||
-        ((image_index < 0 || key_index < 0 || header_index < 0)); then
-        return 0
-    fi
-
+    local image_index=0
+    local image_file="${V_ROW_FILES[$image_index]}"
+    local key_file="${V_ROW_FILES[1]}"
+    local header_file="${V_ROW_FILES[2]}"
     local image_path="${VERIFY_TARGET_DIR}/${image_file}"
     local key_path="${VERIFY_TARGET_DIR}/${key_file}"
     local header_path="${VERIFY_TARGET_DIR}/${header_file}"
@@ -408,11 +356,12 @@ verify_luks_artifacts() {
                 v_fail "Embedded LUKS2 header could not open the image; header backup was required: $header_file"
             fi
             content_ok=1
-            if ! sudo_n unsquashfs -s "/dev/mapper/$mapper" >/dev/null 2>&1; then
+            check_mapper_squashfs "$mapper"
+            if ((!MAPPER_SQUASHFS_S_OK)); then
                 v_fail "SquashFS verification inside LUKS2 image failed: $image_file"
                 content_ok=0
             fi
-            if ! sudo_n unsquashfs -ll "/dev/mapper/$mapper" >/dev/null 2>&1; then
+            if ((!MAPPER_SQUASHFS_LL_OK)); then
                 v_fail "SquashFS listing verification inside LUKS2 image failed: $image_file"
                 content_ok=0
             fi
@@ -433,10 +382,7 @@ verify_luks_artifacts() {
 
 cmd_verify() {
     V_FAILURES=0
-    trap cleanup_verify EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
+    install_cleanup_traps cleanup_verify
 
     parse_verify_args "$@"
     load_files_config

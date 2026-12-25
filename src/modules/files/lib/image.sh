@@ -28,11 +28,7 @@ cleanup_image() {
     local rc=$?
     trap - EXIT INT TERM HUP
 
-    if ((LUKS_OPEN)) && [[ -n "$MAPPER_NAME" ]]; then
-        close_mapper "$MAPPER_NAME" || true
-        LUKS_OPEN=0
-        MAPPER_NAME=""
-    fi
+    cleanup_luks_mapper
     if [[ -n "$CREATED_MOUNTPOINT" && -d "$CREATED_MOUNTPOINT" ]]; then
         remove_created_mountpoint_image "$CREATED_MOUNTPOINT"
         CREATED_MOUNTPOINT=""
@@ -78,76 +74,30 @@ Global options (before files):
 EOF
 }
 
-parse_image_single_arg() {
-    local action="$1"
-    shift
+parse_image_args() {
+    local action="$1" expected="$2"
+    shift 2
     local -a positional=()
-    while (($#)); do
-        case "$1" in
-            -h|--help)
-                image_usage
-                exit 0
-                ;;
-            --)
-                shift
-                while (($#)); do
-                    positional+=("$1")
-                    shift
-                done
-                ;;
-            -*)
-                die_usage "Unknown option: $1 (use --help)"
-                ;;
-            *)
-                positional+=("$1")
-                shift
-                ;;
-        esac
-    done
-    if ((${#positional[@]} != 1)); then
-        die_usage "files ${action} requires exactly one argument (use --help)"
-    fi
-    if [[ "$action" == "umount" ]]; then
-        UMOUNT_POINT="${positional[0]}"
+    parse_positional_args image_usage positional "$@"
+    if [[ "$expected" == "1" ]]; then
+        if ((${#positional[@]} != 1)); then
+            die_usage "files ${action} requires exactly one argument (use --help)"
+        fi
+        if [[ "$action" == "umount" ]]; then
+            UMOUNT_POINT="${positional[0]}"
+        else
+            IMAGE="${positional[0]}"
+        fi
     else
+        if ((${#positional[@]} != 2)); then
+            die_usage "files ${action} requires IMAGE and DEST/MOUNTPOINT arguments (use --help)"
+        fi
         IMAGE="${positional[0]}"
-    fi
-}
-
-parse_image_two_args() {
-    local action="$1"
-    shift
-    local -a positional=()
-    while (($#)); do
-        case "$1" in
-            -h|--help)
-                image_usage
-                exit 0
-                ;;
-            --)
-                shift
-                while (($#)); do
-                    positional+=("$1")
-                    shift
-                done
-                ;;
-            -*)
-                die_usage "Unknown option: $1 (use --help)"
-                ;;
-            *)
-                positional+=("$1")
-                shift
-                ;;
-        esac
-    done
-    if ((${#positional[@]} != 2)); then
-        die_usage "files ${action} requires IMAGE and DEST/MOUNTPOINT arguments (use --help)"
-    fi
-    IMAGE="${positional[0]}"
-    if [[ "$action" == "extract" ]]; then
-        DEST="${positional[1]}"
-    else
-        MOUNT_POINT="${positional[1]}"
+        if [[ "$action" == "extract" ]]; then
+            DEST="${positional[1]}"
+        else
+            MOUNT_POINT="${positional[1]}"
+        fi
     fi
 }
 
@@ -651,11 +601,8 @@ extract_image_path() {
 
 cmd_mount() {
     ACTION_FOR_IMAGE="mount"
-    trap cleanup_image EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
-    parse_image_two_args mount "$@"
+    install_cleanup_traps cleanup_image
+    parse_image_args mount 2 "$@"
     load_files_config
     DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     resolve_image_and_mode
@@ -665,11 +612,8 @@ cmd_mount() {
 
 cmd_umount() {
     ACTION_FOR_IMAGE="umount"
-    trap cleanup_image EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
-    parse_image_single_arg umount "$@"
+    install_cleanup_traps cleanup_image
+    parse_image_args umount 1 "$@"
     load_files_config
     DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     image_check_dependencies umount
@@ -678,11 +622,8 @@ cmd_umount() {
 
 cmd_list() {
     ACTION_FOR_IMAGE="list"
-    trap cleanup_image EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
-    parse_image_single_arg list "$@"
+    install_cleanup_traps cleanup_image
+    parse_image_args list 1 "$@"
     load_files_config
     DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     list_image_path
@@ -690,11 +631,8 @@ cmd_list() {
 
 cmd_extract() {
     ACTION_FOR_IMAGE="extract"
-    trap cleanup_image EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
-    parse_image_two_args extract "$@"
+    install_cleanup_traps cleanup_image
+    parse_image_args extract 2 "$@"
     load_files_config
     DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
     extract_image_path

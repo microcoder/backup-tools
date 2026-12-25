@@ -252,6 +252,33 @@ update_manifest() {
     return 0
 }
 
+create_tar_archive_stream() {
+    local include_file="$1" tmp_snar="$2" progress_fifo="$3" tar_err_log="$4"
+    sudo_n bash -c '
+        extra_opts=()
+        if [ -n "$6" ]; then
+            extra_opts=(--verbose "--index-file=$6")
+        fi
+        tar --create "${extra_opts[@]}" \
+            --ignore-failed-read \
+            --exclude-from="$1" \
+            --files-from="$2" \
+            --listed-incremental="$3" \
+            --xattrs --xattrs-include="*" --acls --sparse \
+            -f -
+        rc=$?
+        if [ "$rc" -eq 1 ]; then
+            rc=10
+        fi
+        if [ -e "$3" ]; then
+            chown "$4:$5" -- "$3" 2>/dev/null || true
+            chmod 600 -- "$3" 2>/dev/null || true
+        fi
+        exit "$rc"
+    ' bash "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
+        2>"$tar_err_log"
+}
+
 backup_files() {
     local files_dir="$BACKUP_DIR_FILES"
     local snar_file="${files_dir}/backup_files_${MNOW}.snar"
@@ -311,11 +338,8 @@ backup_files() {
 
     local progress_fifo="" tar_err_log="${work_dir}/tar.stderr"
     local -a recipient_args=()
-    local fpr
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        for fpr in "${GPG_RECIPIENTS[@]}"; do
-            recipient_args+=(--recipient "$fpr")
-        done
+        gpg_recipient_args recipient_args
     fi
 
     log_info "Creating ${archive_type} files backup: $final_archive"
@@ -332,29 +356,7 @@ backup_files() {
     # distinguished from sudo authentication failure (exit code 1).
     set +e
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        sudo_n bash -c '
-            extra_opts=()
-            if [ -n "$6" ]; then
-                extra_opts=(--verbose "--index-file=$6")
-            fi
-            tar --create "${extra_opts[@]}" \
-                --ignore-failed-read \
-                --exclude-from="$1" \
-                --files-from="$2" \
-                --listed-incremental="$3" \
-                --xattrs --xattrs-include="*" --acls --sparse \
-                -f -
-            rc=$?
-            if [ "$rc" -eq 1 ]; then
-                rc=10
-            fi
-            if [ -e "$3" ]; then
-                chown "$4:$5" -- "$3" 2>/dev/null || true
-                chmod 600 -- "$3" 2>/dev/null || true
-            fi
-            exit "$rc"
-        ' bash "$FILES_EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
-            2>"$tar_err_log" |
+        create_tar_archive_stream "$include_expanded" "$tmp_snar" "$progress_fifo" "$tar_err_log" |
             zstd --threads="$FILES_THREADS" "-${FILES_ZSTD_LEVEL}" |
             gpg --batch --yes --trust-model always \
                 --encrypt "${recipient_args[@]}" \
@@ -362,29 +364,7 @@ backup_files() {
                 --output "$part_archive"
         ps=("${PIPESTATUS[@]}")
     else
-        sudo_n bash -c '
-            extra_opts=()
-            if [ -n "$6" ]; then
-                extra_opts=(--verbose "--index-file=$6")
-            fi
-            tar --create "${extra_opts[@]}" \
-                --ignore-failed-read \
-                --exclude-from="$1" \
-                --files-from="$2" \
-                --listed-incremental="$3" \
-                --xattrs --xattrs-include="*" --acls --sparse \
-                -f -
-            rc=$?
-            if [ "$rc" -eq 1 ]; then
-                rc=10
-            fi
-            if [ -e "$3" ]; then
-                chown "$4:$5" -- "$3" 2>/dev/null || true
-                chmod 600 -- "$3" 2>/dev/null || true
-            fi
-            exit "$rc"
-        ' bash "$FILES_EXCLUDE_LIST" "$include_expanded" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
-            2>"$tar_err_log" |
+        create_tar_archive_stream "$include_expanded" "$tmp_snar" "$progress_fifo" "$tar_err_log" |
             zstd --threads="$FILES_THREADS" "-${FILES_ZSTD_LEVEL}" > "$part_archive"
         ps=("${PIPESTATUS[@]}")
     fi
@@ -515,10 +495,7 @@ cmd_create() {
     MNOW="${BACKUP_TOOLS_MONTH:-${DATETIME:0:7}}"
     BACKUP_DIR_FILES="${BACKUP_DIR}/${MNOW}/files"
 
-    trap cleanup_create EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
+    install_cleanup_traps cleanup_create
 
     validate_files
     check_create_dependencies

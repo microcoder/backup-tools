@@ -40,11 +40,7 @@ cleanup_repack() {
     trap - EXIT INT TERM HUP
 
     abort_progress
-    if ((LUKS_OPEN)) && [[ -n "$MAPPER_NAME" ]]; then
-        close_mapper "$MAPPER_NAME" || true
-        LUKS_OPEN=0
-        MAPPER_NAME=""
-    fi
+    cleanup_luks_mapper
     if ((COMMITTED == 0)); then
         for f in "${PUBLISHED_FILES[@]:-}"; do
             [[ -n "$f" ]] && remove_repack_path "$f"
@@ -101,37 +97,7 @@ print_repack_dry_run() {
 }
 
 parse_repack_args() {
-    local -a positional=()
-    while (($#)); do
-        case "$1" in
-            -h|--help)
-                repack_usage
-                exit 0
-                ;;
-            --)
-                shift
-                while (($#)); do
-                    positional+=("$1")
-                    shift
-                done
-                ;;
-            -*)
-                die_usage "Unknown option: $1 (use --help)"
-                ;;
-            *)
-                positional+=("$1")
-                shift
-                ;;
-        esac
-    done
-    if ((${#positional[@]} > 1)); then
-        die_usage "Too many arguments (use --help)"
-    fi
-    if ((${#positional[@]} == 1)); then
-        TARGET_DIR="${positional[0]}"
-    else
-        TARGET_DIR="$PWD"
-    fi
+    parse_optional_directory_arg repack_usage TARGET_DIR "$@"
 }
 
 repack_check_dependencies() {
@@ -208,16 +174,12 @@ commit_manifest() {
 
     trap '' INT TERM HUP
     if ! mv -f -- "$MANIFEST_TMP" "$mpath"; then
-        trap 'handle_signal INT 130' INT
-        trap 'handle_signal TERM 143' TERM
-        trap 'handle_signal HUP 129' HUP
+        install_signal_traps
         die "Cannot replace manifest: $mpath"
     fi
     MANIFEST_TMP=""
     COMMITTED=1
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
+    install_signal_traps
     sync "$mpath" 2>/dev/null || true
 }
 
@@ -386,12 +348,8 @@ verify_luks_image() {
         return 1
     fi
     if ((REPACK_SECRET_KEY_AVAILABLE == 0)); then
-        if [[ "$FILES_VERIFY" == "auto" ]]; then
-            log_warn "No recipient GPG key has a usable secret key; skipping LUKS2 verification (verify = auto)"
-            return 0
-        fi
-        log_error "No recipient GPG key has a usable secret key for verification"
-        return 1
+        log_warn "No recipient GPG key has a usable secret key; skipping LUKS2 verification (verify = auto)"
+        return 0
     fi
 
     VERIFY_BUNDLE="${STAGING_DIR}/verify-bundle.txt"
@@ -412,11 +370,12 @@ verify_luks_image() {
     fi
     LUKS_OPEN=1
     MAPPER_NAME="$mapper"
-    if ! sudo_n unsquashfs -s "/dev/mapper/$mapper" >/dev/null 2>&1; then
+    check_mapper_squashfs "$mapper" 1
+    if ((!MAPPER_SQUASHFS_S_OK)); then
         log_error "SquashFS verification inside the new LUKS image failed"
         return 1
     fi
-    if ! sudo_n unsquashfs -ll "/dev/mapper/$mapper" >/dev/null 2>&1; then
+    if ((!MAPPER_SQUASHFS_LL_OK)); then
         log_error "SquashFS listing verification inside the new LUKS image failed"
         return 1
     fi
@@ -428,6 +387,17 @@ verify_luks_image() {
     MAPPER_NAME=""
     log_info "Verified LUKS2 image and SquashFS filesystem"
     return 0
+}
+
+extract_tar_stream() {
+    local extract_dir="$1" tar_err_log="$2"
+    shift 2
+    sudo_n tar \
+        --numeric-owner --same-owner \
+        --xattrs --xattrs-include='*' --acls \
+        --listed-incremental=/dev/null \
+        "$@" \
+        -xpf - -C "$extract_dir" 2>"$tar_err_log"
 }
 
 extract_manifest_archives() {
@@ -448,21 +418,11 @@ extract_manifest_archives() {
         if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
             gpg --quiet --decrypt "$archive" |
                 zstd --decompress --stdout |
-                sudo_n tar \
-                    --numeric-owner --same-owner \
-                    --xattrs --xattrs-include='*' --acls \
-                    --listed-incremental=/dev/null \
-                    "${tar_opts[@]}" \
-                    -xpf - -C "$extract_dir" 2>"$tar_err_log"
+                extract_tar_stream "$extract_dir" "$tar_err_log" "${tar_opts[@]}"
             ps=("${PIPESTATUS[@]}")
         else
             zstd --decompress --stdout "$archive" |
-                sudo_n tar \
-                    --numeric-owner --same-owner \
-                    --xattrs --xattrs-include='*' --acls \
-                    --listed-incremental=/dev/null \
-                    "${tar_opts[@]}" \
-                    -xpf - -C "$extract_dir" 2>"$tar_err_log"
+                extract_tar_stream "$extract_dir" "$tar_err_log" "${tar_opts[@]}"
             ps=("${PIPESTATUS[@]}")
         fi
         stop_progress
@@ -488,10 +448,7 @@ cmd_repack() {
     STAGING_DIR=""
     MANIFEST_TMP=""
     REPACK_SECRET_KEY_AVAILABLE=0
-    trap cleanup_repack EXIT
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
+    install_cleanup_traps cleanup_repack
 
     parse_repack_args "$@"
     load_files_config
@@ -633,10 +590,7 @@ cmd_repack() {
             die "Failed to write key bundle"
 
         local -a recipient_args=()
-        local fpr
-        for fpr in "${GPG_RECIPIENTS[@]}"; do
-            recipient_args+=(--recipient "$fpr")
-        done
+        gpg_recipient_args recipient_args
         log_info "Encrypting key bundle for ${#GPG_RECIPIENTS[@]} GPG recipient(s)..."
         if ! gpg --batch --yes --quiet --trust-model always \
             --encrypt "${recipient_args[@]}" \

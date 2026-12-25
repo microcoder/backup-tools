@@ -333,7 +333,10 @@ the shared manifest writer helpers. Dependency checks share the
 `require_commands` helper with `cmd:package` specs, recipient normalization
 and resolved-fingerprint deduplication are shared by `check` and
 `resolve_gpg_keys`, and `repack` evaluates private recipient key availability
-once per run.
+once per run. CLI argument parsing, signal/cleanup traps, GPG recipient
+arguments, LUKS mapper cleanup, and mapped SquashFS checks are shared helpers
+in `common.sh`; repeated tar creation and extraction pipelines are wrapped in
+action-local helpers.
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,
