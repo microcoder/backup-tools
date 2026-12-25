@@ -15,6 +15,8 @@ CREATED_MOUNTPOINT=""
 MAPPER_NAME=""
 LUKS_OPEN=0
 HEADER_MODE="embedded"
+IMAGE_INTEGRITY_SIZE_MISMATCH=0
+IMAGE_INTEGRITY_SHA_MISMATCH=0
 
 remove_created_mountpoint_image() {
     local dir="$1"
@@ -280,27 +282,36 @@ read_key_bundle() {
 
 verify_image_integrity() {
     local image="$1" strict="${2:-0}"
-    local actual_size actual_sha
+    local actual_size="${3:-}" actual_sha="${4:-}"
     local mismatch=0 details=""
 
-    if ! actual_size="$(stat -c '%s' -- "$image")"; then
-        log_error "Cannot get image size: $image"
-        return 1
+    IMAGE_INTEGRITY_SIZE_MISMATCH=0
+    IMAGE_INTEGRITY_SHA_MISMATCH=0
+
+    if [[ -z "$actual_size" ]]; then
+        if ! actual_size="$(stat -c '%s' -- "$image")"; then
+            log_error "Cannot get image size: $image"
+            return 1
+        fi
     fi
     if [[ "$actual_size" != "$BUNDLE_IMAGE_SIZE" ]]; then
         mismatch=1
+        IMAGE_INTEGRITY_SIZE_MISMATCH=1
         details="size mismatch (bundle=${BUNDLE_IMAGE_SIZE}, actual=${actual_size})"
     fi
 
-    if ! actual_sha="$(sha256sum -- "$image")"; then
-        log_error "Cannot compute SHA-256 of image: $image"
-        return 1
+    if [[ -z "$actual_sha" ]]; then
+        if ! actual_sha="$(sha256_of_file "$image")"; then
+            log_error "Cannot compute SHA-256 of image: $image"
+            return 1
+        fi
     fi
-    actual_sha="${actual_sha%% *}"
-    if [[ "${actual_sha,,}" != "$BUNDLE_IMAGE_SHA" ]]; then
+    actual_sha="${actual_sha,,}"
+    if [[ "$actual_sha" != "$BUNDLE_IMAGE_SHA" ]]; then
         mismatch=1
+        IMAGE_INTEGRITY_SHA_MISMATCH=1
         [[ -n "$details" ]] && details+="; "
-        details+="SHA-256 mismatch (bundle=${BUNDLE_IMAGE_SHA}, actual=${actual_sha,,})"
+        details+="SHA-256 mismatch (bundle=${BUNDLE_IMAGE_SHA}, actual=${actual_sha})"
     fi
 
     if ((mismatch)); then

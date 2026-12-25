@@ -10,6 +10,10 @@ V_ROW_FILES=()
 V_ROW_CREATED=()
 V_ROW_SIZES=()
 V_ROW_SHAS=()
+V_ROW_ACTUAL_SIZES=()
+V_ROW_ACTUAL_SHAS=()
+V_ROW_SIZE_MISMATCH=()
+V_ROW_SHA_MISMATCH=()
 V_FAILURES=0
 
 verify_usage() {
@@ -131,6 +135,10 @@ parse_verify_manifest() {
     V_ROW_CREATED=("${MANIFEST_CREATED[@]}")
     V_ROW_SIZES=("${MANIFEST_SIZES[@]}")
     V_ROW_SHAS=("${MANIFEST_SHAS[@]}")
+    V_ROW_ACTUAL_SIZES=()
+    V_ROW_ACTUAL_SHAS=()
+    V_ROW_SIZE_MISMATCH=()
+    V_ROW_SHA_MISMATCH=()
 }
 
 verify_warn_permissions() {
@@ -223,8 +231,12 @@ verify_manifest_files() {
         actual_size="$(stat -c '%s' -- "$path" 2>/dev/null || true)"
         if [[ ! "$actual_size" =~ ^[0-9]+$ ]]; then
             v_fail "Cannot get size: $path"
-        elif [[ "$actual_size" != "${V_ROW_SIZES[$i]}" ]]; then
-            v_fail "Size mismatch for $file (manifest=${V_ROW_SIZES[$i]}, actual=${actual_size})"
+        else
+            V_ROW_ACTUAL_SIZES[$i]="$actual_size"
+            if [[ "$actual_size" != "${V_ROW_SIZES[$i]}" ]]; then
+                V_ROW_SIZE_MISMATCH[$i]=1
+                v_fail "Size mismatch for $file (manifest=${V_ROW_SIZES[$i]}, actual=${actual_size})"
+            fi
         fi
 
         log_info "Verifying $file ..."
@@ -232,7 +244,10 @@ verify_manifest_files() {
             v_fail "Cannot compute sha256: $path"
             continue
         fi
-        if [[ "${actual_sha,,}" != "${V_ROW_SHAS[$i],,}" ]]; then
+        actual_sha="${actual_sha,,}"
+        V_ROW_ACTUAL_SHAS[$i]="$actual_sha"
+        if [[ "$actual_sha" != "${V_ROW_SHAS[$i],,}" ]]; then
+            V_ROW_SHA_MISMATCH[$i]=1
             v_fail "SHA-256 mismatch for $file (manifest=${V_ROW_SHAS[$i]}, actual=${actual_sha})"
         fi
     done
@@ -299,7 +314,8 @@ verify_luks_artifacts() {
     local key_path="${VERIFY_TARGET_DIR}/${key_file}"
     local header_path="${VERIFY_TARGET_DIR}/${header_file}"
     local key_ok=0 image_exists=0 header_exists=0 embedded_header_failed=0
-    local header_mode_before header_uuid mapper content_ok
+    local header_mode_before header_uuid mapper content_ok integrity_any
+    local bundle_size_mismatch=0 bundle_sha_mismatch=0
 
     BUNDLE_IMAGE_SIZE=""
     BUNDLE_IMAGE_SHA=""
@@ -314,21 +330,53 @@ verify_luks_artifacts() {
     if [[ -f "$key_path" && -r "$key_path" ]]; then
         if read_key_bundle "$key_path" "$image_file"; then
             key_ok=1
+            # Keep the bundle-vs-manifest diagnostic; the per-field failure
+            # count is handled by the manifest and image integrity checks.
             if [[ "$BUNDLE_IMAGE_SIZE" != "${V_ROW_SIZES[$image_index]}" ]]; then
-                v_fail "Key bundle image size does not match manifest for $image_file (bundle=${BUNDLE_IMAGE_SIZE}, manifest=${V_ROW_SIZES[$image_index]})"
+                bundle_size_mismatch=1
+                log_error "Key bundle image size does not match manifest for $image_file (bundle=${BUNDLE_IMAGE_SIZE}, manifest=${V_ROW_SIZES[$image_index]})"
             fi
             if [[ "$BUNDLE_IMAGE_SHA" != "${V_ROW_SHAS[$image_index],,}" ]]; then
-                v_fail "Key bundle image SHA-256 does not match manifest for $image_file (bundle=${BUNDLE_IMAGE_SHA}, manifest=${V_ROW_SHAS[$image_index],,})"
+                bundle_sha_mismatch=1
+                log_error "Key bundle image SHA-256 does not match manifest for $image_file (bundle=${BUNDLE_IMAGE_SHA}, manifest=${V_ROW_SHAS[$image_index],,})"
             fi
         else
             V_FAILURES=$((V_FAILURES + 1))
         fi
     fi
 
-    if ((image_exists && key_ok)); then
-        if ! verify_image_integrity "$image_path" 1; then
+    if ((image_exists && key_ok)) &&
+        [[ -n "${V_ROW_ACTUAL_SIZES[$image_index]:-}" && -n "${V_ROW_ACTUAL_SHAS[$image_index]:-}" ]]; then
+        if ! verify_image_integrity "$image_path" 1 \
+            "${V_ROW_ACTUAL_SIZES[$image_index]}" "${V_ROW_ACTUAL_SHAS[$image_index]}"; then
+            integrity_any=0
+            if ((IMAGE_INTEGRITY_SIZE_MISMATCH)); then
+                integrity_any=1
+                if [[ -z "${V_ROW_SIZE_MISMATCH[$image_index]:-}" ]]; then
+                    V_FAILURES=$((V_FAILURES + 1))
+                fi
+            fi
+            if ((IMAGE_INTEGRITY_SHA_MISMATCH)); then
+                integrity_any=1
+                if [[ -z "${V_ROW_SHA_MISMATCH[$image_index]:-}" ]]; then
+                    V_FAILURES=$((V_FAILURES + 1))
+                fi
+            fi
+            if ((!integrity_any)); then
+                V_FAILURES=$((V_FAILURES + 1))
+            fi
+        fi
+    else
+        # Without actual image values the integrity comparison cannot attribute
+        # the bundle mismatch to a manifest row, so count it here.
+        if ((bundle_size_mismatch)); then
             V_FAILURES=$((V_FAILURES + 1))
         fi
+        if ((bundle_sha_mismatch)); then
+            V_FAILURES=$((V_FAILURES + 1))
+        fi
+    fi
+    if ((image_exists && key_ok)); then
         if ! check_image_header "$image_path" 1; then
             embedded_header_failed=1
             V_FAILURES=$((V_FAILURES + 1))

@@ -579,9 +579,12 @@ from `manifest.txt` rather than the configured `encryption`. It validates
 manifest structure (missing manifests and structural errors exit `2`) and each
 listed file's presence, size, and SHA-256; tar streams are checked with
 `zstd --test` and, in `gpg` mode, GPG decryption. Plain images use
-`unsquashfs -s`/`-ll`; `gpg` images validate the key bundle, LUKS2 UUID and
-header backup, open read-only, and verify SquashFS. Plain mode never invokes
-`gpg` or `cryptsetup`. Overly open permissions and temporary leftovers are
+`unsquashfs -s`/`-ll`; `gpg` images validate the key bundle, reuse the image
+size/SHA-256 computed for the manifest check, report manifest and bundle
+mismatch diagnostics without double-counting a field mismatch, validate the
+LUKS2 UUID and header backup, open read-only, and verify SquashFS. Plain
+mode never invokes `gpg` or `cryptsetup`. Overly open permissions and
+temporary leftovers are
 warnings. In `gpg` mode a usable private key is a preflight requirement;
 integrity/decryption failures exit `1`, while `--dry-run` reports the plan
 without sudo, GPG, or `cryptsetup` calls.

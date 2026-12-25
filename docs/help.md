@@ -732,8 +732,10 @@ the recorded size, and matches the recorded SHA-256.
   SquashFS image.
 - `gpg` repacked image: the key bundle is decrypted and validated (all seven
   fields, `format`, `created`, image name, size/SHA-256/UUID/key formats);
-  bundle image size/SHA-256 and the embedded or backup LUKS2 UUID are compared
-  strictly; the header backup is checked with `luksUUID` and
+  the image size/SHA-256 computed for the manifest check is reused for bundle
+  integrity checking, and both manifest and bundle diagnostics are reported
+  without counting one field mismatch twice; the embedded or backup LUKS2 UUID
+  is compared strictly; the header backup is checked with `luksUUID` and
   `cryptsetup open --test-passphrase`; the image is opened read-only using the
   embedded header or, if damaged, the header backup, and validated with
   `unsquashfs -s` and `-ll`. LUKS mappers are closed on success, failure, or

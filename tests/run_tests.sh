@@ -5063,7 +5063,7 @@ test_files_dry_run_create_without_sudo() {
 test_files_verify_tar() {
     local out rc mnow files_dir D manifest full inc snapshot
     local gpg_marker cryptsetup_marker stubs_ready tamper_dir tamper_full
-    local new_size new_sha full_name inc_name pub_home
+    local new_size new_sha full_name inc_name pub_home awk_marker
     init_case t_verify_cli
     out="$T/out"
 
@@ -5172,6 +5172,20 @@ EOF
     assert_eq "$snapshot" "$(find "$files_dir" -maxdepth 1 -printf '%f\t%m\t%s\t%T@\n' | sort)" \
         "verify plain tar does not modify files"
     assert_no_residue "$TEST_BACKUP_DIR" "verify plain tar leaves no staging residue"
+
+    awk_marker="$T/awk-called"
+    cat > "$T/bin/awk" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$awk_marker"
+exit 99
+EOF
+    chmod +x "$T/bin/awk"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    rm -f -- "$T/bin/awk"
+    assert_status 0 "$rc" "verify computes checksums without invoking awk"
+    assert_file_missing "$awk_marker" "verify sha256 helper does not call awk"
 
     # The manifest mode wins over a mismatched configuration and still avoids
     # invoking GPG/cryptsetup for plain data.
@@ -5440,6 +5454,7 @@ test_files_verify_images() {
     local out rc mnow files_dir D manifest image key header snapshot
     local gpg_marker cryptsetup_marker full_name image_name key_name header_name
     local tamper_dir tamper_image new_size new_sha pub_home marker
+    local sha_log actual_image_sha actual_image_size fake_sha fake_size
     init_case t_verify_img_plain
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -5562,6 +5577,114 @@ EOF
         "verify gpg image does not modify files"
     assert_no_residue "$TEST_BACKUP_DIR" "verify gpg image leaves no residue"
     assert_no_mapper "$FAKE_MAPPER_DIR" "verify gpg image closes LUKS mapper"
+
+    # The image is hashed once and the saved digest is reused for bundle checks.
+    sha_log="$T/sha-image-calls.log"
+    : > "$sha_log"
+    cat > "$T/bin/sha256sum" <<EOF
+#!/usr/bin/env bash
+last=""
+for arg in "\$@"; do last="\$arg"; done
+if [[ "\$last" == "$image" ]]; then
+    printf '%s\n' "\$*" >> "$sha_log"
+fi
+exec "$REAL_SHA256SUM" "\$@"
+EOF
+    chmod +x "$T/bin/sha256sum"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$files_dir"
+    rc=$?
+    rm -f -- "$T/bin/sha256sum"
+    assert_status 0 "$rc" "verify gpg image with sha256 tracking succeeds"
+    assert_eq 1 "$(wc -l < "$sha_log")" "verify hashes LUKS image once"
+
+    # A key bundle image digest mismatch is reported and counted once.
+    mkdir -p "$TEST_BACKUP_DIR/badbundle"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badbundle/files"
+    tamper_dir="$TEST_BACKUP_DIR/badbundle/files"
+    gpg --quiet --decrypt "$tamper_dir/$key_name" > "$T/bundle-bad"
+    actual_image_sha="$(sha256sum -- "$tamper_dir/$image_name" | awk '{print $1}')"
+    if [[ "$actual_image_sha" == "$(printf '%064d' 0)" ]]; then
+        fake_sha="$(printf '%064d' 1)"
+    else
+        fake_sha="$(printf '%064d' 0)"
+    fi
+    sed -i "s/^image_sha256=.*/image_sha256=$fake_sha/" "$T/bundle-bad"
+    gpg --batch --yes --trust-model always --quiet \
+        --encrypt --recipient "$GPG_UID" --compress-algo=none \
+        --output "$tamper_dir/$key_name.new" < "$T/bundle-bad"
+    mv -f -- "$tamper_dir/$key_name.new" "$tamper_dir/$key_name"
+    new_size="$(stat -c '%s' -- "$tamper_dir/$key_name")"
+    new_sha="$(sha256sum -- "$tamper_dir/$key_name" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$key_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="key" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f -- "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects bundle image hash mismatch"
+    assert_contains "$out" \
+        "Key bundle image SHA-256 does not match manifest for $image_name (bundle=$fake_sha, manifest=$actual_image_sha)" \
+        "verify keeps bundle-versus-manifest diagnostic"
+    assert_contains "$out" \
+        "Image integrity check failed: SHA-256 mismatch (bundle=$fake_sha, actual=$actual_image_sha)" \
+        "verify reports bundle image hash mismatch"
+    assert_contains "$out" "Files backup verification failed: 1 error(s)" \
+        "verify counts bundle image hash mismatch once"
+
+    # A changed image with a stale manifest reports both diagnostics but one error.
+    mkdir -p "$TEST_BACKUP_DIR/badimage"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badimage/files"
+    tamper_dir="$TEST_BACKUP_DIR/badimage/files"
+    tamper_image="$tamper_dir/$image_name"
+    new_size="$(stat -c '%s' -- "$tamper_image")"
+    printf 'X' | dd of="$tamper_image" bs=1 seek=$((new_size - 1)) conv=notrunc status=none
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects changed image with stale manifest"
+    assert_contains "$out" "SHA-256 mismatch for $image_name (manifest=" \
+        "verify reports image mismatch against manifest"
+    assert_contains "$out" "Image integrity check failed: SHA-256 mismatch (bundle=" \
+        "verify reports image mismatch against key bundle"
+    assert_contains "$out" "Files backup verification failed: 1 error(s)" \
+        "verify does not count one image hash mismatch twice"
+
+    # A key bundle image size mismatch is reported and counted once.
+    mkdir -p "$TEST_BACKUP_DIR/badsizebundle"
+    cp -a "$files_dir" "$TEST_BACKUP_DIR/badsizebundle/files"
+    tamper_dir="$TEST_BACKUP_DIR/badsizebundle/files"
+    gpg --quiet --decrypt "$tamper_dir/$key_name" > "$T/bundle-badsize"
+    actual_image_size="$(stat -c '%s' -- "$tamper_dir/$image_name")"
+    if [[ "$actual_image_size" == "1" ]]; then
+        fake_size=2
+    else
+        fake_size=1
+    fi
+    sed -i "s/^image_size=.*/image_size=$fake_size/" "$T/bundle-badsize"
+    gpg --batch --yes --trust-model always --quiet \
+        --encrypt --recipient "$GPG_UID" --compress-algo=none \
+        --output "$tamper_dir/$key_name.new" < "$T/bundle-badsize"
+    mv -f -- "$tamper_dir/$key_name.new" "$tamper_dir/$key_name"
+    new_size="$(stat -c '%s' -- "$tamper_dir/$key_name")"
+    new_sha="$(sha256sum -- "$tamper_dir/$key_name" | awk '{print $1}')"
+    awk -F '\t' -v OFS='\t' -v name="$key_name" -v size="$new_size" -v sha="$new_sha" \
+        '$1=="key" && $2==name {$4=size; $5=sha} {print}' \
+        "$tamper_dir/manifest.txt" > "$tamper_dir/manifest.txt.tmp"
+    mv -f -- "$tamper_dir/manifest.txt.tmp" "$tamper_dir/manifest.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files "$out" verify "$tamper_dir"
+    rc=$?
+    assert_status 1 "$rc" "verify rejects bundle image size mismatch"
+    assert_contains "$out" \
+        "Key bundle image size does not match manifest for $image_name (bundle=$fake_size, manifest=$actual_image_size)" \
+        "verify keeps bundle size diagnostic"
+    assert_contains "$out" \
+        "Image integrity check failed: size mismatch (bundle=$fake_size, actual=$actual_image_size)" \
+        "verify reports bundle image size mismatch"
+    assert_contains "$out" "Files backup verification failed: 1 error(s)" \
+        "verify counts bundle image size mismatch once"
 
     : > "$TEST_SUDO_LOG"
     : > "$FAKE_CRYPTSETUP_LOG"

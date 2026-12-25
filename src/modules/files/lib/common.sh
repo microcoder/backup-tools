@@ -322,7 +322,13 @@ close_mapper() {
 }
 
 sha256_of_file() {
-    sha256sum -- "$1" | awk '{print $1}'
+    local output hash
+    if ! output="$(sha256sum -- "$1")"; then
+        return 1
+    fi
+    hash="${output%%[[:space:]]*}"
+    [[ "$hash" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
+    printf '%s\n' "${hash,,}"
 }
 
 # Verify a tar/zstd archive stream. In gpg mode the archive is decrypted and
