@@ -1,8 +1,8 @@
-# backup-tools 0.8 architecture
+# backup-tools 0.9 architecture
 
 **English** | [Русский](architecture.ru.md)
 
-This document describes the current architecture of `backup-tools` 0.8. For
+This document describes the current architecture of `backup-tools` 0.9. For
 CLI usage, encryption workflows, and recovery procedures see
 [help.md](help.md). For coding conventions see
 [coding-style.md](coding-style.md).
@@ -149,7 +149,7 @@ A module class declares:
 class FilesModule(BackupModule):
 
     id = "files"
-    version = "0.8.0"
+    version = "0.9.0"
     api_version = 1
     description = "File-level system backup"
 ```

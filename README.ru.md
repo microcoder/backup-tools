@@ -71,7 +71,7 @@ GPG key bundle либо в обычный SquashFS-образ.
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U backup-tools-0.8.0-1-any.pkg.tar.zst
+sudo pacman -U backup-tools-0.9.0-1-any.pkg.tar.zst
 ```
 
 Установленный пакет содержит:

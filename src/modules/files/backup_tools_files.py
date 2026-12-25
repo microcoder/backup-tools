@@ -109,7 +109,7 @@ def _flatten_config_value(value: Any) -> str:
 
 class FilesModule(BackupModule):
     id = "files"
-    version = "0.8.0"
+    version = "0.9.0"
     description = "File-level system backup"
 
     def __init__(self, context: ModuleContext) -> None:

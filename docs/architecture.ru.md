@@ -1,8 +1,8 @@
-# Архитектура backup-tools 0.8
+# Архитектура backup-tools 0.9
 
 [English](architecture.md) | **Русский**
 
-Этот документ описывает текущую архитектуру `backup-tools` 0.8. Инструкции
+Этот документ описывает текущую архитектуру `backup-tools` 0.9. Инструкции
 по CLI, шифрованию и восстановлению см. в [help.ru.md](help.ru.md). Правила
 написания кода см. в [coding-style.md](coding-style.md).
 
@@ -155,7 +155,7 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 class FilesModule(BackupModule):
 
     id = "files"
-    version = "0.8.0"
+    version = "0.9.0"
     api_version = 1
     description = "File-level system backup"
 ```

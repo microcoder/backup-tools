@@ -1,10 +1,10 @@
 # Maintainer: Vladimir Demenev <vademenev@gmail.com>
 #
 # Local development PKGBUILD. Replace the git source below with the GitHub
-# release archive URL after the public repository and the v0.8.0 tag exist.
+# release archive URL after the public repository and the v0.9.0 tag exist.
 
 pkgname=backup-tools
-pkgver=0.8.0
+pkgver=0.9.0
 pkgrel=1
 pkgdesc="Modular backup tool for files and Incus with SquashFS/LUKS2 repacking"
 arch=('any')

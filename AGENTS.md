@@ -24,7 +24,7 @@ Read the relevant human docs before changing behavior:
 
 ## Project overview
 
-`backup-tools` 0.8.0 is a modular backup CLI for Linux/Arch and Incus:
+`backup-tools` 0.9.0 is a modular backup CLI for Linux/Arch and Incus:
 
 - Python 3.11+ standard-library core with a Python plugin API (`backup_tools`).
 - Official modules:

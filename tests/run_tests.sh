@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Integration tests for the modular backup-tools 0.8 core and official modules.
+# Integration tests for the modular backup-tools 0.9 core and official modules.
 # All backup data is written to temporary directories; external commands that
 # would need real privileges or services (sudo, incus, mount) are replaced
 # with local stubs.  GnuPG, tar, zstd, cryptsetup and squashfs-tools are real.
@@ -15,7 +15,7 @@ HELP_EN="$DOCS_DIR/help.md"
 HELP_RU="$DOCS_DIR/help.ru.md"
 CLI="$SRC_DIR/backup-tools"
 MODULES_DIR="$SRC_DIR/modules"
-PROJECT_VERSION="0.8.0"
+PROJECT_VERSION="0.9.0"
 
 GPG_UID='Backup Key <backup@localhost>'
 GPG_UID_2='Recovery Key <recovery@localhost>'
@@ -1043,15 +1043,15 @@ test_core_cli_help_config() {
     "$CLI" --version >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "backup-tools --version exits 0"
-    assert_eq "backup-tools $PROJECT_VERSION" "$(cat "$out")" "--version prints 0.8.0"
+    assert_eq "backup-tools $PROJECT_VERSION" "$(cat "$out")" "--version prints 0.9.0"
     "$CLI" -v >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "backup-tools -v exits 0"
-    assert_eq "backup-tools $PROJECT_VERSION" "$(cat "$out")" "-v prints 0.8.0"
+    assert_eq "backup-tools $PROJECT_VERSION" "$(cat "$out")" "-v prints 0.9.0"
     "$CLI" version >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "backup-tools version exits 0"
-    assert_eq "backup-tools $PROJECT_VERSION" "$(cat "$out")" "version prints 0.8.0"
+    assert_eq "backup-tools $PROJECT_VERSION" "$(cat "$out")" "version prints 0.9.0"
     "$CLI" version extra >"$out" 2>&1
     rc=$?
     assert_status 2 "$rc" "version rejects arguments"
@@ -1713,7 +1713,7 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class BadApi(BackupModule):
     id = "badapi"
-    version = "0.8.0"
+    version = "0.9.0"
     api_version = 2
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
@@ -1723,7 +1723,7 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class Reserved(BackupModule):
     id = "doctor"
-    version = "0.8.0"
+    version = "0.9.0"
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
@@ -1732,7 +1732,7 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class ReservedCheck(BackupModule):
     id = "check"
-    version = "0.8.0"
+    version = "0.9.0"
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
@@ -1740,14 +1740,14 @@ PY
 from backup_tools.api import BackupModule
 class NoActions(BackupModule):
     id = "noactions"
-    version = "0.8.0"
+    version = "0.9.0"
 PY
     cat > "$badroot/kwargs.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class BadKwargs(BackupModule):
     id = "kwargs"
-    version = "0.8.0"
+    version = "0.9.0"
     @action()
     def check(
         self, args: Sequence[str], **kwargs: object) -> ModuleResult:
@@ -1759,7 +1759,7 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class DupA(BackupModule):
     id = "same"
-    version = "0.8.0"
+    version = "0.9.0"
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
@@ -1768,7 +1768,7 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class DupB(BackupModule):
     id = "same"
-    version = "0.8.0"
+    version = "0.9.0"
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
@@ -1808,7 +1808,7 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class NoCheck(BackupModule):
     id = "nocheck"
-    version = "0.8.0"
+    version = "0.9.0"
     @action()
     def create(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
@@ -1850,12 +1850,12 @@ from backup_tools.runner import invoke_module
 
 class Base(BackupModule):
     id = "base"
-    version = "0.8.0"
+    version = "0.9.0"
 
 
 class Good(Base):
     id = "good"
-    version = "0.8.0"
+    version = "0.9.0"
 
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult:
@@ -1875,7 +1875,7 @@ class Good(Base):
 
 class Inherited(Good):
     id = "inherited"
-    version = "0.8.0"
+    version = "0.9.0"
 
 
 assert Good.actions == ("check", "make-it", "multi-word"), Good.actions
@@ -6596,7 +6596,7 @@ def _create(module: BackupModule, args: Sequence[str], full: bool) -> ModuleResu
 
 class ProbeModule(BackupModule):
     id = MODULE_ID
-    version = "0.8.0"
+    version = "0.9.0"
     description = "Probe module $id"
 
     @action()
@@ -7043,7 +7043,7 @@ test_packaging_docs_and_clean_tree() {
         assert_file_missing "$SRC_DIR/$old" "old or personal source file removed: $old"
     done
 
-    assert_contains "$pkg" "pkgver=0.8.0" "PKGBUILD version is 0.8.0"
+    assert_contains "$pkg" "pkgver=0.9.0" "PKGBUILD version is 0.9.0"
     for pattern in \
         "'python'" \
         "'incus: create and export Incus backups'" \
