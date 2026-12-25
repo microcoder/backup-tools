@@ -134,9 +134,12 @@ gpg_recipients = [
 # gpg_home = "/path/to/gnupg"   # optional GNUPGHOME keyring
 ```
 
-`gpg_recipients` accepts UIDs, key IDs, or full fingerprints. The public keys
-of all recipients are needed for encryption. Duplicate resolved keys are
-skipped with a warning. If the single configured recipient is the built-in
+`gpg_recipients` accepts UIDs, key IDs, or full fingerprints. Surrounding
+whitespace is trimmed and blank entries are ignored; an empty or
+whitespace-only list is an error in `gpg` mode for `create`, `repack`, and
+`backup-tools check files`. The public keys of all recipients are needed for
+encryption. Duplicate resolved keys are skipped with a warning. If the single
+configured recipient is the built-in
 placeholder `Backup Key <backup@localhost>` and the key is missing,
 interactive `create` offers to generate it; other missing keys are an error.
 
@@ -191,9 +194,11 @@ rather than the configured `encryption` value (see
 
 `backup-tools check files` runs the module's `check` action and verifies
 dependencies, include/exclude lists, configured recipients, and the keyring.
-With `verify = "never"` in `gpg` mode it passes without a private key and warns
-that verification and encrypted image access are unavailable. With
-`verify = "always"` a missing private key is an error.
+Dependency checks cover the commands actually used by the module, and
+recipients use the same whitespace normalization and duplicate handling as
+`create` and `repack`. With `verify = "never"` in `gpg` mode it passes without
+a private key and warns that verification and encrypted image access are
+unavailable. With `verify = "always"` a missing private key is an error.
 
 ### Private-key keyring
 

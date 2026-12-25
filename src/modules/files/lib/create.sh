@@ -106,25 +106,20 @@ validate_files() {
 }
 
 check_create_dependencies() {
-    local entry cmd pkg
     local -a checks=(
-        "date coreutils" "realpath coreutils" "mktemp coreutils" "mkfifo coreutils"
-        "cp coreutils" "mv coreutils" "rm coreutils" "chmod coreutils"
-        "mkdir coreutils" "sync coreutils" "stat coreutils" "sha256sum coreutils"
-        "df coreutils" "dirname coreutils" "basename coreutils" "id coreutils"
-        "awk gawk" "tar tar" "zstd zstd" "bash bash"
+        date:coreutils realpath:coreutils mktemp:coreutils mkfifo:coreutils
+        cp:coreutils mv:coreutils rm:coreutils chmod:coreutils chown:coreutils
+        mkdir:coreutils sync:coreutils stat:coreutils sha256sum:coreutils
+        dirname:coreutils basename:coreutils id:coreutils cat:coreutils
+        awk:gawk tar:tar zstd:zstd bash:bash
     )
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        checks+=("gpg gnupg")
+        checks+=(gpg:gnupg)
     fi
     if ((!DRY_RUN)) && needs_sudo; then
-        checks+=("sudo sudo")
+        checks+=(sudo:sudo)
     fi
-    for entry in "${checks[@]}"; do
-        cmd="${entry%% *}"
-        pkg="${entry#* }"
-        require_command "$cmd" "$pkg"
-    done
+    require_commands "${checks[@]}" || exit 2
 }
 
 check_files_chain_state() {

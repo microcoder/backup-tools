@@ -18,6 +18,7 @@ MANIFEST_FILES=()
 MANIFEST_SIZES=()
 MANIFEST_SHAS=()
 REPACK_VERIFIED="false"
+REPACK_SECRET_KEY_AVAILABLE=0
 
 remove_repack_path() {
     local path="$1"
@@ -134,24 +135,22 @@ parse_repack_args() {
 }
 
 repack_check_dependencies() {
-    local cmd
-    for cmd in date realpath mktemp mkfifo cp mv rm chmod chown mkdir sync stat sha256sum truncate dd od tr cmp find awk; do
-        require_command "$cmd" coreutils
-    done
-    require_command awk gawk
-    require_command find findutils
-    require_command tar tar
-    require_command zstd zstd
-    require_command mksquashfs squashfs-tools
-    require_command unsquashfs squashfs-tools
-    require_command bash bash
+    local -a checks=(
+        date:coreutils realpath:coreutils mktemp:coreutils mkfifo:coreutils
+        cp:coreutils mv:coreutils rm:coreutils chmod:coreutils chown:coreutils
+        mkdir:coreutils sync:coreutils stat:coreutils sha256sum:coreutils
+        id:coreutils cat:coreutils truncate:coreutils dd:coreutils od:coreutils
+        tr:coreutils cmp:coreutils
+        awk:gawk find:findutils tar:tar zstd:zstd
+        mksquashfs:squashfs-tools unsquashfs:squashfs-tools bash:bash
+    )
     if ((!DRY_RUN)) && needs_sudo; then
-        require_command sudo sudo
+        checks+=(sudo:sudo)
     fi
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        require_command gpg gnupg
-        require_command cryptsetup cryptsetup
+        checks+=(gpg:gnupg cryptsetup:cryptsetup)
     fi
+    require_commands "${checks[@]}" || exit 2
 }
 
 load_and_verify_manifest() {
@@ -382,11 +381,11 @@ verify_luks_image() {
         return 0
     fi
 
-    if [[ "$FILES_VERIFY" == "always" ]] && ! gpg_secret_recipient_available; then
+    if [[ "$FILES_VERIFY" == "always" ]] && ((REPACK_SECRET_KEY_AVAILABLE == 0)); then
         log_error "No recipient GPG key has a usable secret key (verify = always requires one)"
         return 1
     fi
-    if ! gpg_secret_recipient_available; then
+    if ((REPACK_SECRET_KEY_AVAILABLE == 0)); then
         if [[ "$FILES_VERIFY" == "auto" ]]; then
             log_warn "No recipient GPG key has a usable secret key; skipping LUKS2 verification (verify = auto)"
             return 0
@@ -488,6 +487,7 @@ extract_manifest_archives() {
 cmd_repack() {
     STAGING_DIR=""
     MANIFEST_TMP=""
+    REPACK_SECRET_KEY_AVAILABLE=0
     trap cleanup_repack EXIT
     trap 'handle_signal INT 130' INT
     trap 'handle_signal TERM 143' TERM
@@ -517,17 +517,7 @@ cmd_repack() {
 
     if ((DRY_RUN)); then
         if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-            local ref trimmed has_recipient=0
-            for ref in "${GPG_CONFIG_REFS[@]:-}"; do
-                trimmed="$ref"
-                trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
-                trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-                if [[ -n "$trimmed" ]]; then
-                    has_recipient=1
-                    break
-                fi
-            done
-            ((has_recipient)) ||
+            gpg_normalize_recipient_refs ||
                 die_preflight "No GPG recipient keys configured (set modules.files.gpg_recipients in backup.toml)"
         fi
         load_and_verify_manifest 0
@@ -537,7 +527,9 @@ cmd_repack() {
 
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
         resolve_gpg_keys 0
-        if ! gpg_secret_recipient_available; then
+        if gpg_secret_recipient_available; then
+            REPACK_SECRET_KEY_AVAILABLE=1
+        else
             die_preflight "No recipient GPG key has a usable secret key to decrypt the source archives (import the private key in gpg_home/keyring)"
         fi
     fi

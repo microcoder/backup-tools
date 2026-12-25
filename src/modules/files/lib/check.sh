@@ -7,29 +7,24 @@ cmd_check() {
     load_files_config
 
     local failures=0
-    local cmd pkg
     local -a checks=(
-        "date coreutils" "realpath coreutils" "mktemp coreutils" "mkfifo coreutils"
-        "cp coreutils" "mv coreutils" "rm coreutils" "chmod coreutils"
-        "chown coreutils" "mkdir coreutils" "sync coreutils" "stat coreutils"
-        "sha256sum coreutils" "df coreutils" "dirname coreutils" "basename coreutils"
-        "id coreutils" "truncate coreutils" "dd coreutils" "od coreutils"
-        "tr coreutils" "cmp coreutils" "tar tar" "zstd zstd" "awk gawk"
-        "find findutils" "findmnt util-linux" "sudo sudo" "bash bash"
-        "mksquashfs squashfs-tools" "unsquashfs squashfs-tools"
+        date:coreutils realpath:coreutils mktemp:coreutils mkfifo:coreutils
+        cp:coreutils mv:coreutils rm:coreutils chmod:coreutils
+        chown:coreutils mkdir:coreutils sync:coreutils stat:coreutils
+        sha256sum:coreutils dirname:coreutils basename:coreutils
+        id:coreutils truncate:coreutils dd:coreutils od:coreutils
+        tr:coreutils cmp:coreutils cat:coreutils sh:coreutils
+        ls:coreutils rmdir:coreutils
+        tar:tar zstd:zstd awk:gawk find:findutils sudo:sudo bash:bash
+        mksquashfs:squashfs-tools unsquashfs:squashfs-tools
     )
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        checks+=("gpg gnupg" "cryptsetup cryptsetup")
+        checks+=(gpg:gnupg cryptsetup:cryptsetup)
     fi
 
-    for entry in "${checks[@]}"; do
-        cmd="${entry%% *}"
-        pkg="${entry#* }"
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-            log_error "Command '$cmd' is not installed. Please install package: sudo pacman -S $pkg"
-            failures=$((failures + 1))
-        fi
-    done
+    if ! require_commands "${checks[@]}"; then
+        failures=$((failures + REQUIRE_COMMANDS_FAILURES))
+    fi
 
     local list label
     for pair in "include:$FILES_INCLUDE_LIST" "exclude:$FILES_EXCLUDE_LIST"; do
@@ -53,16 +48,13 @@ cmd_check() {
         fi
     fi
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        if ((${#GPG_CONFIG_REFS[@]} == 0)); then
+        if ! gpg_normalize_recipient_refs; then
             log_error "No GPG recipient keys configured (modules.files.gpg_recipients)"
             failures=$((failures + 1))
         elif command -v gpg >/dev/null 2>&1; then
             GPG_RECIPIENTS=()
-            local ref fpr missing=0 duplicate existing
-            for ref in "${GPG_CONFIG_REFS[@]}"; do
-                ref="${ref#"${ref%%[![:space:]]*}"}"
-                ref="${ref%"${ref##*[![:space:]]}"}"
-                [[ -n "$ref" ]] || continue
+            local ref fpr missing=0
+            for ref in "${GPG_NORMALIZED_REFS[@]}"; do
                 fpr="$(gpg_encryption_fpr "$ref" public)"
                 if [[ -z "$fpr" ]]; then
                     log_error "GPG key not found or has no encryption capability: $ref"
@@ -70,11 +62,10 @@ cmd_check() {
                     missing=1
                     continue
                 fi
-                duplicate=0
-                for existing in "${GPG_RECIPIENTS[@]:-}"; do
-                    [[ "$existing" == "$fpr" ]] && duplicate=1
-                done
-                ((duplicate)) || GPG_RECIPIENTS+=("$fpr")
+                if ! gpg_register_recipient "$fpr"; then
+                    log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
+                    continue
+                fi
                 log_info "Using GPG key: ${ref} (${fpr})"
             done
             if ((!missing)); then

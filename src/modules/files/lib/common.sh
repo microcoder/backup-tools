@@ -15,6 +15,7 @@ PROGRESS_PID="${PROGRESS_PID:-}"
 PROGRESS_FIFO="${PROGRESS_FIFO:-}"
 GPG_RECIPIENTS=()
 GPG_CONFIG_REFS=()
+GPG_NORMALIZED_REFS=()
 
 # ---------------------------------------------------------------------------
 # Logging, progress and signals
@@ -278,6 +279,29 @@ require_command() {
     fi
 }
 
+# Check command specs of the form "cmd[:package]". Reports every missing
+# command, sets REQUIRE_COMMANDS_FAILURES, and returns non-zero if any are
+# missing so callers can either exit with code 2 or aggregate check failures.
+REQUIRE_COMMANDS_FAILURES=0
+require_commands() {
+    local spec cmd pkg failures=0
+    for spec in "$@"; do
+        if [[ "$spec" == *:* ]]; then
+            cmd="${spec%%:*}"
+            pkg="${spec#*:}"
+        else
+            cmd="$spec"
+            pkg="$cmd"
+        fi
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            log_error "Command '$cmd' is not installed. Please install package: sudo pacman -S $pkg"
+            failures=$((failures + 1))
+        fi
+    done
+    REQUIRE_COMMANDS_FAILURES="$failures"
+    ((failures == 0))
+}
+
 # When the whole tool runs as root, no sudo wrapper is needed.
 needs_sudo() {
     [[ "${EUID:-$(id -u)}" -ne 0 ]]
@@ -389,6 +413,34 @@ write_response() {
 # ---------------------------------------------------------------------------
 # GPG key handling
 # ---------------------------------------------------------------------------
+# Trim configured recipients and drop empty entries into GPG_NORMALIZED_REFS.
+# Returns 1 when no usable recipient string remains.
+gpg_normalize_recipient_refs() {
+    local raw ref
+    GPG_NORMALIZED_REFS=()
+    for raw in "${GPG_CONFIG_REFS[@]:-}"; do
+        ref="$raw"
+        ref="${ref#"${ref%%[![:space:]]*}"}"
+        ref="${ref%"${ref##*[![:space:]]}"}"
+        [[ -n "$ref" ]] && GPG_NORMALIZED_REFS+=("$ref")
+    done
+    ((${#GPG_NORMALIZED_REFS[@]} > 0))
+}
+
+# Add a resolved fingerprint to GPG_RECIPIENTS. Returns 1 on duplicates.
+gpg_register_recipient() {
+    local fpr="$1" existing
+    if ((${#GPG_RECIPIENTS[@]})); then
+        for existing in "${GPG_RECIPIENTS[@]}"; do
+            if [[ "$existing" == "$fpr" ]]; then
+                return 1
+            fi
+        done
+    fi
+    GPG_RECIPIENTS+=("$fpr")
+    return 0
+}
+
 gpg_encryption_fpr() {
     local ref="$1" mode="${2:-public}"
     local list_opt="--list-keys" primary_type="pub" sub_type="sub"
@@ -428,27 +480,19 @@ gpg_any_secret_key_available() {
 # action so the interactive default-key prompt keeps working; repack passes 0.
 resolve_gpg_keys() {
     local allow_create="${1:-0}"
-    local -a refs=()
-    local using_default=0 ref fpr existing dup=0 answer=""
-    local -a raw_refs=()
-    raw_refs=("${GPG_CONFIG_REFS[@]}")
-    ((${#raw_refs[@]})) || die_preflight "No GPG recipient keys configured (set modules.files.gpg_recipients in backup.toml)"
-    if ((${#raw_refs[@]} == 1)) && [[ "${raw_refs[0]}" == "$FILES_DEFAULT_GPG_UID" ]]; then
+    local using_default=0 ref fpr answer=""
+
+    if ! gpg_normalize_recipient_refs; then
+        die_preflight "No GPG recipient keys configured (set modules.files.gpg_recipients in backup.toml)"
+    fi
+    if ((${#GPG_NORMALIZED_REFS[@]} == 1)) &&
+        [[ "${GPG_NORMALIZED_REFS[0]}" == "$FILES_DEFAULT_GPG_UID" ]]; then
         using_default=1
     fi
 
-    local raw ref_trimmed
-    for raw in "${raw_refs[@]}"; do
-        ref_trimmed="$raw"
-        ref_trimmed="${ref_trimmed#"${ref_trimmed%%[![:space:]]*}"}"
-        ref_trimmed="${ref_trimmed%"${ref_trimmed##*[![:space:]]}"}"
-        [[ -n "$ref_trimmed" ]] && refs+=("$ref_trimmed")
-    done
-    ((${#refs[@]})) || die_preflight "No GPG recipient keys configured (set modules.files.gpg_recipients in backup.toml)"
-
     GPG_RECIPIENTS=()
 
-    for ref in "${refs[@]}"; do
+    for ref in "${GPG_NORMALIZED_REFS[@]}"; do
         fpr="$(gpg_encryption_fpr "$ref" public)"
         if [[ -z "$fpr" ]]; then
             if (( ${DRY_RUN:-0} )); then
@@ -480,20 +524,10 @@ resolve_gpg_keys() {
             fi
         fi
 
-        dup=0
-        if ((${#GPG_RECIPIENTS[@]})); then
-            for existing in "${GPG_RECIPIENTS[@]}"; do
-                if [[ "$existing" == "$fpr" ]]; then
-                    dup=1
-                    break
-                fi
-            done
-        fi
-        if ((dup)); then
+        if ! gpg_register_recipient "$fpr"; then
             log_warn "Duplicate GPG recipient skipped: $ref ($fpr)"
             continue
         fi
-        GPG_RECIPIENTS+=("$fpr")
         log_info "Using GPG key: ${ref} (${fpr})"
     done
 

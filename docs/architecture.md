@@ -329,7 +329,11 @@ protocol. The Bash payload sources helpers from `src/modules/files/lib/`:
 `repack` and `verify` use the same manifest parser and validator, including
 header/metadata order, row types and order, filenames, timestamps, duplicate
 filenames, and mode-specific naming; `repack` writes image manifests through
-the shared manifest writer helpers.
+the shared manifest writer helpers. Dependency checks share the
+`require_commands` helper with `cmd:package` specs, recipient normalization
+and resolved-fingerprint deduplication are shared by `check` and
+`resolve_gpg_keys`, and `repack` evaluates private recipient key availability
+once per run.
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,

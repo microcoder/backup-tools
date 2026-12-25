@@ -151,34 +151,33 @@ parse_image_two_args() {
 
 image_check_dependencies() {
     local action="$1"
-    local cmd
-    for cmd in date realpath sha256sum stat basename mkdir; do
-        require_command "$cmd" coreutils
-    done
+    local -a checks=(
+        date:coreutils realpath:coreutils sha256sum:coreutils stat:coreutils
+        basename:coreutils mkdir:coreutils ls:coreutils rmdir:coreutils
+    )
     if ((!DRY_RUN)) && needs_sudo; then
-        require_command sudo sudo
+        checks+=(sudo:sudo)
     fi
 
     case "$action" in
         umount)
-            require_command umount util-linux
+            checks+=(umount:util-linux)
             ;;
         mount)
-            require_command mount util-linux
+            checks+=(mount:util-linux)
             ;;
         extract)
-            require_command unsquashfs squashfs-tools
-            require_command sh coreutils
+            checks+=(unsquashfs:squashfs-tools sh:coreutils)
             ;;
         list)
-            require_command unsquashfs squashfs-tools
+            checks+=(unsquashfs:squashfs-tools)
             ;;
     esac
 
     if [[ "$action" != "umount" && "$IMAGE_MODE" == "gpg" ]]; then
-        require_command gpg gnupg
-        require_command cryptsetup cryptsetup
+        checks+=(gpg:gnupg cryptsetup:cryptsetup)
     fi
+    require_commands "${checks[@]}" || exit 2
 }
 
 resolve_image_and_mode() {

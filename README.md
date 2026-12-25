@@ -50,8 +50,9 @@ include/exclude lists. Create personal lists yourself — the package does not
 ship `include_list.txt` or `exclude_list.txt`.
 
 In `encryption = "gpg"` mode, at least one GPG recipient is required in
-`[modules.files].gpg_recipients`. Public keys are sufficient to create
-archives; a private key of at least one recipient is needed for verification
+`[modules.files].gpg_recipients` (entries are trimmed; blank or whitespace-only
+entries do not count). Public keys are sufficient to create archives; a private
+key of at least one recipient is needed for verification
 by decryption, repacking, and image operations (see [Encryption and
 verification](#encryption-and-verification)). In `encryption = "none"` mode no
 GPG keys are needed. `sudo` access is required for file backups, repacking,

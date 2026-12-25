@@ -981,8 +981,27 @@ make_nosudo_path() {
     local dest="$1"
     local tool path
     mkdir -p -- "$dest"
-    for tool in python3 bash date realpath mktemp mkfifo cp mv rm chmod mkdir sync \
-        stat sha256sum df dirname basename id awk tar zstd grep gpg sed; do
+    for tool in python3 bash date realpath mktemp mkfifo cp mv rm chmod chown \
+        mkdir sync stat sha256sum dirname basename id cat awk tar zstd grep gpg sed; do
+        path="$(PATH="$BASE_PATH" command -v "$tool" 2>/dev/null || true)"
+        [[ -n "$path" ]] && ln -sf -- "$path" "$dest/$tool"
+    done
+}
+
+make_dependency_path() {
+    local dest="$1"
+    shift
+    local tool path
+    local -A skip=()
+    for tool in "$@"; do
+        skip["$tool"]=1
+    done
+    mkdir -p -- "$dest"
+    for tool in python3 bash date realpath mktemp mkfifo cp mv rm chmod chown mkdir \
+        sync stat sha256sum dirname basename id truncate dd od tr cmp cat sh ls rmdir \
+        awk find sudo tar zstd gpg cryptsetup mksquashfs unsquashfs mount umount \
+        grep sed; do
+        [[ -n "${skip[$tool]+x}" ]] && continue
         path="$(PATH="$BASE_PATH" command -v "$tool" 2>/dev/null || true)"
         [[ -n "$path" ]] && ln -sf -- "$path" "$dest/$tool"
     done
@@ -2785,6 +2804,222 @@ EOF
     fi
     assert_contains "$T/list-mix" "${T#/}/data/mix.txt" \
         "archive encrypted to public recipients contains expected file"
+}
+
+test_files_dependency_and_gpg_checks() {
+    local out rc mnow files_dir D dep_path tool pkg pair zero_sha gpg_log
+    init_case t_dep_checks
+    out="$T/out"
+    write_files_config none never
+    dep_path="$T/dep-path"
+    make_dependency_path "$dep_path"
+
+    PATH="$dep_path" RUN_INPUT="" run_cli "$out" check files
+    rc=$?
+    assert_status 0 "$rc" "check files does not require df or findmnt"
+    assert_contains "$out" "Files module check passed" \
+        "check files passes with dependency path without df/findmnt"
+
+    for tool in cat sh ls rmdir; do
+        dep_path="$T/dep-missing-$tool"
+        make_dependency_path "$dep_path" "$tool"
+        PATH="$dep_path" RUN_INPUT="" run_cli "$out" check files
+        rc=$?
+        assert_status 1 "$rc" "check files fails when $tool is missing"
+        assert_contains "$out" \
+            "Command '$tool' is not installed. Please install package: sudo pacman -S coreutils" \
+            "check files reports missing $tool with package"
+    done
+    for pair in "find:findutils" "awk:gawk"; do
+        tool="${pair%%:*}"
+        pkg="${pair#*:}"
+        dep_path="$T/dep-missing-$tool"
+        make_dependency_path "$dep_path" "$tool"
+        PATH="$dep_path" RUN_INPUT="" run_cli "$out" check files
+        rc=$?
+        assert_status 1 "$rc" "check files fails when $tool is missing"
+        assert_contains "$out" \
+            "Command '$tool' is not installed. Please install package: sudo pacman -S $pkg" \
+            "check files reports missing $tool package $pkg"
+    done
+
+    # Recipient trimming and duplicate skipping are shared by create and check.
+    init_case t_gpg_recipient_normalization
+    out="$T/out"
+    printf 'normalized\n' > "$T/data/norm.txt"
+    printf '%s\n' "$T/data/norm.txt" > "$TEST_INCLUDE"
+    cat > "$TEST_CONFIG" <<EOF
+[general]
+backup_dir = "$TEST_BACKUP_DIR"
+min_free_mb = 0
+modules = ["files"]
+
+[modules.files]
+include_list = "$TEST_INCLUDE"
+exclude_list = "$TEST_EXCLUDE"
+encryption = "gpg"
+verify = "never"
+gpg_recipients = ["  $GPG_UID  ", "$GPG_UID"]
+zstd_level = 1
+threads = 1
+EOF
+    export BACKUP_CONFIG="$TEST_CONFIG"
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 0 "$rc" "create dry-run trims and deduplicates GPG recipients"
+    assert_eq 1 "$(grep -c 'Using GPG key:' "$out" || true)" \
+        "trimmed duplicate recipients resolve once in create"
+    assert_contains "$out" "Duplicate GPG recipient skipped: $GPG_UID" \
+        "create warns about duplicate resolved recipient"
+
+    RUN_INPUT=""
+    run_cli "$out" check files
+    rc=$?
+    assert_status 0 "$rc" "check files trims and deduplicates GPG recipients"
+    assert_eq 1 "$(grep -c 'Using GPG key:' "$out" || true)" \
+        "trimmed duplicate recipients resolve once in check"
+    assert_contains "$out" "Duplicate GPG recipient skipped: $GPG_UID" \
+        "check warns about duplicate resolved recipient"
+
+    sed -i '/^gpg_recipients = \[/,/^\]/c\gpg_recipients = ["   ", ""]' "$TEST_CONFIG"
+    RUN_INPUT="$PASSWORD"
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 2 "$rc" "create rejects whitespace-only GPG recipients"
+    assert_contains "$out" \
+        "No GPG recipient keys configured (set modules.files.gpg_recipients in backup.toml)" \
+        "create whitespace-only recipient error is reported"
+
+    RUN_INPUT=""
+    run_cli "$out" check files
+    rc=$?
+    assert_status 1 "$rc" "check files rejects whitespace-only GPG recipients"
+    assert_contains "$out" \
+        "No GPG recipient keys configured (modules.files.gpg_recipients)" \
+        "check whitespace-only recipient error is reported"
+
+    # Dependency lists report accurate packages and omit unused commands.
+    init_case t_dep_create
+    out="$T/out"
+    write_files_config none never
+    for tool in id cat chown; do
+        dep_path="$T/dep-missing-create-$tool"
+        make_dependency_path "$dep_path" "$tool"
+        PATH="$dep_path" RUN_INPUT="" run_cli "$out" --dry-run files create
+        rc=$?
+        assert_status 2 "$rc" "create dry-run fails when $tool is missing"
+        assert_contains "$out" \
+            "Command '$tool' is not installed. Please install package: sudo pacman -S coreutils" \
+            "create reports missing $tool package"
+    done
+
+    init_case t_dep_repack
+    out="$T/out"
+    write_files_config none never
+    files_dir="$TEST_BACKUP_DIR/repack-deps/files"
+    mkdir -p -- "$files_dir"
+    for pair in "id:coreutils" "cat:coreutils" "find:findutils" "awk:gawk"; do
+        tool="${pair%%:*}"
+        pkg="${pair#*:}"
+        dep_path="$T/dep-missing-repack-$tool"
+        make_dependency_path "$dep_path" "$tool"
+        PATH="$dep_path" RUN_INPUT="" run_cli "$out" --dry-run files repack "$files_dir"
+        rc=$?
+        assert_status 2 "$rc" "repack dry-run fails when $tool is missing"
+        assert_contains "$out" \
+            "Command '$tool' is not installed. Please install package: sudo pacman -S $pkg" \
+            "repack reports missing $tool package $pkg"
+    done
+    zero_sha="$(printf '%064d' 0)"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\tfalse'
+        printf 'full\tbackup_files_2026.01.01-000000_full.tar.zst\t2026.01.01-000000\t12\t%s\n' "$zero_sha"
+    } > "$files_dir/manifest.txt"
+    dep_path="$T/dep-repack-ok"
+    make_dependency_path "$dep_path"
+    PATH="$dep_path" RUN_INPUT="" run_cli "$out" --dry-run files repack "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "repack dry-run does not require df or findmnt"
+    assert_contains "$out" "Dry run: no files will be created or changed" \
+        "repack dry-run passes with dependency path without df/findmnt"
+
+    init_case t_dep_image
+    out="$T/out"
+    write_files_config none never
+    printf 'dummy\n' > "$T/plain.squashfs.img"
+    for tool in ls rmdir; do
+        dep_path="$T/dep-missing-image-$tool"
+        make_dependency_path "$dep_path" "$tool"
+        PATH="$dep_path" RUN_INPUT="" run_cli "$out" --dry-run files mount \
+            "$T/plain.squashfs.img" "$T/mountpoint"
+        rc=$?
+        assert_status 2 "$rc" "image mount dry-run fails when $tool is missing"
+        assert_contains "$out" \
+            "Command '$tool' is not installed. Please install package: sudo pacman -S coreutils" \
+            "image reports missing $tool package"
+    done
+    dep_path="$T/dep-missing-image-sh"
+    make_dependency_path "$dep_path" sh
+    PATH="$dep_path" RUN_INPUT="" run_cli "$out" --dry-run files extract \
+        "$T/plain.squashfs.img" "$T/extract-dest"
+    rc=$?
+    assert_status 2 "$rc" "image extract dry-run fails when sh is missing"
+    assert_contains "$out" \
+        "Command 'sh' is not installed. Please install package: sudo pacman -S coreutils" \
+        "image extract reports missing sh package"
+
+    init_case t_dep_verify
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    printf 'verify-dep\n' > "$D/verify.txt"
+    printf '%s\n' "$D/verify.txt" > "$TEST_INCLUDE"
+    write_files_config none never
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "verify dependency setup creates plain archive"
+    dep_path="$T/dep-missing-verify-basename"
+    make_dependency_path "$dep_path" basename
+    PATH="$dep_path" RUN_INPUT="" run_cli "$out" --dry-run files verify "$files_dir"
+    rc=$?
+    assert_status 0 "$rc" "verify dry-run does not require basename"
+    assert_contains "$out" "Dry run: no files will be changed" \
+        "verify dry-run passes without basename"
+
+    # Repack resolves private-key availability once and reuses it.
+    init_case t_repack_secret_once
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    printf 'secret-once\n' > "$T/data/secret.txt"
+    printf '%s\n' "$T/data/secret.txt" > "$TEST_INCLUDE"
+    write_files_config gpg auto
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "repack secret-once setup creates gpg archive"
+    gpg_log="$T/gpg-calls.log"
+    : > "$gpg_log"
+    rm -f -- "$T/bin/gpg"
+    cat > "$T/bin/gpg" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$gpg_log"
+exec "$REAL_GPG" "\$@"
+EOF
+    chmod +x "$T/bin/gpg"
+    sleep 1
+    RUN_INPUT="$PASSWORD"
+    run_repack "$out" "$files_dir"
+    rc=$?
+    rm -f -- "$T/bin/gpg"
+    assert_status 0 "$rc" "repack succeeds while logging gpg calls"
+    assert_eq 1 "$(grep -c -- '--list-secret-keys' "$gpg_log" || true)" \
+        "repack checks recipient secret key availability once"
 }
 
 test_files_chain_state_and_errors() {
@@ -6804,6 +7039,7 @@ test_config_discovery_and_paths
 test_files_create_gpg
 test_files_create_none
 test_files_gpg_keys_and_verify_policies
+test_files_dependency_and_gpg_checks
 test_files_chain_state_and_errors
 test_files_create_failure_atomic
 test_files_create_atomic_rollback

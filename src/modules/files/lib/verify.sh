@@ -90,30 +90,32 @@ parse_verify_args() {
 }
 
 verify_check_base_dependencies() {
-    local cmd
-    for cmd in date realpath stat sha256sum basename; do
-        require_command "$cmd" coreutils
-    done
-    require_command awk gawk
-    require_command find findutils
-    require_command bash bash
+    local -a checks=(
+        date:coreutils realpath:coreutils stat:coreutils sha256sum:coreutils
+        awk:gawk find:findutils bash:bash
+    )
     if ((!DRY_RUN)) && needs_sudo; then
-        require_command sudo sudo
+        checks+=(sudo:sudo)
     fi
+    require_commands "${checks[@]}" || exit 2
 }
 
 verify_check_manifest_dependencies() {
+    local -a checks=()
     if [[ "$V_KIND" == "tar" ]]; then
-        require_command zstd zstd
+        checks+=(zstd:zstd)
     fi
     if [[ "$V_MANIFEST_MODE" == "gpg" ]]; then
-        require_command gpg gnupg
+        checks+=(gpg:gnupg)
     fi
     if [[ "$V_KIND" == "image" ]]; then
-        require_command unsquashfs squashfs-tools
+        checks+=(unsquashfs:squashfs-tools)
     fi
     if [[ "$V_KIND" == "image" && "$V_MANIFEST_MODE" == "gpg" ]]; then
-        require_command cryptsetup cryptsetup
+        checks+=(cryptsetup:cryptsetup)
+    fi
+    if ((${#checks[@]})); then
+        require_commands "${checks[@]}" || exit 2
     fi
 }
 
