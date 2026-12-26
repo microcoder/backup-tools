@@ -149,7 +149,7 @@ A module class declares:
 class FilesModule(BackupModule):
 
     id = "files"
-    version = "0.9.0"
+    version = "0.9.5"
     api_version = 1
     description = "File-level system backup"
 ```

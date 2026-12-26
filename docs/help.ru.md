@@ -382,7 +382,7 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 | `backup-tools modules [info MODULE]` | Список установленных модулей или метаданные и состояние одного модуля |
 | `backup-tools check [MODULE]` | Запуск действия `check` для включённых модулей или одного модуля |
 | `backup-tools help [MODULE [ACTION]]` | Справка по ядру, модулю или действию |
-| `backup-tools version`, `--version`, `-v` | Версия ядра (`0.9.0`) |
+| `backup-tools version`, `--version`, `-v` | Версия ядра (`0.9.5`) |
 
 `backup-tools doctor` — скрытый устаревший алиас `backup-tools check`; он
 выводит предупреждение в stderr. Действия `check` модулей вызываются только
@@ -475,7 +475,7 @@ backup-tools --dry-run incus create
 ```python
 class ExampleModule(BackupModule):
     id = "example"
-    version = "0.9.0"
+    version = "0.9.5"
     description = "Example module"
 
     @action()

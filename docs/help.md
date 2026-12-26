@@ -381,7 +381,7 @@ Core commands (built into the core, not modules):
 | `backup-tools modules [info MODULE]` | List installed modules or show metadata and enabled state for one module |
 | `backup-tools check [MODULE]` | Run the module's `check` action for enabled modules or one module |
 | `backup-tools help [MODULE [ACTION]]` | Show core, module, or action help |
-| `backup-tools version`, `--version`, `-v` | Show the core version (`0.9.0`) |
+| `backup-tools version`, `--version`, `-v` | Show the core version (`0.9.5`) |
 
 `backup-tools doctor` is a hidden deprecated alias for `backup-tools check`; it
 prints a warning to stderr. Module `check` actions are invoked only through
@@ -474,7 +474,7 @@ or invalid options exit 2. For example:
 ```python
 class ExampleModule(BackupModule):
     id = "example"
-    version = "0.9.0"
+    version = "0.9.5"
     description = "Example module"
 
     @action()
