@@ -1,6 +1,7 @@
 # files verify action
 
 VERIFY_TARGET_DIR=""
+VERIFY_TARGET_GIVEN=0
 V_BACKUP_DIR=""
 V_MANIFEST_MODE=""
 V_MANIFEST_VERIFIED=""
@@ -21,8 +22,9 @@ verify_usage() {
 Usage: backup-tools files verify [DIRECTORY]
 
 Verify an existing files backup directory without modifying any files.
-DIRECTORY must be inside BACKUP_DIR and defaults to the current directory
-(usually .../YYYY.MM/files).
+DIRECTORY must be inside BACKUP_DIR and defaults to the current month's
+files directory (BACKUP_DIR/YYYY.MM/files). Pass an explicit path to verify
+an older month.
 
 The encryption mode is taken from manifest.txt metadata, not from the
 configured modules.files.encryption value; an explicit verify also runs even
@@ -56,7 +58,7 @@ v_fail() {
 }
 
 parse_verify_args() {
-    parse_optional_directory_arg verify_usage VERIFY_TARGET_DIR "$@"
+    parse_optional_directory_arg verify_usage VERIFY_TARGET_DIR VERIFY_TARGET_GIVEN "$@"
 }
 
 verify_check_base_dependencies() {
@@ -387,14 +389,17 @@ cmd_verify() {
     parse_verify_args "$@"
     load_files_config
     DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
+    if [[ "$VERIFY_TARGET_GIVEN" == "0" ]]; then
+        VERIFY_TARGET_DIR="$(files_current_month_dir)"
+    fi
 
-    local target backup_real target_real
-    target="$(realpath -- "$VERIFY_TARGET_DIR" 2>/dev/null || true)"
-    [[ -n "$target" && -d "$target" ]] || die_preflight "Target directory does not exist"
+    local target_path="$VERIFY_TARGET_DIR" target_real backup_real
+    [[ -n "$target_path" && -d "$target_path" ]] ||
+        die_preflight "Target directory does not exist: $target_path"
     [[ -d "$BACKUP_DIR" ]] || die_preflight "BACKUP_DIR does not exist: $BACKUP_DIR"
 
     backup_real="$(realpath -- "$BACKUP_DIR")" || die_preflight "Cannot resolve BACKUP_DIR: $BACKUP_DIR"
-    target_real="$(realpath -- "$target")" || die_preflight "Cannot resolve target directory: $target"
+    target_real="$(realpath -- "$target_path")" || die_preflight "Cannot resolve target directory: $target_path"
     case "${target_real}/" in
         "${backup_real}/"*) ;;
         *) die_preflight "Target directory must be inside BACKUP_DIR (${backup_real}): ${target_real}" ;;

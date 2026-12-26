@@ -1195,6 +1195,8 @@ test_core_cli_help_config() {
     rc=$?
     assert_status 0 "$rc" "files repack --help exits 0"
     assert_contains "$out" "Usage: backup-tools files repack" "files repack help shows usage"
+    assert_contains "$out" "BACKUP_DIR/YYYY.MM/files" \
+        "files repack help documents default directory"
     assert_contains "$out" "LUKS2" "files repack help mentions LUKS2"
     assert_contains "$out" 'encryption = "none"' "files repack help mentions plain mode"
     assert_contains "$out" ".luks-key.gpg" "files repack help mentions key bundle"
@@ -1204,6 +1206,8 @@ test_core_cli_help_config() {
     rc=$?
     assert_status 0 "$rc" "files verify --help exits 0"
     assert_contains "$out" "Usage: backup-tools files verify" "files verify help shows usage"
+    assert_contains "$out" "BACKUP_DIR/YYYY.MM/files" \
+        "files verify help documents default directory"
     assert_contains "$out" "without modifying any files" "files verify help describes read-only verification"
     assert_contains "$out" "manifest.txt" "files verify help mentions manifest metadata"
     assert_contains "$out" "Temporary" "files verify help mentions temporary leftovers"
@@ -3716,16 +3720,17 @@ EOF
     # preserve legacy help.md files left by older versions.
     printf 'legacy help\n' > "$files_dir/help.md"
 
-    # Successful repack from the files directory without an explicit path.
+    # Successful repack without an explicit path uses the current month's
+    # files directory even when invoked outside BACKUP_DIR.
     rm -f -- "$TEST_SUDO_AUTH"
     : > "$TEST_SUDO_LOG"
     (
-        cd "$files_dir" || exit 1
+        cd "$T" || exit 1
         printf '%s\n' "$PASSWORD" | "$CLI" files repack
     ) >"$out" 2>&1
     rc=$?
     rm -f -- "$T/bin/mksquashfs"
-    assert_status 0 "$rc" "repack succeeds from cwd without directory argument"
+    assert_status 0 "$rc" "repack succeeds outside BACKUP_DIR without directory argument"
     assert_contains "$mksquashfs_log" ".squashfs " "SquashFS staging name has one extension"
     assert_not_contains "$mksquashfs_log" ".squashfs.squashfs" \
         "SquashFS staging name has no doubled extension"
@@ -4952,6 +4957,81 @@ test_files_dry_run_repack_plain() {
     assert_eq "" "$(cat "$stub_log")" "repack plain dry-run errors invoke no external tools"
 }
 
+test_files_default_month_directory() {
+    local out rc mnow files_dir old_dir D archive zero_sha
+    init_case t_default_month_dir
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    old_dir="$TEST_BACKUP_DIR/2025.01/files"
+    D="$T/data"
+    write_files_config none never
+
+    printf 'default-month\n' > "$D/default.txt"
+    printf '%s\n' "$D/default.txt" > "$TEST_INCLUDE"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "default-month setup backup succeeds"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "default-month setup archive exists"
+
+    (
+        cd "$T" || exit 1
+        printf '\n' | "$CLI" --dry-run files repack
+    ) > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "repack without DIRECTORY dry-run succeeds outside BACKUP_DIR"
+    assert_contains "$out" "Target directory: $files_dir" \
+        "repack default targets current month files directory"
+
+    (
+        cd "$T" || exit 1
+        printf '\n' | "$CLI" --dry-run files verify
+    ) > "$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "verify without DIRECTORY dry-run succeeds outside BACKUP_DIR"
+    assert_contains "$out" "Verification target: $files_dir" \
+        "verify default targets current month files directory"
+
+    zero_sha="$(printf '%064d' 0)"
+    mkdir -p "$old_dir"
+    {
+        printf '%s\n' $'# type\tfilename\tcreated\tsize_bytes\tsha256'
+        printf '%s\n' $'# encryption\tnone'
+        printf '%s\n' $'# verified\ttrue'
+        printf 'full\tbackup_files_2025.01.01-000000_full.tar.zst\t2025.01.01-000000\t1\t%s\n' "$zero_sha"
+    } > "$old_dir/manifest.txt"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files repack "$old_dir"
+    rc=$?
+    assert_status 0 "$rc" "repack explicit old month dry-run succeeds"
+    assert_contains "$out" "Target directory: $old_dir" \
+        "repack explicit old month overrides current month default"
+
+    init_case t_default_month_missing
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    write_files_config none never
+    (
+        cd "$T" || exit 1
+        printf '\n' | "$CLI" --dry-run files repack
+    ) > "$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "repack without DIRECTORY rejects missing current month directory"
+    assert_contains "$out" "Target directory does not exist: $TEST_BACKUP_DIR/$mnow/files" \
+        "repack default missing target error names current month directory"
+
+    (
+        cd "$T" || exit 1
+        printf '\n' | "$CLI" --dry-run files verify
+    ) > "$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "verify without DIRECTORY rejects missing current month directory"
+    assert_contains "$out" "Target directory does not exist: $TEST_BACKUP_DIR/$mnow/files" \
+        "verify default missing target error names current month directory"
+}
+
 test_files_dry_run_images() {
     local out rc mnow files_dir D pub_home snapshot manifest manifest_sha
     local stub_log image key header mountpoint dest nonempty copy_dir copy_image
@@ -5385,16 +5465,16 @@ EOF
     assert_file_missing "$gpg_marker" "verify plain manifest with gpg config does not invoke gpg"
     assert_file_missing "$cryptsetup_marker" "verify plain manifest with gpg config does not invoke cryptsetup"
 
-    # DIRECTORY defaults to the current directory.
+    # DIRECTORY defaults to the current month's files directory.
     write_files_config none never
     (
-        cd "$files_dir" || exit 1
+        cd "$T" || exit 1
         printf '%s\n' "$PASSWORD" | "$CLI" files verify
     ) > "$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "verify succeeds from cwd without directory argument"
+    assert_status 0 "$rc" "verify succeeds outside BACKUP_DIR without directory argument"
     assert_contains "$out" "Verifying files backup: $files_dir" \
-        "verify cwd default resolves target"
+        "verify default resolves current month directory"
 
     # Permission and residue warnings do not fail verification.
     chmod 755 "$files_dir"
@@ -7330,6 +7410,7 @@ PY
             'verify = "auto"' \
             'check_device = false' \
             '--no-check-device' \
+            'BACKUP_DIR/YYYY.MM/files' \
             'inode'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
@@ -7366,6 +7447,7 @@ test_files_image_restore_salvage_and_header
 test_files_image_plain_mount_and_header_errors
 test_files_dry_run_repack
 test_files_dry_run_repack_plain
+test_files_default_month_directory
 test_files_dry_run_images
 test_files_dry_run_create_without_sudo
 test_files_verify_tar

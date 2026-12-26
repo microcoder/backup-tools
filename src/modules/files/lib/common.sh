@@ -224,18 +224,28 @@ parse_positional_args() {
     done
 }
 
-# Parse an optional single DIRECTORY argument into the named variable.
+# Parse an optional single DIRECTORY argument into target_var and set given_var
+# to 1 when an argument was supplied or 0 when it was omitted. Callers with a
+# command-specific default leave target_var empty on omission.
 parse_optional_directory_arg() {
-    local usage_fn="$1" target_var="$2"
+    local usage_fn="$1" target_var="$2" given_var="${3:-}"
     shift 2
+    if [[ -n "$given_var" ]]; then
+        shift
+    fi
     local -a positional=()
     parse_positional_args "$usage_fn" positional "$@"
     if ((${#positional[@]} > 1)); then
         die_usage "Too many arguments (use --help)"
     fi
-    local target="$PWD"
+    local target=""
     if ((${#positional[@]} == 1)); then
         target="${positional[0]}"
+        if [[ -n "$given_var" ]]; then
+            printf -v "$given_var" '1'
+        fi
+    elif [[ -n "$given_var" ]]; then
+        printf -v "$given_var" '0'
     fi
     printf -v "$target_var" '%s' "$target"
 }
@@ -273,6 +283,15 @@ resolve_config_relative() {
     else
         printf '%s/%s\n' "${BACKUP_TOOLS_CONFIG_DIR:-.}" "$path"
     fi
+}
+
+# Default directory for files repack/verify when DIRECTORY is omitted, matching
+# the path files create uses for the current month.
+files_current_month_dir() {
+    local datetime month
+    datetime="${BACKUP_TOOLS_DATETIME:-$(date '+%Y.%m.%d-%H%M%S')}"
+    month="${BACKUP_TOOLS_MONTH:-${datetime:0:7}}"
+    printf '%s/%s/files\n' "$BACKUP_DIR" "$month"
 }
 
 require_uint_value() {

@@ -366,8 +366,10 @@ SquashFS на mapper вынесены в общие помощники `common.s
 
 - `check` (без privileged/lock);
 - `create` (`privileged=True`, `lock=True`, опция `full`);
-- `repack` (`privileged=True`, `lock=True`, необязательный `DIRECTORY`);
-- `verify` (`privileged=True`, необязательный `DIRECTORY`; без lock и staging);
+- `repack` (`privileged=True`, `lock=True`, необязательный `DIRECTORY`, по
+  умолчанию `BACKUP_DIR/YYYY.MM/files` текущего месяца);
+- `verify` (`privileged=True`, необязательный `DIRECTORY`, по умолчанию
+  `BACKUP_DIR/YYYY.MM/files` текущего месяца; без lock и staging);
 - `mount` (`privileged=True`, image + mountpoint или именованные опции);
 - `umount` (`privileged=True`, mountpoint или `--mountpoint=`);
 - `list` (`privileged=True`, image или `--image=`; реализовано `list_images`

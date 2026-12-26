@@ -355,8 +355,10 @@ Actions:
 
 - `check` (no privileged/lock flags);
 - `create` (`privileged=True`, `lock=True`, option `full`);
-- `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`);
-- `verify` (`privileged=True`, optional `DIRECTORY`; no lock or staging);
+- `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`, defaults to
+  `BACKUP_DIR/YYYY.MM/files` for the current month);
+- `verify` (`privileged=True`, optional `DIRECTORY`, defaults to
+  `BACKUP_DIR/YYYY.MM/files` for the current month; no lock or staging);
 - `mount` (`privileged=True`, image + mountpoint or named options);
 - `umount` (`privileged=True`, mountpoint or `--mountpoint=`);
 - `list` (`privileged=True`, image or `--image=`; implemented by

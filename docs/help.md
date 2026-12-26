@@ -609,22 +609,23 @@ would be written without creating files.
 
 Repacking replaces the monthly tar chain described by `manifest.txt` with a
 single mountable image. It is started with `backup-tools files repack`; when
-`DIRECTORY` is omitted it uses the current directory, otherwise it takes one
+`DIRECTORY` is omitted it uses the current month's files directory
+(`BACKUP_DIR/YYYY.MM/files`, matching `files create`), otherwise it takes one
 explicit directory. `DIRECTORY` must exist, be writable, and be inside
-`BACKUP_DIR` (`BACKUP_DIR` itself must exist and be writable). The source
-chain can be from the current or an older month.
+`BACKUP_DIR` (`BACKUP_DIR` itself must exist and be writable). Pass an explicit
+path to repack the source chain of an older month.
 
 ```bash
 backup-tools files repack --help
 
-# From the month's files directory (DIRECTORY defaults to current directory):
-cd /mnt/backup/2026.01/files
+# Repack the current month's chain (DIRECTORY defaults to BACKUP_DIR/YYYY.MM/files):
 backup-tools files repack
 
-# With an explicit path:
+# Repack an older month explicitly:
 backup-tools files repack /mnt/backup/2026.01/files
 
-# Validate and show the plan only:
+# Validate and show the plan only (current month or explicit):
+backup-tools --dry-run files repack
 backup-tools --dry-run files repack /mnt/backup/2026.01/files
 ```
 
@@ -713,14 +714,14 @@ In `none` mode the manifest contains only the `image` row for
 ## Verifying existing backups
 
 `backup-tools files verify [DIRECTORY]` checks an existing monthly `files`
-directory without modifying it. `DIRECTORY` defaults to the current directory,
-must exist and be readable, and must be inside `BACKUP_DIR`. It is a privileged
-module action (the core obtains sudo once when not root, unless `--dry-run`),
-takes no shared lock, creates no staging directory, and writes nothing to the
-backup directory. In `gpg` mode a usable private key for decrypting the
-encrypted data must be available in the configured keyring (`gpg_home` or the
-default keyring), and `gpg` and `cryptsetup` are used. Plain mode never invokes
-`gpg` or `cryptsetup`.
+directory without modifying it. `DIRECTORY` defaults to the current month's
+`BACKUP_DIR/YYYY.MM/files`, must exist and be readable, and must be inside
+`BACKUP_DIR`. It is a privileged module action (the core obtains sudo once when
+not root, unless `--dry-run`), takes no shared lock, creates no staging
+directory, and writes nothing to the backup directory. In `gpg` mode a usable
+private key for decrypting the encrypted data must be available in the
+configured keyring (`gpg_home` or the default keyring), and `gpg` and
+`cryptsetup` are used. Plain mode never invokes `gpg` or `cryptsetup`.
 
 The encryption mode and expected files come from `manifest.txt`, not from the
 configured `encryption` value. `verify = "never"` in `[modules.files]` only
@@ -736,12 +737,12 @@ sidecar names for repacked images (`image`, `key`, `header` in `gpg` mode; one
 ```bash
 backup-tools files verify --help
 
-# From the month's files directory (DIRECTORY defaults to current directory):
-cd /mnt/backup/2026.01/files
+# Verify the current month's chain (DIRECTORY defaults to BACKUP_DIR/YYYY.MM/files):
 backup-tools files verify
 
-# With an explicit path, or only showing the plan:
+# Verify another month explicitly, or only show the plan:
 backup-tools files verify /mnt/backup/2026.01/files
+backup-tools --dry-run files verify
 backup-tools --dry-run files verify /mnt/backup/2026.01/files
 ```
 

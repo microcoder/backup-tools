@@ -244,6 +244,11 @@ backup-tools --dry-run files extract IMAGE DEST
 `files umount --mountpoint=MOUNTPOINT`, `files list --image=IMAGE` и
 `files extract --image=IMAGE --destination=DEST`.
 
+Без `DIRECTORY` команды `backup-tools files repack` и
+`backup-tools files verify` работают с каталогом текущего месяца
+`BACKUP_DIR/YYYY.MM/files`, как `files create`; для прошлого месяца укажите
+путь явно.
+
 `--dry-run` пропускает общую блокировку, staging-каталог и подготовку sudo.
 Dry-run `files` проверяет аргументы/конфигурацию и печатает планируемые
 действия без изменения файлов резервных копий: `create` не требует `sudo`;

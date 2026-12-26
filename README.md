@@ -237,6 +237,11 @@ accept positional arguments or named options:
 `files umount --mountpoint=MOUNTPOINT`, `files list --image=IMAGE`, and
 `files extract --image=IMAGE --destination=DEST`.
 
+With `DIRECTORY` omitted, `backup-tools files repack` and
+`backup-tools files verify` target the current month's
+`BACKUP_DIR/YYYY.MM/files` directory, matching `files create`; pass an explicit
+path for an older month.
+
 `--dry-run` skips the shared lock, staging directory, and sudo preparation.
 `files` dry-runs validate arguments/configuration and print planned actions
 without changing backup files: `create` does not require `sudo`; `repack`

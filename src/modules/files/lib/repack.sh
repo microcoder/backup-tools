@@ -1,6 +1,7 @@
 # files repack action
 
 TARGET_DIR=""
+REPACK_TARGET_GIVEN=0
 STAGING_DIR=""
 MANIFEST_TMP=""
 SQFS_FILE=""
@@ -66,8 +67,9 @@ image is stored inside a LUKS2 container with a GPG-encrypted key bundle
 With encryption = "none" a plain SquashFS image (.squashfs.img) is created
 without LUKS2 or GPG.
 
-DIRECTORY must be inside BACKUP_DIR and defaults to the current directory
-(usually .../YYYY.MM/files).
+DIRECTORY must be inside BACKUP_DIR and defaults to the current month's
+files directory (BACKUP_DIR/YYYY.MM/files). Pass an explicit path to repack
+an older month.
 
 Options:
   -h, --help            Show this help and exit
@@ -97,7 +99,7 @@ print_repack_dry_run() {
 }
 
 parse_repack_args() {
-    parse_optional_directory_arg repack_usage TARGET_DIR "$@"
+    parse_optional_directory_arg repack_usage TARGET_DIR REPACK_TARGET_GIVEN "$@"
 }
 
 repack_check_dependencies() {
@@ -453,14 +455,17 @@ cmd_repack() {
     parse_repack_args "$@"
     load_files_config
     DRY_RUN="${BACKUP_TOOLS_DRY_RUN:-0}"
+    if [[ "$REPACK_TARGET_GIVEN" == "0" ]]; then
+        TARGET_DIR="$(files_current_month_dir)"
+    fi
 
-    TARGET_DIR="$(realpath -- "$TARGET_DIR" 2>/dev/null || true)"
-    [[ -n "$TARGET_DIR" && -d "$TARGET_DIR" ]] || die_preflight "Target directory does not exist"
+    local target_path="$TARGET_DIR" backup_real target_real
+    [[ -n "$target_path" && -d "$target_path" ]] ||
+        die_preflight "Target directory does not exist: $target_path"
     [[ -d "$BACKUP_DIR" ]] || die_preflight "BACKUP_DIR does not exist: $BACKUP_DIR"
 
-    local backup_real target_real
     backup_real="$(realpath -- "$BACKUP_DIR")" || die_preflight "Cannot resolve BACKUP_DIR: $BACKUP_DIR"
-    target_real="$(realpath -- "$TARGET_DIR")" || die_preflight "Cannot resolve target directory: $TARGET_DIR"
+    target_real="$(realpath -- "$target_path")" || die_preflight "Cannot resolve target directory: $target_path"
     case "${target_real}/" in
         "${backup_real}/"*) ;;
         *) die_preflight "Target directory must be inside BACKUP_DIR (${backup_real}): ${target_real}" ;;
