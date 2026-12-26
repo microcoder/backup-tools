@@ -6752,13 +6752,17 @@ test_terminal_logging_and_progress() {
     mnow="$(date +%Y.%m)"
     files_dir="$TEST_BACKUP_DIR/$mnow/files"
     D="$T/data"
-    local file_abs="$D/pty-file.txt"
+    local file_abs="$D/pty-file.txt" pty_dir="$D/pty-dir"
     printf 'pty-payload\n' > "$file_abs"
-    printf '%s\n%s\n' "$file_abs" "$D/missing-warn.txt" > "$TEST_INCLUDE"
+    mkdir -p -- "$pty_dir"
+    printf 'nested\n' > "$pty_dir/nested.txt"
+    printf '%s\n%s\n%s\n' "$file_abs" "$pty_dir" "$D/missing-warn.txt" > "$TEST_INCLUDE"
     rm -f -- "$TEST_SUDO_AUTH"
 
     rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" files create)"
     assert_status 0 "$rc" "terminal: interactive PTY files create succeeds"
+    assert_not_contains "$out" "Directory is new" \
+        "terminal: PTY full create does not report new-directory warnings"
     assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
         "terminal: PTY create asks for sudo password once"
     assert_not_contains "$out" "$PASSWORD" "terminal: PTY sudo prompt does not echo password"

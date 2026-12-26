@@ -257,8 +257,10 @@ create_tar_archive_stream() {
     local incremental="${5:-0}"
     # check_device=false avoids false full dumps when st_dev changes (for
     # example Btrfs subvolume anonymous device numbers across reboots); true
-    # restores GNU tar device checking. Directory warnings are incremental-only
-    # because a full backup would report every directory as new.
+    # restores GNU tar device checking. Directory warnings are explicitly
+    # enabled for incremental runs and disabled for full runs because verbose
+    # progress output (--verbose) otherwise makes GNU tar report every
+    # directory as new.
     sudo_n bash -c '
         extra_opts=()
         if [ -n "$6" ]; then
@@ -271,6 +273,8 @@ create_tar_archive_stream() {
         warning_opts=()
         if [ "$8" = "1" ]; then
             warning_opts=(--warning=rename-directory --warning=new-directory)
+        else
+            warning_opts=(--warning=no-rename-directory --warning=no-new-directory)
         fi
         tar --create "${extra_opts[@]}" "${device_opts[@]}" "${warning_opts[@]}" \
             --ignore-failed-read \

@@ -347,8 +347,10 @@ rejected by `validate_files_config()`.
 `create.sh` passes `--no-check-device` to GNU tar when `check_device = false`
 (`--check-device` when `true`), avoiding false full dumps when `st_dev` changes
 across reboots (for example Btrfs subvolumes). Incremental runs enable
-`--warning=rename-directory` and `--warning=new-directory`; directory warnings
-remain non-fatal. Full runs omit these directory warnings. See
+`--warning=rename-directory` and `--warning=new-directory`; full runs disable
+them (`--warning=no-rename-directory`, `--warning=no-new-directory`) so
+`--verbose` progress output does not report every directory as new. Directory
+warnings remain non-fatal. See
 [help.md](help.md#files-backup) for the incremental-tar limitations.
 
 Actions:

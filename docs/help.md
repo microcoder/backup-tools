@@ -543,7 +543,9 @@ Btrfs subvolumes can get different anonymous `st_dev` values). Set
 `check_device = true` to restore GNU tar's `--check-device`. Incremental runs
 also enable `--warning=rename-directory` and `--warning=new-directory` so
 renamed and new directories appear in the log as non-fatal warnings; full runs
-omit these directory warnings because they archive every path.
+explicitly disable them with `--warning=no-rename-directory` and
+`--warning=no-new-directory` because GNU tar's `--verbose` progress output
+would otherwise report every directory as new.
 
 Limitation of incremental tar: it relies on paths, inodes, and timestamps, not
 file contents. For example, if a directory is deleted and recreated (or a path
