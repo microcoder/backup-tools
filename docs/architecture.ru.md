@@ -657,11 +657,13 @@ packaging/systemd/           backup-tools.service, backup-tools.timer
 | Справочная документация | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
 | Лицензия | `/usr/share/licenses/backup-tools/LICENSE` |
 
-`packaging/arch/PKGBUILD` собирает пакет из закоммиченного HEAD репозитория
-(`git+file://${startdir}/../..`) и устанавливает лаунчер, все файлы ядра,
-обёртки/payload модулей, общую конфигурацию, systemd units, справку и
-лицензию. Python — runtime-зависимость; `incus` — необязательная зависимость.
-Код ядра и модулей использует только стандартную библиотеку Python.
+`packaging/arch/PKGBUILD` задаёт публичный GitHub-репозиторий через `url=` и
+скачивает архив исходников тега `v$pkgver` с закреплённой контрольной суммой
+SHA-256. Он распаковывает архив в `${srcdir}/${pkgname}-${pkgver}` и
+устанавливает лаунчер, все файлы ядра, обёртки/payload модулей, общую
+конфигурацию, systemd units, справку и лицензию. Python — runtime-зависимость;
+`incus` — необязательная зависимость. Код ядра и модулей использует только
+стандартную библиотеку Python.
 
 Внешние инструменты зависят от модуля:
 
@@ -673,7 +675,8 @@ packaging/systemd/           backup-tools.service, backup-tools.timer
 
 ### CI
 
-`.github/workflows/ci.yml` запускается на push и pull request:
+`.github/workflows/ci.yml` запускается на push, pull request и публикацию
+GitHub Release:
 
 - проверка синтаксиса Bash (`bash -n`) для скриптов payload и тестов;
 - проверка синтаксиса Python (`compileall` для ядра/модулей, `py_compile` для
@@ -681,8 +684,11 @@ packaging/systemd/           backup-tools.service, backup-tools.timer
 - ShellCheck (`--severity=error`, совещательная проверка с
   `continue-on-error: true`);
 - полный набор интеграционных тестов (`bash tests/run_tests.sh`);
-- сборка Arch-пакета в `archlinux:latest` из закоммиченного HEAD и проверка
-  обязательных путей пакета и отсутствия запрещённых/личных файлов.
+- сборка Arch-пакета в `archlinux:latest` из архива тега и проверка
+  обязательных путей пакета и отсутствия запрещённых/личных файлов;
+- при публикации релиза — проверка совпадения тега с `pkgver`, создание
+  контрольной суммы `.sha256` и загрузка `.pkg.tar.zst` и `.sha256` как
+  артефактов GitHub Release из job с `contents: write`.
 
 ## 8. Тестирование
 

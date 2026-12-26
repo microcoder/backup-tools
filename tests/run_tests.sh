@@ -7313,6 +7313,18 @@ test_packaging_docs_and_clean_tree() {
     done
 
     assert_contains "$pkg" "pkgver=0.9.5" "PKGBUILD version is 0.9.5"
+    assert_contains "$pkg" 'url="https://github.com/microcoder/backup-tools"' \
+        "PKGBUILD declares the upstream URL"
+    assert_contains "$pkg" \
+        'source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")' \
+        "PKGBUILD downloads the GitHub tag archive"
+    if grep -Eq "^sha256sums=\('[0-9a-f]{64}'\)$" "$pkg"; then
+        pass "PKGBUILD pins the release archive SHA-256"
+    else
+        fail "PKGBUILD pins the release archive SHA-256"
+    fi
+    assert_contains "$pkg" 'local src="${srcdir}/${pkgname}-${pkgver}"' \
+        "PKGBUILD packages the extracted tag archive"
     for pattern in \
         "'python'" \
         "'incus: create and export Incus backups'" \
@@ -7334,7 +7346,8 @@ test_packaging_docs_and_clean_tree() {
     for stale in '0.6.0' 'backup.conf' 'include_list.txt' 'exclude_list.txt' 'jq' \
         'module.toml' 'incus_module.py' 'modules/incus/bin' \
         'backup_common.sh' 'backup_image.sh' 'create_incus_backup.sh' \
-        'create_system_backup.sh' 'repack_backup.sh' 'systemctl enable'; do
+        'create_system_backup.sh' 'repack_backup.sh' 'systemctl enable' \
+        'git+file://' 'startdir' "sha256sums=('SKIP')" "makedepends=('git')"; do
         assert_not_contains "$pkg" "$stale" "PKGBUILD has no stale reference: $stale"
     done
 
@@ -7364,6 +7377,21 @@ test_packaging_docs_and_clean_tree() {
         assert_contains "$ci" "$pattern" "CI references or forbids $pattern"
     done
     assert_not_contains "$ci" 'src/*.sh' "CI no longer syntax-checks old top-level scripts"
+    for pattern in \
+        'release:' \
+        'types: [published]' \
+        'github.event.repository.default_branch' \
+        'RELEASE_TAG: ${{ github.event.release.tag_name }}' \
+        'Build package from the release tag archive' \
+        'Create SHA-256 checksum' \
+        'actions/upload-artifact@v4' \
+        'publish-release:' \
+        'contents: write' \
+        'actions/download-artifact@v4' \
+        'sha256sum -c' \
+        'gh release upload'; do
+        assert_contains "$ci" "$pattern" "CI release packaging references $pattern"
+    done
 
     if python3 - "$SRC_DIR/backup.toml" <<'PY'
 import sys

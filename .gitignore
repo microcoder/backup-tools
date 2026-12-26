@@ -2,6 +2,7 @@
 /packaging/arch/src/
 /packaging/arch/pkg/
 /packaging/arch/*.pkg.tar.*
+/packaging/arch/backup-tools-*.tar.gz
 /packaging/arch/backup-tools/
 /packaging/arch/backup-tools.git/
 /packaging/arch/.SRCINFO

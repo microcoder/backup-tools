@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -50,13 +52,29 @@ jobs:
       - name: Install build tools and dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            base-devel attr acl cryptsetup findutils gawk git gnupg python \
+            base-devel attr acl cryptsetup curl findutils gawk git gnupg python \
             squashfs-tools sudo tar util-linux zstd
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The PKGBUILD checksum is committed after the tag exists, so build
+          # published releases from the default branch while keeping the tag
+          # archive as the package source.
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
 
-      - name: Build package from committed HEAD
+      - name: Verify release tag matches PKGBUILD version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          pkgver="$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)"
+          if [ "$RELEASE_TAG" != "v$pkgver" ]; then
+            echo "Release tag $RELEASE_TAG does not match PKGBUILD pkgver $pkgver" >&2
+            exit 1
+          fi
+
+      - name: Build package from the release tag archive
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           useradd -m builder
@@ -128,3 +146,52 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Create SHA-256 checksum
+        run: |
+          cd "$GITHUB_WORKSPACE/packaging/arch"
+          pkgfile="$(find . -maxdepth 1 -name 'backup-tools-*.pkg.tar.zst' -print -quit)"
+          test -n "$pkgfile"
+          pkgfile="${pkgfile#./}"
+          sha256sum -- "$pkgfile" > "${pkgfile}.sha256"
+
+      - name: Upload package artifact
+        if: github.event_name == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: |
+            packaging/arch/backup-tools-*.pkg.tar.zst
+            packaging/arch/backup-tools-*.pkg.tar.zst.sha256
+          if-no-files-found: error
+
+  publish-release:
+    if: github.event_name == 'release'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-package
+          path: dist
+
+      - name: Verify package checksum
+        run: |
+          checksum="$(find dist -type f -name 'backup-tools-*.pkg.tar.zst.sha256' -print -quit)"
+          test -n "$checksum"
+          cd "$(dirname "$checksum")"
+          sha256sum -c "$(basename "$checksum")"
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          archive="$(find dist -type f -name 'backup-tools-*.pkg.tar.zst' -print -quit)"
+          checksum="$(find dist -type f -name 'backup-tools-*.pkg.tar.zst.sha256' -print -quit)"
+          test -n "$archive" && test -n "$checksum"
+          gh release upload "$RELEASE_TAG" "$archive" "$checksum" \
+            --repo "$GITHUB_REPOSITORY" --clobber

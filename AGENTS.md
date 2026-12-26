@@ -48,9 +48,9 @@ Read the relevant human docs before changing behavior:
 | `src/backup.toml` | Generic source-tree config; no personal paths or lists. |
 | `tests/run_tests.sh` | Integration and Python API test suite (Bash). |
 | `docs/` | Human docs: architecture (EN/RU), coding style (EN), full help (EN/RU). |
-| `packaging/arch/PKGBUILD` | Arch package recipe; builds from committed repository HEAD. |
+| `packaging/arch/PKGBUILD` | Arch package recipe; builds from the GitHub tag archive for `v$pkgver` with a pinned SHA-256 checksum. |
 | `packaging/systemd/` | `backup-tools.service` and `backup-tools.timer` (not enabled by default). |
-| `.github/workflows/ci.yml` | CI: syntax checks, ShellCheck (advisory), tests, Arch package build/content verification. |
+| `.github/workflows/ci.yml` | CI: syntax checks, ShellCheck (advisory), tests, Arch package build/content verification, release package asset upload. |
 | `my-configs/` | Ignored local personal config/lists. Never commit, modify, or copy into tracked files. |
 
 ## Commands
@@ -107,8 +107,11 @@ cd packaging/arch
 makepkg -f
 ```
 
-`PKGBUILD` builds from the committed HEAD; build artifacts are gitignored. CI
-also builds the package and validates its installed file list.
+`PKGBUILD` downloads the GitHub tag archive for `v$pkgver` with a pinned
+SHA-256 checksum; after pushing a new tag, update `sha256sums` on `main` for
+that archive. Build artifacts are gitignored. CI builds the package and
+validates its installed file list; for a published GitHub Release it also
+uploads the `.pkg.tar.zst` and `.sha256` as release assets.
 
 ## Architecture
 
@@ -167,7 +170,8 @@ not duplicate those rules here.
   command or runtime dependency requires updates to `packaging/arch/PKGBUILD`,
   README requirements, CI dependencies, and `files`/`incus` `check` actions.
 - Pin version strings consistently when bumping the project version:
-  `src/backup_tools/__init__.py`, both module classes, `packaging/arch/PKGBUILD`,
+  `src/backup_tools/__init__.py`, both module classes, `packaging/arch/PKGBUILD`
+  (including the tag archive SHA-256 after the tag exists),
   `tests/run_tests.sh` (`PROJECT_VERSION` and test fixtures), README/help docs,
   and architecture references.
 - Keep both CLI option forms working (`--key=value` preferred in help/docs,

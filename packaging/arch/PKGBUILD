@@ -1,8 +1,8 @@
 # Maintainer: Vladimir Demenev <vademenev@gmail.com>
 #
-# Local development PKGBUILD. Replace the git source below with the GitHub
-# release archive URL after the public repository and the v0.9.5 tag exist.
+# Release package recipe: sources come from the public GitHub tag archive.
 
+url="https://github.com/microcoder/backup-tools"
 pkgname=backup-tools
 pkgver=0.9.5
 pkgrel=1
@@ -26,13 +26,12 @@ depends=(
 optdepends=(
     'incus: create and export Incus backups'
 )
-makedepends=('git')
 backup=('etc/backup-tools/backup.toml')
-source=("${pkgname}.git::git+file://${startdir}/../..")
-sha256sums=('SKIP')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('193bbc4979490ff32244d9220343136932775140fdf7464d9aea1213c6971877')
 
 package() {
-    local src="${srcdir}/${pkgname}.git"
+    local src="${srcdir}/${pkgname}-${pkgver}"
     local libdir="${pkgdir}/usr/lib/backup-tools"
     local bindir="${pkgdir}/usr/bin"
     local configdir="${pkgdir}/etc/backup-tools"

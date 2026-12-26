@@ -645,11 +645,13 @@ the same core package layout (`backup_tools` next to the launcher, modules under
 | Help documentation | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
 | License | `/usr/share/licenses/backup-tools/LICENSE` |
 
-`packaging/arch/PKGBUILD` builds the package from the committed repository
-HEAD (`git+file://${startdir}/../..`) and installs the launcher, all core
-Python files, module wrappers/payloads, generic configuration, systemd units,
-help files, and license. Python is a runtime dependency; `incus` is an optional
-dependency. Core and module code use only the Python standard library.
+`packaging/arch/PKGBUILD` declares the public GitHub repository with `url=` and
+downloads the source archive for tag `v$pkgver` with a pinned SHA-256 checksum.
+It extracts the archive to `${srcdir}/${pkgname}-${pkgver}` and installs the
+launcher, all core Python files, module wrappers/payloads, generic
+configuration, systemd units, help files, and license. Python is a runtime
+dependency; `incus` is an optional dependency. Core and module code use only
+the Python standard library.
 
 Runtime external tools depend on the module:
 
@@ -661,15 +663,19 @@ Runtime external tools depend on the module:
 
 ### CI
 
-`.github/workflows/ci.yml` runs on pushes and pull requests:
+`.github/workflows/ci.yml` runs on pushes, pull requests, and published
+GitHub Releases:
 
 - Bash syntax checks (`bash -n`) for launcher payload scripts and test suite;
 - Python syntax checks (`compileall` for core/modules, `py_compile` for the
   launcher);
 - ShellCheck (`--severity=error`, advisory with `continue-on-error: true`);
 - full integration test suite (`bash tests/run_tests.sh`);
-- Arch package build in `archlinux:latest` from committed HEAD and verification
-  of required package paths and forbidden legacy/personal files.
+- Arch package build in `archlinux:latest` from the tag archive and verification
+  of required package paths and forbidden legacy/personal files;
+- on a published release, verification that the release tag matches `pkgver`,
+  creation of a `.sha256` checksum, and upload of the `.pkg.tar.zst` and
+  `.sha256` as GitHub Release assets from a job with `contents: write`.
 
 ## 8. Testing
 

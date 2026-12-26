@@ -65,14 +65,20 @@ GPG key bundle либо в обычный SquashFS-образ.
 
 ### Пакет Arch Linux
 
-Рецепт пакета находится в `packaging/arch/PKGBUILD`. Сборка выполняется из
-закоммиченного HEAD репозитория:
+Рецепт пакета находится в `packaging/arch/PKGBUILD`. Он скачивает архив
+исходников GitHub для тега `v$pkgver` и проверяет закреплённую контрольную
+сумму SHA-256:
 
 ```bash
 cd packaging/arch
 makepkg -f
 sudo pacman -U backup-tools-0.9.5-1-any.pkg.tar.zst
 ```
+
+При подготовке релиза запушьте тег `vX.Y.Z`, обновите `sha256sums` в
+`PKGBUILD` для архива этого тега и закоммитьте изменение в `main`. CI собирает
+пакет при публикации GitHub Release из ветки по умолчанию и прикрепляет
+`.pkg.tar.zst` и контрольную сумму `.sha256` к релизу.
 
 Установленный пакет содержит:
 

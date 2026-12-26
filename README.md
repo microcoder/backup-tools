@@ -63,14 +63,19 @@ is used (dry-runs never require `sudo`).
 
 ### Arch Linux package
 
-The package recipe is in `packaging/arch/PKGBUILD`. Build it from the committed
-repository HEAD:
+The package recipe is in `packaging/arch/PKGBUILD`. It downloads the GitHub
+source archive for tag `v$pkgver` and verifies its pinned SHA-256 checksum:
 
 ```bash
 cd packaging/arch
 makepkg -f
 sudo pacman -U backup-tools-0.9.5-1-any.pkg.tar.zst
 ```
+
+When preparing a release, push the `vX.Y.Z` tag, update `sha256sums` in
+`PKGBUILD` for that tag archive, and commit it to `main`. CI builds the package
+for a published GitHub Release from the default branch and uploads the
+`.pkg.tar.zst` and its `.sha256` checksum as release assets.
 
 The installed package provides:
 
