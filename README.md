@@ -143,6 +143,7 @@ on_error = "continue"
 [modules.files]
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
+check_device = false
 encryption = "gpg"          # "gpg" | "none"
 verify = "auto"             # "auto" | "always" | "never"
 gpg_recipients = [
@@ -165,6 +166,15 @@ threads = 0
 - `on_error` — `"continue"` (default) runs remaining modules after a failure;
   `"stop"` stops at the first failed module. A failed module makes
   `backup-tools create` exit 1.
+
+`[modules.files].check_device` defaults to `false` and adds `--no-check-device`
+to incremental tar creation, so device-number changes (for example, Btrfs
+subvolume `st_dev` changes after a reboot) do not cause false full dumps. Set
+`check_device = true` to restore GNU tar's `--check-device`. Incremental tar
+still relies on paths, inodes, and timestamps: a recreated directory that
+reuses an inode while files keep old mtimes can be missed in either mode, and
+`check_device = true` re-dumps a subtree when the filesystem/subvolume device
+changes. See [docs/help.md](docs/help.md#files-backup).
 
 Unknown sections or keys are rejected. `create`, `modules`, `check`, `help`,
 and `version` are core commands, not ordinary modules; `create`, `modules`,

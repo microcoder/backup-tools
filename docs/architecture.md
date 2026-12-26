@@ -340,8 +340,16 @@ action-local helpers.
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,
-`exclude_list`, `zstd_level`, `threads`, `gpg_recipients`, and `gpg_home`.
-Unknown keys and invalid types are rejected by `validate_files_config()`.
+`exclude_list`, `check_device` (boolean, default `false`), `zstd_level`,
+`threads`, `gpg_recipients`, and `gpg_home`. Unknown keys and invalid types are
+rejected by `validate_files_config()`.
+
+`create.sh` passes `--no-check-device` to GNU tar when `check_device = false`
+(`--check-device` when `true`), avoiding false full dumps when `st_dev` changes
+across reboots (for example Btrfs subvolumes). Incremental runs enable
+`--warning=rename-directory` and `--warning=new-directory`; directory warnings
+remain non-fatal. Full runs omit these directory warnings. See
+[help.md](help.md#files-backup) for the incremental-tar limitations.
 
 Actions:
 
@@ -440,6 +448,7 @@ on_error = "continue"
 [modules.files]
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
+check_device = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = ["Backup Key <backup@example.org>"]

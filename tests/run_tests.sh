@@ -864,6 +864,38 @@ manifest_verified() {
     awk -F '\t' '$1=="# verified" { print $2; exit }' "$1"
 }
 
+rewrite_snapshot_devices() {
+    local snapshot="$1" new_dev="$2"
+    python3 - "$snapshot" "$new_dev" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+new_dev = sys.argv[2].encode()
+parts = path.read_bytes().split(b"\0")
+i = 2
+end = len(parts) - 1
+changed = 0
+while i < end:
+    if i + 4 >= end:
+        raise SystemExit("unexpected snapshot structure")
+    parts[i + 3] = new_dev
+    changed += 1
+    i += 5
+    if i >= end or parts[i] == b"":
+        raise SystemExit("unexpected snapshot name")
+    i += 1
+    while i < end and parts[i] != b"":
+        i += 1
+    if i + 1 >= end or parts[i] != b"" or parts[i + 1] != b"":
+        raise SystemExit("unexpected snapshot terminator")
+    i += 2
+if changed == 0:
+    raise SystemExit("snapshot has no directories")
+path.write_bytes(b"\0".join(parts))
+PY
+}
+
 gpg_primary_fpr() {
     local uid="$1"
     gpg --batch --with-colons --list-keys "$uid" 2>/dev/null |
@@ -1414,6 +1446,14 @@ EOF
     rc=$?
     assert_status 2 "$rc" "non-numeric zstd_level exits 2"
     assert_contains "$out" "must be a non-negative integer" "invalid zstd_level error is reported"
+    write_files_config gpg auto
+    sed -i 's/^threads = .*/threads = 1\ncheck_device = "no"/' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 2 "$rc" "non-boolean check_device exits 2"
+    assert_contains "$out" "modules.files.check_device" "invalid check_device error names setting"
+    assert_contains "$out" "must be a boolean" "invalid check_device error explains boolean"
 }
 
 test_module_manifest_and_contract() {
@@ -2556,6 +2596,151 @@ EOF
     assert_not_contains "$out" ".tar.zst.gpg" "plain dry-run plans no gpg suffix"
     assert_true "plain dry-run does not create BACKUP_DIR" test ! -e "$T/dry-run-backup"
     assert_file_missing "$gpg_marker" "plain dry-run does not invoke gpg"
+}
+
+test_files_incremental_device_check() {
+    local out rc mnow files_dir D snar full inc restore fake_dev base
+
+    # Default check_device = false: changed st_dev must not cause a full dump.
+    init_case t_files_device_default
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    snar="$files_dir/backup_files_${mnow}.snar"
+    write_files_config none never
+
+    mkdir -p "$D/tree/keep" "$D/tree/remove" "$D/tree/oldname"
+    printf 'unchanged\n' > "$D/tree/keep/same.txt"
+    printf 'old\n' > "$D/tree/keep/change.txt"
+    printf 'removed\n' > "$D/tree/remove/old.txt"
+    printf 'moved\n' > "$D/tree/oldname/move.txt"
+    printf '%s\n' "$D/tree" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "incremental device check setup full backup succeeds"
+    assert_not_contains "$out" "Directory is new" \
+        "full backup does not enable new-directory warnings"
+    full="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$full" "incremental device check full archive exists"
+
+    fake_dev="$(( $(stat -c '%d' -- "$D/tree") + 7777 ))"
+    rewrite_snapshot_devices "$snar" "$fake_dev" || fail "snapshot device rewrite succeeds"
+
+    sleep 1
+    printf 'changed\n' > "$D/tree/keep/change.txt"
+    printf 'added\n' > "$D/tree/keep/new.txt"
+    rm -rf -- "$D/tree/remove"
+    mv -- "$D/tree/oldname" "$D/tree/renamed"
+    mkdir -p "$D/tree/created"
+    printf 'created\n' > "$D/tree/created/file.txt"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "incremental after st_dev change succeeds"
+    assert_not_contains "$out" "Directory has been renamed" \
+        "default --no-check-device ignores changed st_dev"
+    assert_contains "$out" "Directory is new" \
+        "incremental logs new directories"
+    assert_contains "$out" "tree/created" "new-directory warning names the path"
+
+    inc="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print -quit)"
+    assert_file_exists "$inc" "incremental archive after st_dev change exists"
+    zstd -dc -- "$inc" | tar -tf - > "$T/inc.list"
+    base="${D#/}"
+    assert_not_contains "$T/inc.list" "$base/tree/keep/same.txt" \
+        "unchanged file is not dumped after st_dev change"
+    assert_contains "$T/inc.list" "$base/tree/keep/change.txt" \
+        "changed file is included after st_dev change"
+    assert_contains "$T/inc.list" "$base/tree/keep/new.txt" \
+        "new file is included after st_dev change"
+    restore="$T/restore-default"
+    extract_archive_to "$full" "$restore"
+    extract_archive_to "$inc" "$restore"
+    assert_eq "unchanged" "$(cat "$restore/$base/tree/keep/same.txt" 2>/dev/null || true)" \
+        "incremental chain keeps unchanged file after st_dev change"
+    assert_eq "changed" "$(cat "$restore/$base/tree/keep/change.txt" 2>/dev/null || true)" \
+        "incremental chain restores changed file after st_dev change"
+    assert_eq "moved" "$(cat "$restore/$base/tree/renamed/move.txt" 2>/dev/null || true)" \
+        "incremental chain restores renamed directory after st_dev change"
+    assert_file_missing "$restore/$base/tree/oldname/move.txt" \
+        "incremental chain removes old renamed path after st_dev change"
+    assert_file_missing "$restore/$base/tree/remove/old.txt" \
+        "incremental chain removes deleted directory after st_dev change"
+
+    # check_device = true restores device checking and redumps the subtree.
+    init_case t_files_device_check
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    snar="$files_dir/backup_files_${mnow}.snar"
+    write_files_config none never 'check_device = true'
+
+    mkdir -p "$D/tree/keep"
+    printf 'unchanged\n' > "$D/tree/keep/same.txt"
+    printf 'old\n' > "$D/tree/keep/change.txt"
+    printf '%s\n' "$D/tree" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "check_device=true setup full backup succeeds"
+    fake_dev="$(( $(stat -c '%d' -- "$D/tree") + 7777 ))"
+    rewrite_snapshot_devices "$snar" "$fake_dev" || fail "check_device=true snapshot rewrite succeeds"
+
+    sleep 1
+    printf 'changed\n' > "$D/tree/keep/change.txt"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "incremental with check_device=true succeeds"
+    assert_contains "$out" "Directory has been renamed" \
+        "check_device=true warns about changed st_dev"
+    inc="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print -quit)"
+    assert_file_exists "$inc" "check_device=true incremental archive exists"
+    zstd -dc -- "$inc" | tar -tf - > "$T/check-device.list"
+    base="${D#/}"
+    assert_contains "$T/check-device.list" "$base/tree/keep/same.txt" \
+        "check_device=true redumps unchanged file after st_dev change"
+    assert_contains "$T/check-device.list" "$base/tree/keep/change.txt" \
+        "check_device=true includes changed file"
+
+    # Real renames and new directories are logged for incremental archives.
+    init_case t_files_dir_warnings
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    write_files_config none never
+
+    mkdir -p "$D/tree/olddir" "$D/tree/keep"
+    printf 'move\n' > "$D/tree/olddir/file.txt"
+    printf 'keep\n' > "$D/tree/keep/file.txt"
+    printf '%s\n' "$D/tree" > "$TEST_INCLUDE"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "directory warnings setup full backup succeeds"
+    sleep 1
+    mv -- "$D/tree/olddir" "$D/tree/renamed"
+    mkdir -p "$D/tree/created"
+    printf 'new\n' > "$D/tree/created/file.txt"
+
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "directory warnings incremental succeeds"
+    assert_contains "$out" "Directory has been renamed" \
+        "incremental log reports renamed directory"
+    assert_contains "$out" "tree/renamed" "rename warning names new path"
+    assert_contains "$out" "Directory is new" \
+        "incremental log reports new directory"
+    assert_contains "$out" "tree/created" "new-directory warning names created path"
 }
 test_files_gpg_keys_and_verify_policies() {
     local out rc mnow pub_home archive gpg_log gpg_marker
@@ -7113,6 +7298,7 @@ assert general["on_error"] == "continue"
 files = data["modules"]["files"]
 assert files["encryption"] == "gpg"
 assert files["verify"] == "auto"
+assert files["check_device"] is False
 assert files["gpg_recipients"] == ["Backup Key <backup@localhost>"]
 assert files["include_list"] == "/etc/backup-tools/include_list.txt"
 assert files["exclude_list"] == "/etc/backup-tools/exclude_list.txt"
@@ -7141,7 +7327,10 @@ PY
             'gpg_home' \
             'encryption = "gpg"' \
             'encryption = "none"' \
-            'verify = "auto"'; do
+            'verify = "auto"' \
+            'check_device = false' \
+            '--no-check-device' \
+            'inode'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in '0.6.0' 'backup.conf' '--system' '--incus' \
@@ -7161,6 +7350,7 @@ test_module_manifest_and_contract
 test_config_discovery_and_paths
 test_files_create_gpg
 test_files_create_none
+test_files_incremental_device_check
 test_files_gpg_keys_and_verify_policies
 test_files_dependency_and_gpg_checks
 test_files_chain_state_and_errors

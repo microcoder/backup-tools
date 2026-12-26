@@ -31,6 +31,13 @@ on_error = "continue"
 # personal lists; create these files before the first backup.
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
+# false adds --no-check-device to incremental tar creation: directories are
+# matched by path and inode without requiring stable device numbers, avoiding
+# false full dumps when st_dev changes between reboots (for example Btrfs
+# subvolumes). true restores --check-device; that re-dumps the subtree when
+# st_dev changes, but both modes still trust inode/mtime and can miss a
+# recreated directory that reuses an inode while files keep old mtimes.
+check_device = false
 # "gpg" encrypts tar archives and the LUKS2 image key bundle with GPG.
 # "none" creates plain .tar.zst archives and plain SquashFS images.
 encryption = "gpg"

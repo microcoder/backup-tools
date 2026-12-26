@@ -309,6 +309,7 @@ on_error = "continue"
 [modules.files]
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
+check_device = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = [
@@ -337,6 +338,9 @@ threads = 0
 - `include_list` — include list path (default `include_list.txt`, resolved
   relative to the configuration directory);
 - `exclude_list` — exclude list path (default `exclude_list.txt`);
+- `check_device` — boolean (default `false`); `false` adds
+  `--no-check-device` to incremental tar creation, `true` restores GNU tar's
+  `--check-device`;
 - `encryption` — `"gpg"` (default) or `"none"`;
 - `verify` — `"auto"` (default), `"always"`, or `"never"`;
 - `gpg_recipients` — list of recipients (required in `gpg` mode);
@@ -531,6 +535,24 @@ Subsequent runs create incremental archives
 `backup_files_YYYY.MM.snar`. `--full` starts a new full chain (replacing the
 snapshot and manifest chain) while keeping existing archives. The `files`
 directory is `BACKUP_DIR/YYYY.MM/files/`.
+
+`check_device = false` (default) adds `--no-check-device` to GNU tar:
+directories are matched by path and inode without checking `st_dev`, avoiding
+false full subtree dumps when a reboot changes a device number (for example,
+Btrfs subvolumes can get different anonymous `st_dev` values). Set
+`check_device = true` to restore GNU tar's `--check-device`. Incremental runs
+also enable `--warning=rename-directory` and `--warning=new-directory` so
+renamed and new directories appear in the log as non-fatal warnings; full runs
+omit these directory warnings because they archive every path.
+
+Limitation of incremental tar: it relies on paths, inodes, and timestamps, not
+file contents. For example, if a directory is deleted and recreated (or a path
+is replaced by another filesystem/subvolume) and reuses an inode while its
+files keep old mtimes, tar may treat them as unchanged and omit them. With
+`check_device = false`, replacing a path with another filesystem/subvolume is
+not detected by device number; `check_device = true` restores that check and
+re-dumps the subtree when `st_dev` changes. Reusing an inode on the same
+filesystem can still be missed in either mode.
 
 Contents are read via GNU tar with sudo, preserving ownership, permissions,
 xattrs, POSIX ACLs, sparse files, hardlinks, symlinks, and FIFOs. Tar warnings

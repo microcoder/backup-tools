@@ -254,12 +254,25 @@ update_manifest() {
 
 create_tar_archive_stream() {
     local include_file="$1" tmp_snar="$2" progress_fifo="$3" tar_err_log="$4"
+    local incremental="${5:-0}"
+    # check_device=false avoids false full dumps when st_dev changes (for
+    # example Btrfs subvolume anonymous device numbers across reboots); true
+    # restores GNU tar device checking. Directory warnings are incremental-only
+    # because a full backup would report every directory as new.
     sudo_n bash -c '
         extra_opts=()
         if [ -n "$6" ]; then
             extra_opts=(--verbose "--index-file=$6")
         fi
-        tar --create "${extra_opts[@]}" \
+        device_opts=(--no-check-device)
+        if [ "$7" = "true" ]; then
+            device_opts=(--check-device)
+        fi
+        warning_opts=()
+        if [ "$8" = "1" ]; then
+            warning_opts=(--warning=rename-directory --warning=new-directory)
+        fi
+        tar --create "${extra_opts[@]}" "${device_opts[@]}" "${warning_opts[@]}" \
             --ignore-failed-read \
             --exclude-from="$1" \
             --files-from="$2" \
@@ -276,14 +289,14 @@ create_tar_archive_stream() {
         fi
         exit "$rc"
     ' bash "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
-        2>"$tar_err_log"
+        "$FILES_CHECK_DEVICE" "$incremental" 2>"$tar_err_log"
 }
 
 backup_files() {
     local files_dir="$BACKUP_DIR_FILES"
     local snar_file="${files_dir}/backup_files_${MNOW}.snar"
     local work_dir="" include_expanded archive_type base_name ext=".tar.zst"
-    local final_archive part_archive tmp_snar
+    local final_archive part_archive tmp_snar tar_incremental=0
     local -a ps=()
 
     mkdir -p -- "$files_dir" || {
@@ -330,6 +343,7 @@ backup_files() {
     tmp_snar="${work_dir}/snapshot.snar"
 
     if [[ "$archive_type" == "inc" ]]; then
+        tar_incremental=1
         cp -- "$snar_file" "$tmp_snar" || {
             log_error "Cannot copy existing snapshot file: $snar_file"
             return 1
@@ -356,7 +370,7 @@ backup_files() {
     # distinguished from sudo authentication failure (exit code 1).
     set +e
     if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-        create_tar_archive_stream "$include_expanded" "$tmp_snar" "$progress_fifo" "$tar_err_log" |
+        create_tar_archive_stream "$include_expanded" "$tmp_snar" "$progress_fifo" "$tar_err_log" "$tar_incremental" |
             zstd --threads="$FILES_THREADS" "-${FILES_ZSTD_LEVEL}" |
             gpg --batch --yes --trust-model always \
                 --encrypt "${recipient_args[@]}" \
@@ -364,7 +378,7 @@ backup_files() {
                 --output "$part_archive"
         ps=("${PIPESTATUS[@]}")
     else
-        create_tar_archive_stream "$include_expanded" "$tmp_snar" "$progress_fifo" "$tar_err_log" |
+        create_tar_archive_stream "$include_expanded" "$tmp_snar" "$progress_fifo" "$tar_err_log" "$tar_incremental" |
             zstd --threads="$FILES_THREADS" "-${FILES_ZSTD_LEVEL}" > "$part_archive"
         ps=("${PIPESTATUS[@]}")
     fi

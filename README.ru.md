@@ -145,6 +145,7 @@ on_error = "continue"
 [modules.files]
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
+check_device = false
 encryption = "gpg"          # "gpg" | "none"
 verify = "auto"             # "auto" | "always" | "never"
 gpg_recipients = [
@@ -170,6 +171,17 @@ threads = 0
 - `on_error` — `"continue"` (по умолчанию) продолжает остальные модули после
   ошибки; `"stop"` останавливается на первом сбойном модуле. При сбое модуля
   `backup-tools create` возвращает код 1.
+
+`[modules.files].check_device` по умолчанию равен `false` и добавляет
+`--no-check-device` при создании инкрементальных архивов tar, поэтому смена
+номера устройства (например, `st_dev` subvolume Btrfs после перезагрузки) не
+вызывает ложный полный дамп. Установите `check_device = true`, чтобы вернуть
+поведение GNU tar `--check-device`. Инкрементальный tar по-прежнему опирается
+на пути, inode и метки времени: воссозданный каталог с повторно использованным
+inode и файлами со старыми mtime может быть пропущен в обоих режимах, а
+`check_device = true` перевыгружает поддерево при смене устройства
+файловой системы/subvolume. Подробности — в
+[docs/help.ru.md](docs/help.ru.md).
 
 Неизвестные секции и ключи отклоняются. `create`, `modules`, `check`, `help`
 и `version` — встроенные команды ядра, а не обычные модули; имена `create`,

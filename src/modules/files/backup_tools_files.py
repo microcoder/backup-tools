@@ -32,6 +32,7 @@ ALLOWED_CONFIG_KEYS = {
     "verify",
     "include_list",
     "exclude_list",
+    "check_device",
     "zstd_level",
     "threads",
     "gpg_recipients",
@@ -65,6 +66,12 @@ def validate_files_config(section: Mapping[str, Any]) -> dict[str, Any]:
         raise ModuleConfigError(
             "Setting 'modules.files.verify' must be 'auto', 'always' or 'never' "
             f"(got '{_display(verify)}')"
+        )
+
+    if "check_device" in config and not isinstance(config["check_device"], bool):
+        raise ModuleConfigError(
+            "Setting 'modules.files.check_device' must be a boolean "
+            f"(got '{_display(config['check_device'])}')"
         )
 
     for key in ("include_list", "exclude_list"):

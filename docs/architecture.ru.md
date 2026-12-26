@@ -350,9 +350,17 @@ SquashFS на mapper вынесены в общие помощники `common.s
 
 Допустимые ключи `[modules.files]`: `encryption` (`"gpg"` по умолчанию или
 `"none"`), `verify` (`"auto"` по умолчанию, `"always"`, `"never"`),
-`include_list`, `exclude_list`, `zstd_level`, `threads`, `gpg_recipients`,
-`gpg_home`. Неизвестные ключи и неверные типы отклоняет
-`validate_files_config()`.
+`include_list`, `exclude_list`, `check_device` (логическое значение, по
+умолчанию `false`), `zstd_level`, `threads`, `gpg_recipients`, `gpg_home`.
+Неизвестные ключи и неверные типы отклоняет `validate_files_config()`.
+
+`create.sh` передаёт `--no-check-device` в GNU tar при `check_device = false`
+(`--check-device` при `true`), предотвращая ложный полный дамп при смене
+`st_dev` после перезагрузки (например, subvolume Btrfs). Инкрементальные
+запуски включают `--warning=rename-directory` и `--warning=new-directory`;
+предупреждения о каталогах остаются нефатальными. Полные запуски эти
+предупреждения не включают. Ограничения инкрементального tar см. в
+[help.ru.md](help.ru.md#файловый-бэкап-files).
 
 Действия:
 
@@ -451,6 +459,7 @@ on_error = "continue"
 [modules.files]
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
+check_device = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = ["Backup Key <backup@example.org>"]
