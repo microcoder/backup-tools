@@ -354,10 +354,12 @@ threads = 0
 - `threads` — non-negative integer, `0` = automatic (default `0`).
 
 Include/exclude list format: one path or shell glob per line; blank lines and
-lines starting with `#` are ignored. Literal paths that do not exist and
-patterns matching nothing are skipped with a warning. If no include entries
-remain, the backup fails. Exclude patterns are passed to GNU tar's
-`--exclude-from`.
+lines starting with `#` are ignored. Include literals and patterns are checked
+and expanded with the same privileges as tar (through `sudo` unless running as
+root), so entries in root-only directories are included. Literal paths that do
+not exist and patterns matching nothing are skipped with a warning. If no
+include entries remain, the backup fails. Exclude patterns are passed to GNU
+tar's `--exclude-from`.
 
 ## Command-line interface
 

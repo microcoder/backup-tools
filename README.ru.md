@@ -403,7 +403,9 @@ journalctl -u backup-tools.service
 
 Интеграционный набор использует временные каталоги, локальные заглушки и
 настоящие GnuPG, tar, zstd, cryptsetup и squashfs-tools; привилегированные
-команды (`sudo`, `mount`, `umount`) и `incus` заменяются заглушками:
+команды (`sudo`, `mount`, `umount`) и `incus` заменяются заглушками, кроме
+регрессии include-glob для root-only каталога — она использует настоящий
+`sudo` без пароля, когда доступен, и иначе пропускается:
 
 ```bash
 bash tests/run_tests.sh

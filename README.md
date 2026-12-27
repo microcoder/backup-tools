@@ -390,7 +390,9 @@ The same help files are installed under `/usr/share/doc/backup-tools/`.
 
 The integration suite uses temporary directories, local tempfile/mock
 configurations, and real GnuPG, tar, zstd, cryptsetup, and squashfs-tools;
-privileged commands (`sudo`, `mount`, `umount`) and `incus` are stubbed:
+privileged commands (`sudo`, `mount`, `umount`) and `incus` are stubbed,
+except the root-only include-glob regression uses real passwordless `sudo` when
+available and skips otherwise:
 
 ```bash
 bash tests/run_tests.sh

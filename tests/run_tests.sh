@@ -27,6 +27,7 @@ REAL_CRYPTSETUP="$(type -P cryptsetup)"
 REAL_MKSQUASHFS="$(type -P mksquashfs)"
 REAL_SHA256SUM="$(type -P sha256sum)"
 REAL_MV="$(type -P mv)"
+REAL_SUDO="$(type -P sudo || true)"
 if [[ -z "$REAL_CRYPTSETUP" || -z "$REAL_MKSQUASHFS" ]]; then
     echo "cryptsetup and squashfs-tools are required for tests" >&2
     exit 1
@@ -42,11 +43,19 @@ PASS=0
 FAIL=0
 FAILED_TESTS=()
 SKIPPED=0
+ROOT_CLEANUP_PATHS=()
 
 cleanup_all() {
+    local root_path
     if command -v gpgconf >/dev/null 2>&1; then
         GNUPGHOME="$SHARED_GNUPGHOME" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
     fi
+    for root_path in "${ROOT_CLEANUP_PATHS[@]:-}"; do
+        [[ -n "$root_path" ]] || continue
+        if [[ -n "$REAL_SUDO" ]]; then
+            "$REAL_SUDO" -n rm -rf -- "$root_path" >/dev/null 2>&1 || true
+        fi
+    done
     rm -rf -- "$TEST_ROOT" 2>/dev/null || true
 }
 trap cleanup_all EXIT
@@ -226,7 +235,7 @@ if [[ -n "${FAKE_SUDO_HANG_MARKER:-}" && " ${args[*]} " == *" ${hang_cmd} "* ]];
     sleep "${FAKE_SUDO_HANG_SECONDS:-30}"
 fi
 
-if [[ "${FAKE_SUDO_FAIL_TAR:-0}" == "1" && " ${args[*]} " == *" bash -c "* ]]; then
+if [[ "${FAKE_SUDO_FAIL_TAR:-0}" == "1" && " ${args[*]} " == *" tar --create "* ]]; then
     exit 2
 fi
 
@@ -2746,6 +2755,84 @@ test_files_incremental_device_check() {
         "incremental log reports new directory"
     assert_contains "$out" "tree/created" "new-directory warning names created path"
 }
+test_files_include_glob_with_tar_privileges() {
+    local out rc files_dir D root_dir archive list
+    local use_real_sudo=0
+
+    if [[ "$(id -u)" == "0" ]]; then
+        use_real_sudo=0
+    elif [[ -n "$REAL_SUDO" ]] && "$REAL_SUDO" -n true >/dev/null 2>&1; then
+        use_real_sudo=1
+    else
+        skip "root-only include glob expansion needs root or passwordless sudo"
+        return 0
+    fi
+
+    init_case t_files_root_glob
+    out="$T/out"
+    files_dir="$TEST_BACKUP_DIR/$(date +%Y.%m)/files"
+    D="$T/data"
+    root_dir="$D/root-only"
+    ROOT_CLEANUP_PATHS+=("$root_dir")
+
+    if ((use_real_sudo)); then
+        "$REAL_SUDO" -n mkdir -p -- "$root_dir"
+        "$REAL_SUDO" -n bash -c '
+            printf "secret-one\n" > "$1/one.secret"
+            printf "secret-two\n" > "$1/two.secret"
+            printf "literal\n" > "$1/literal.txt"
+            chown -R root:root -- "$1"
+            chmod 700 -- "$1"
+        ' bash "$root_dir"
+        rm -f -- "$T/bin/sudo"
+        ln -s "$REAL_SUDO" "$T/bin/sudo"
+    else
+        mkdir -p -- "$root_dir"
+        printf 'secret-one\n' > "$root_dir/one.secret"
+        printf 'secret-two\n' > "$root_dir/two.secret"
+        printf 'literal\n' > "$root_dir/literal.txt"
+        chmod 700 -- "$root_dir"
+    fi
+
+    if ((use_real_sudo)) && [[ -n "$(compgen -G "$root_dir/*.secret" 2>/dev/null || true)" ]]; then
+        skip "root-only include glob test cannot deny invoking user"
+        "$REAL_SUDO" -n rm -rf -- "$root_dir" >/dev/null 2>&1 || true
+        return 0
+    fi
+
+    cat > "$TEST_INCLUDE" <<EOF
+$root_dir/*.secret
+$root_dir/literal.txt
+EOF
+    write_files_config none never
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "root-only include glob backup succeeds"
+    assert_not_contains "$out" "Include pattern matched nothing" \
+        "root-only include glob is expanded"
+    assert_not_contains "$out" "Include path not found" \
+        "root-only literal include is found"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "root-only include archive exists"
+    list="$T/root-glob.list"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$list" 2>/dev/null; then
+        assert_contains "$list" "${root_dir#/}/one.secret" \
+            "root-only include glob includes first match"
+        assert_contains "$list" "${root_dir#/}/two.secret" \
+            "root-only include glob includes second match"
+        assert_contains "$list" "${root_dir#/}/literal.txt" \
+            "root-only literal include is archived"
+    else
+        fail "root-only include archive is readable"
+    fi
+
+    if ((use_real_sudo)); then
+        "$REAL_SUDO" -n rm -rf -- "$root_dir" >/dev/null 2>&1 || true
+    fi
+}
+
 test_files_gpg_keys_and_verify_policies() {
     local out rc mnow pub_home archive gpg_log gpg_marker
     local fpr1 fpr2 home1 home2 bundle1 bundle2 new_image new_key
@@ -6704,6 +6791,8 @@ test_privileges_and_sudo() {
     assert_eq "" "$bad_sudo" "privileges: all sudo calls are core validation or non-interactive"
     assert_contains "$TEST_SUDO_LOG" "--non-interactive -- bash -c" \
         "privileges: module privileged tar runs non-interactively"
+    assert_contains "$TEST_SUDO_LOG" "compgen -G" \
+        "privileges: include patterns are expanded via sudo"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "privileges: successful create releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "privileges: successful create leaves no residue"
 
@@ -7463,6 +7552,7 @@ test_module_manifest_and_contract
 test_config_discovery_and_paths
 test_files_create_gpg
 test_files_create_none
+test_files_include_glob_with_tar_privileges
 test_files_incremental_device_check
 test_files_gpg_keys_and_verify_policies
 test_files_dependency_and_gpg_checks

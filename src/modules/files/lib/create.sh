@@ -168,35 +168,49 @@ print_dry_run() {
 expand_include_list() {
     local input="$1"
     local output="$2"
-    local line match
-    local -a matches=()
+    local warnings="${output}.warnings"
+    local warning rc=0
 
     : > "$output" || return 1
+    : > "$warnings" || return 1
 
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ -z "$line" || "$line" == \#* ]] && continue
-
-        if [[ "$line" == *'*'* || "$line" == *'?'* || "$line" == *'['* ]]; then
-            matches=()
-            while IFS= read -r match; do
-                [[ -n "$match" ]] && matches+=("$match")
-            done < <(compgen -G "$line" || true)
-
-            if ((${#matches[@]} == 0)); then
-                log_warn "Include pattern matched nothing, skipping: $line"
+    # Expand paths and globs under the same privileges as tar so entries
+    # inside root-only directories are not silently skipped.
+    sudo_n bash -c '
+        set -e
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ -z "$line" || "$line" == \#* ]]; then
                 continue
             fi
-            for match in "${matches[@]}"; do
-                printf '%s\n' "$match" >> "$output" || return 1
-            done
-        else
-            if [[ -e "$line" || -L "$line" ]]; then
-                printf '%s\n' "$line" >> "$output" || return 1
+
+            if [[ "$line" == *"*"* || "$line" == *"?"* || "$line" == *"["* ]]; then
+                matches=()
+                while IFS= read -r match; do
+                    if [[ -n "$match" ]]; then
+                        matches+=("$match")
+                    fi
+                done < <(compgen -G "$line" || true)
+
+                if ((${#matches[@]} == 0)); then
+                    printf "%s\n" "Include pattern matched nothing, skipping: $line" >&3
+                    continue
+                fi
+                for match in "${matches[@]}"; do
+                    printf "%s\n" "$match"
+                done
+            elif [[ -e "$line" || -L "$line" ]]; then
+                printf "%s\n" "$line"
             else
-                log_warn "Include path not found, skipping: $line"
+                printf "%s\n" "Include path not found, skipping: $line" >&3
             fi
-        fi
-    done < "$input"
+        done < "$1"
+    ' bash "$input" 3>"$warnings" >"$output" || rc=$?
+
+    while IFS= read -r warning || [[ -n "$warning" ]]; do
+        log_warn "$warning"
+    done < "$warnings"
+    rm -f -- "$warnings" || true
+    return "$rc"
 }
 
 update_manifest() {

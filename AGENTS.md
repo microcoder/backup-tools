@@ -77,7 +77,8 @@ backups unless the user asks.
 
 Full integration/API suite (requires `bash`, Python 3.11+, `tar`, `zstd`,
 `gnupg`, `cryptsetup`, `squashfs-tools`; privileged commands and `incus` are
-stubbed; uses temporary directories):
+stubbed, except the root-only include-glob regression uses real passwordless
+`sudo` when available and skips otherwise; uses temporary directories):
 
 ```bash
 bash tests/run_tests.sh

@@ -350,7 +350,10 @@ across reboots (for example Btrfs subvolumes). Incremental runs enable
 `--warning=rename-directory` and `--warning=new-directory`; full runs disable
 them (`--warning=no-rename-directory`, `--warning=no-new-directory`) so
 `--verbose` progress output does not report every directory as new. Directory
-warnings remain non-fatal. See
+warnings remain non-fatal. Include-list literals and glob patterns are checked
+and expanded in a privileged `bash -c` helper before tar starts, so matching
+uses tar's privileges and entries inside root-only directories are not skipped;
+skipped-entry warnings are returned to the module logger. See
 [help.md](help.md#files-backup) for the incremental-tar limitations.
 
 Actions:
@@ -682,7 +685,9 @@ GitHub Releases:
 `tests/run_tests.sh` is a self-contained Bash integration/API suite. It uses
 temporary directories for backup data and configuration, real `tar`, `zstd`,
 GnuPG, `cryptsetup`, and `squashfs-tools`, and local stubs for privileged
-commands (`sudo`, `mount`, `umount`) and `incus`. It exercises CLI parsing,
+commands (`sudo`, `mount`, `umount`) and `incus`; the root-only include-glob
+regression uses real passwordless `sudo` when available (or root) and skips
+otherwise. It exercises CLI parsing,
 module API validation, plugin loading, config validation, lock/staging
 behavior, `files` encryption/verification (including explicit `files verify`),
 repacking/image operations, `incus` export behavior, packaging expectations,
