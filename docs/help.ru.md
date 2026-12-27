@@ -4,7 +4,7 @@
 
 ## Назначение и состав
 
-`backup-tools` 0.9 — модульный инструмент резервного копирования. Ядро на
+`backup-tools` 0.10 — модульный инструмент резервного копирования. Ядро на
 Python 3.11+ (только стандартная библиотека) реализует CLI, конфигурацию,
 реестр модулей, блокировку, staging-каталоги, привилегии и оркестрацию.
 Функциональность вынесена в модули, реализующие Python plugin API
@@ -385,7 +385,7 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 | `backup-tools modules [info MODULE]` | Список установленных модулей или метаданные и состояние одного модуля |
 | `backup-tools check [MODULE]` | Запуск действия `check` для включённых модулей или одного модуля |
 | `backup-tools help [MODULE [ACTION]]` | Справка по ядру, модулю или действию |
-| `backup-tools version`, `--version`, `-v` | Версия ядра (`0.9.5`) |
+| `backup-tools version`, `--version`, `-v` | Версия ядра (`0.10.0`) |
 
 `backup-tools doctor` — скрытый устаревший алиас `backup-tools check`; он
 выводит предупреждение в stderr. Действия `check` модулей вызываются только
@@ -511,7 +511,7 @@ modules/
 ```python
 class ExampleModule(BackupModule):
     id = "example"
-    version = "0.9.5"
+    version = "0.10.0"
     description = "Example module"
 
     @action()

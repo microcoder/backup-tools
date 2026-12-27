@@ -4,7 +4,7 @@
 
 url="https://github.com/microcoder/backup-tools"
 pkgname=backup-tools
-pkgver=0.9.5
+pkgver=0.10.0
 pkgrel=1
 pkgdesc="Modular backup tool for files and Incus with SquashFS/LUKS2 repacking"
 arch=('any')

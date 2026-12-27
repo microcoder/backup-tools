@@ -4,7 +4,7 @@
 
 ## Purpose and components
 
-`backup-tools` 0.9 is a modular backup tool. A Python 3.11+ standard-library
+`backup-tools` 0.10 is a modular backup tool. A Python 3.11+ standard-library
 core implements the CLI, configuration, module registry, locking, staging,
 privileges, and orchestration. Functionality lives in modules that implement
 the Python plugin API (`BackupModule`); a module may be written in Python or
@@ -383,7 +383,7 @@ Core commands (built into the core, not modules):
 | `backup-tools modules [info MODULE]` | List installed modules or show metadata and enabled state for one module |
 | `backup-tools check [MODULE]` | Run the module's `check` action for enabled modules or one module |
 | `backup-tools help [MODULE [ACTION]]` | Show core, module, or action help |
-| `backup-tools version`, `--version`, `-v` | Show the core version (`0.9.5`) |
+| `backup-tools version`, `--version`, `-v` | Show the core version (`0.10.0`) |
 
 `backup-tools doctor` is a hidden deprecated alias for `backup-tools check`; it
 prints a warning to stderr. Module `check` actions are invoked only through
@@ -508,7 +508,7 @@ or invalid options exit 2. For example:
 ```python
 class ExampleModule(BackupModule):
     id = "example"
-    version = "0.9.5"
+    version = "0.10.0"
     description = "Example module"
 
     @action()
