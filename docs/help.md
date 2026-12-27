@@ -700,7 +700,10 @@ Repacking:
 
 1. Extracts the full archive and all increments in manifest order into a
    temporary directory inside `BACKUP_DIR` (the live filesystem is not
-   modified).
+   modified). On an interactive terminal each compressed archive is streamed
+   through `dd status=progress` before `gpg`/`zstd` to show a byte-based
+   extraction bar; non-interactive runs use `dd status=none` and emit no
+   progress.
 2. Builds and verifies SquashFS with
    `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs`
    plus `-quiet -percentage` in an interactive terminal or `-no-progress`
@@ -718,14 +721,19 @@ Repacking:
 7. Deletes the source tar archives and `.snar` files only after successful
    verification and manifest commit.
 
-Repack logs identify the stages as `Building SquashFS filesystem for:
+Repack logs identify the stages as `Extracting full: <archive> -> <directory>`,
+`Extracting inc: <archive> -> <directory>`, `Building SquashFS filesystem for:
 <target image>`, `Creating LUKS2 container for: <target image>`, and
-`Writing SquashFS into LUKS2 container...`. On an interactive terminal the
-SquashFS build and LUKS2 write also show bars such as
-`Building SquashFS filesystem: [####------] 42%` and
-`Writing SquashFS into LUKS2 container: [####------] 42%`. Progress bars are
-disabled by `--non-interactive`, `BACKUP_PROGRESS=0`, or redirected output,
-and never add carriage returns to logs.
+`Writing SquashFS into LUKS2 container...`. On an interactive terminal archive
+extraction, SquashFS build, and LUKS2 write also show bars such as
+`Extracting full: [####------] 42%`, `Extracting inc: [####------] 42%`,
+`Building SquashFS filesystem: [####------] 42%`, and
+`Writing SquashFS into LUKS2 container: [####------] 42%`. Extraction progress
+is based on bytes read from the compressed archive (`dd status=progress` before
+`gpg`/`zstd`); per-file `tar --verbose`/`--index-file` extraction progress is
+not used. Progress bars are disabled by `--non-interactive`,
+`BACKUP_PROGRESS=0`, or redirected output, and never add carriage returns to
+logs.
 
 If any step before publication fails, temporary files, published partial
 files, LUKS mappings, and the staging directory are cleaned up; the source

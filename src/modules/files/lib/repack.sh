@@ -464,43 +464,107 @@ extract_tar_stream() {
 
 extract_manifest_archives() {
     local extract_dir="$1"
-    local i archive tar_err_log
+    local i archive tar_err_log dd_err_log label archive_size
+    local tar_progress_fifo filter_pid filter_rc
+    local dd_rc gpg_rc zstd_rc tar_rc
     local -a ps=()
     for i in "${!MANIFEST_FILES[@]}"; do
         archive="${TARGET_DIR}/${MANIFEST_FILES[$i]}"
-        log_info "Extracting ${MANIFEST_TYPES[$i]}: ${MANIFEST_FILES[$i]} -> ${extract_dir}"
+        label="Extracting ${MANIFEST_TYPES[$i]}"
+        log_info "${label}: ${MANIFEST_FILES[$i]} -> ${extract_dir}"
 
-        local -a tar_opts=()
         tar_err_log="${STAGING_DIR}/tar.stderr"
-        : > "$tar_err_log"
-        if start_progress "${STAGING_DIR}/extract-progress.fifo" "Extracting"; then
-            tar_opts=(--verbose "--index-file=$PROGRESS_FIFO")
-        fi
-        set +e
-        if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-            gpg --quiet --decrypt "$archive" |
-                zstd --decompress --stdout |
-                extract_tar_stream "$extract_dir" "$tar_err_log" "${tar_opts[@]}"
-            ps=("${PIPESTATUS[@]}")
+        dd_err_log="${STAGING_DIR}/extract.dd.stderr"
+        : > "$tar_err_log" || die "Cannot create tar stderr log: $tar_err_log"
+        : > "$dd_err_log" || die "Cannot create extraction dd stderr log: $dd_err_log"
+        filter_pid=""
+        filter_rc=0
+
+        if progress_enabled; then
+            archive_size="$(stat -c '%s' -- "$archive")" ||
+                die "Cannot get archive size: $archive"
+            [[ "$archive_size" =~ ^[0-9]+$ && "$archive_size" -gt 0 ]] ||
+                die "Invalid archive size: $archive"
+
+            tar_progress_fifo="${STAGING_DIR}/extract-progress.fifo"
+            rm -f -- "$tar_progress_fifo" 2>/dev/null || true
+            mkfifo -- "$tar_progress_fifo" ||
+                die "Cannot create extraction progress FIFO: $tar_progress_fifo"
+            PROGRESS_ACTIVE=1
+            set +e
+            (
+                tr '\r' '\n' < "$tar_progress_fifo" |
+                    progress_filter_bytes "$label" "$archive_size" "$dd_err_log"
+            ) &
+            filter_pid=$!
+            if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+                LC_ALL=C dd if="$archive" bs=4M status=progress \
+                    2>"$tar_progress_fifo" |
+                    gpg --quiet --decrypt |
+                    zstd --decompress --stdout |
+                    extract_tar_stream "$extract_dir" "$tar_err_log"
+                ps=("${PIPESTATUS[@]}")
+            else
+                LC_ALL=C dd if="$archive" bs=4M status=progress \
+                    2>"$tar_progress_fifo" |
+                    zstd --decompress --stdout |
+                    extract_tar_stream "$extract_dir" "$tar_err_log"
+                ps=("${PIPESTATUS[@]}")
+            fi
+            wait "$filter_pid"
+            filter_rc=$?
+            set -e
+            PROGRESS_ACTIVE=0
+            rm -f -- "$tar_progress_fifo" 2>/dev/null || true
+            if ((filter_rc != 0)); then
+                log_warn "Extraction progress filter failed for ${MANIFEST_FILES[$i]}"
+            fi
         else
-            zstd --decompress --stdout "$archive" |
-                extract_tar_stream "$extract_dir" "$tar_err_log" "${tar_opts[@]}"
-            ps=("${PIPESTATUS[@]}")
+            set +e
+            if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
+                LC_ALL=C dd if="$archive" bs=4M status=none \
+                    2>"$dd_err_log" |
+                    gpg --quiet --decrypt |
+                    zstd --decompress --stdout |
+                    extract_tar_stream "$extract_dir" "$tar_err_log"
+                ps=("${PIPESTATUS[@]}")
+            else
+                LC_ALL=C dd if="$archive" bs=4M status=none \
+                    2>"$dd_err_log" |
+                    zstd --decompress --stdout |
+                    extract_tar_stream "$extract_dir" "$tar_err_log"
+                ps=("${PIPESTATUS[@]}")
+            fi
+            set -e
         fi
-        stop_progress
-        set -e
+
         if [[ -s "$tar_err_log" ]]; then
             if ! cat -- "$tar_err_log" >&2; then
                 log_warn "Failed to read tar stderr log: $tar_err_log"
             fi
         fi
         if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then
-            if ((${ps[0]:-1} != 0 || ${ps[1]:-1} != 0 || ${ps[2]:-1} != 0)); then
-                die "Failed to extract ${MANIFEST_FILES[$i]} (gpg=${ps[0]:-1}, zstd=${ps[1]:-1}, tar/sudo=${ps[2]:-1})"
+            dd_rc="${ps[0]:-1}"
+            gpg_rc="${ps[1]:-1}"
+            zstd_rc="${ps[2]:-1}"
+            tar_rc="${ps[3]:-1}"
+            if ((dd_rc != 0 || gpg_rc != 0 || zstd_rc != 0 || tar_rc != 0)); then
+                if [[ -s "$dd_err_log" ]]; then
+                    cat -- "$dd_err_log" >&2 ||
+                        log_warn "Failed to read dd stderr log: $dd_err_log"
+                fi
+                die "Failed to extract ${MANIFEST_FILES[$i]} (dd=${dd_rc}, gpg=${gpg_rc}, zstd=${zstd_rc}, tar/sudo=${tar_rc})"
             fi
         else
-            if ((${ps[0]:-1} != 0 || ${ps[1]:-1} != 0)); then
-                die "Failed to extract ${MANIFEST_FILES[$i]} (zstd=${ps[0]:-1}, tar/sudo=${ps[1]:-1})"
+            dd_rc="${ps[0]:-1}"
+            zstd_rc="${ps[1]:-1}"
+            tar_rc="${ps[2]:-1}"
+            if ((dd_rc != 0 || zstd_rc != 0 || tar_rc != 0)); then
+                if [[ -s "$dd_err_log" ]]; then
+                    cat -- "$dd_err_log" >&2 ||
+                        log_warn "Failed to read dd stderr log: $dd_err_log"
+                fi
+                die "Failed to extract ${MANIFEST_FILES[$i]} (dd=${dd_rc}, zstd=${zstd_rc}, tar/sudo=${tar_rc})"
             fi
         fi
     done

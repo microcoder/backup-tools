@@ -707,7 +707,10 @@ backup-tools --dry-run files repack /mnt/backup/2026.01/files
 
 1. Распаковывает полный архив и все инкременты в порядке манифеста во
    временный каталог внутри `BACKUP_DIR` (живая файловая система не
-   изменяется).
+   изменяется). В интерактивном терминале каждый сжатый архив передаётся
+   через `dd status=progress` перед `gpg`/`zstd`, показывая полосу прогресса
+   по байтам; неинтерактивные запуски используют `dd status=none` и не
+   выводят прогресс.
 2. Собирает и проверяет SquashFS командой
    `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs`
    с `-quiet -percentage` в интерактивном терминале или `-no-progress` в
@@ -726,14 +729,20 @@ backup-tools --dry-run files repack /mnt/backup/2026.01/files
 7. Удаляет исходные tar-архивы и файлы `.snar` только после успешной проверки
    и фиксации манифеста.
 
-В логе перепаковки этапы обозначены как `Building SquashFS filesystem for:
-<target image>`, `Creating LUKS2 container for: <target image>` и
-`Writing SquashFS into LUKS2 container...`. В интерактивном терминале сборка
-SquashFS и запись в LUKS2 также показывают полосы прогресса, например
+В логе перепаковки этапы обозначены как `Extracting full: <архив> ->
+<каталог>`, `Extracting inc: <архив> -> <каталог>`, `Building SquashFS
+filesystem for: <target image>`, `Creating LUKS2 container for: <target
+image>` и `Writing SquashFS into LUKS2 container...`. В интерактивном
+терминале распаковка архивов, сборка SquashFS и запись в LUKS2 также
+показывают полосы прогресса, например
+`Extracting full: [####------] 42%`, `Extracting inc: [####------] 42%`,
 `Building SquashFS filesystem: [####------] 42%` и
-`Writing SquashFS into LUKS2 container: [####------] 42%`. Полосы прогресса
-отключаются при `--non-interactive`, `BACKUP_PROGRESS=0` и перенаправленном
-выводе и никогда не добавляют символы возврата каретки в логи.
+`Writing SquashFS into LUKS2 container: [####------] 42%`. Прогресс
+распаковки считается по прочитанным байтам сжатого архива (`dd
+status=progress` перед `gpg`/`zstd`); пофайловый прогресс
+`tar --verbose`/`--index-file` не используется. Полосы прогресса отключаются
+при `--non-interactive`, `BACKUP_PROGRESS=0` и перенаправленном выводе и
+никогда не добавляют символы возврата каретки в логи.
 
 При ошибке до публикации временные файлы, частично опубликованные файлы,
 LUKS-mapper и staging-каталог очищаются; исходные архивы и `manifest.txt`

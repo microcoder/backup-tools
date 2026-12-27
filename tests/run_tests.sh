@@ -22,6 +22,7 @@ GPG_UID_2='Recovery Key <recovery@localhost>'
 PASSWORD='testpass'
 BASE_PATH="$PATH"
 REAL_TAR="$(type -P tar)"
+REAL_DD="$(type -P dd)"
 REAL_GPG="$(type -P gpg)"
 REAL_CRYPTSETUP="$(type -P cryptsetup)"
 REAL_MKSQUASHFS="$(type -P mksquashfs)"
@@ -3777,11 +3778,12 @@ EOF
 test_files_repack_gpg() {
     local out rc mnow files_dir D full inc new_image new_key new_header restore
     local manifest bundle key_hex luks_uuid tamper_dir tamper_inc badcrypt_dir badcrypt_full
-    local badcrypt_sha badcrypt_manifest mksquashfs_log extract_staging
+    local badcrypt_sha badcrypt_manifest mksquashfs_log dd_args_log extract_staging
     local mksq_line rm_extract_line luks_format_line rm_sqfs_line header_line
     local sidecar_base keyslot_count
     init_case t_repack_gpg
     mksquashfs_log="$T/mksquashfs.args"
+    dd_args_log="$T/dd.args"
     out="$T/out"
     mnow="$(date +%Y.%m)"
     files_dir="$TEST_BACKUP_DIR/$mnow/files"
@@ -3888,6 +3890,12 @@ printf '%s\n' "\$*" > "$mksquashfs_log"
 exec "$REAL_MKSQUASHFS" "\$@"
 EOF
     chmod +x "$T/bin/mksquashfs"
+    cat > "$T/bin/dd" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dd_args_log"
+exec "$REAL_DD" "\$@"
+EOF
+    chmod +x "$T/bin/dd"
 
     # Repack must not create documentation in backup directories, but must
     # preserve legacy help.md files left by older versions.
@@ -3902,7 +3910,7 @@ EOF
         printf '%s\n' "$PASSWORD" | "$CLI" files repack
     ) >"$out" 2>&1
     rc=$?
-    rm -f -- "$T/bin/mksquashfs"
+    rm -f -- "$T/bin/mksquashfs" "$T/bin/dd"
     assert_status 0 "$rc" "repack succeeds outside BACKUP_DIR without directory argument"
     assert_contains "$mksquashfs_log" ".squashfs " "SquashFS staging name has one extension"
     assert_not_contains "$mksquashfs_log" ".squashfs.squashfs" \
@@ -3916,6 +3924,14 @@ EOF
         "repack shows extraction destination for full archive"
     assert_contains "$out" "Extracting inc: ${inc##*/} -> ${extract_staging}" \
         "repack shows extraction destination for incremental archive"
+    assert_true "non-interactive repack reads archives with dd status=none" \
+        grep -Eq 'backup_files_[^ ]*_full\.tar\.zst\.gpg .*status=none' "$dd_args_log"
+    assert_not_contains "$dd_args_log" "status=progress" \
+        "non-interactive repack does not request extraction dd progress"
+    assert_not_contains "$out" "Extracting full: [" \
+        "non-interactive repack shows no full archive extraction progress bar"
+    assert_not_contains "$out" "Extracting inc: [" \
+        "non-interactive repack shows no incremental archive extraction progress bar"
     assert_contains "$out" "Building SquashFS filesystem for: backup_files_" \
         "repack logs SquashFS build stage"
     assert_not_contains "$out" "Building SquashFS image:" \
@@ -4246,7 +4262,7 @@ test_files_repack_manifest_validation() {
 }
 test_files_repack_plain() {
     local out rc mnow files_dir D full inc new_image restore gpg_marker manifest
-    local list_out
+    local list_out pty_out
     init_case t_repack_plain
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -4384,6 +4400,40 @@ EOF
     rc=$?
     assert_status 2 "$rc" "plain repack rejects already repacked directory"
     assert_contains "$out" "already repacked" "plain already repacked error is reported"
+
+    # Plain repack also shows percentage bars for extraction in a terminal.
+    init_case t_repack_plain_progress
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    printf 'plain-progress-v1\n' > "$D/progress.txt"
+    printf '%s\n' "$D/progress.txt" > "$TEST_INCLUDE"
+    write_files_config none auto
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "plain progress setup full backup succeeds"
+    sleep 1
+    printf 'plain-progress-inc\n' > "$D/progress-inc.txt"
+    printf '%s\n%s\n' "$D/progress.txt" "$D/progress-inc.txt" > "$TEST_INCLUDE"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "plain progress setup incremental backup succeeds"
+
+    pty_out="$T/plain-pty-out"
+    rc="$(run_in_pty "$pty_out" "" "$CLI" files repack "$files_dir")"
+    assert_status 0 "$rc" "terminal: interactive PTY plain repack succeeds"
+    assert_not_contains "$pty_out" "Extracting:" \
+        "terminal: plain repack no longer shows per-file extraction progress"
+    assert_true "terminal: plain repack shows full archive extraction progress bar" \
+        grep -aqE 'Extracting full:.*\[[#-]+\] [0-9]+%' "$pty_out"
+    assert_true "terminal: plain repack shows incremental archive extraction progress bar" \
+        grep -aqE 'Extracting inc:.*\[[#-]+\] [0-9]+%' "$pty_out"
+    assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY plain repack leaves no residue"
+    assert_file_exists "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.img' -print -quit)" \
+        "terminal: PTY plain repack creates plain SquashFS image"
 }
 
 test_files_repack_requires_private_key() {
@@ -6930,7 +6980,7 @@ test_privileges_and_sudo() {
 }
 
 test_terminal_logging_and_progress() {
-    local out rc mnow files_dir D image mksq_pty_log
+    local out rc mnow files_dir D image mksq_pty_log dd_pty_log tar_pty_log
     init_case t_terminal_plain
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -6979,28 +7029,58 @@ test_terminal_logging_and_progress() {
         "terminal: PTY create creates encrypted archive"
     assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY create leaves no temp FIFO residue"
 
-    # Interactive repack also prompts once and shows extraction progress,
-    # SquashFS build progress and LUKS2 write progress.
+    # Add an incremental archive so repack shows bars for both full and inc.
     sleep 1
+    printf 'pty-incremental\n' > "$D/pty-inc.txt"
+    printf '%s\n' "$D/pty-inc.txt" >> "$TEST_INCLUDE"
+    out="$T/pty-inc-out"
+    rc="$(run_in_pty "$out" "" "$CLI" files create)"
+    assert_status 0 "$rc" "terminal: interactive PTY incremental create succeeds"
+    assert_contains "$out" "Creating inc files backup:" \
+        "terminal: PTY incremental create creates an incremental archive"
+    assert_file_exists "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst.gpg' -print -quit)" \
+        "terminal: PTY incremental archive exists"
+
+    # Interactive repack also prompts once and shows extraction bars for both
+    # archives, SquashFS build progress and LUKS2 write progress.
     out="$T/repack-out"
     mksq_pty_log="$T/mksquashfs-pty.args"
+    dd_pty_log="$T/dd-pty.args"
+    tar_pty_log="$T/tar-pty.args"
     cat > "$T/bin/mksquashfs" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" > "$mksq_pty_log"
 exec "$REAL_MKSQUASHFS" "\$@"
 EOF
     chmod +x "$T/bin/mksquashfs"
+    cat > "$T/bin/dd" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dd_pty_log"
+exec "$REAL_DD" "\$@"
+EOF
+    chmod +x "$T/bin/dd"
+    cat > "$T/bin/tar" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$tar_pty_log"
+exec "$REAL_TAR" "\$@"
+EOF
+    chmod +x "$T/bin/tar"
     rm -f -- "$TEST_SUDO_AUTH"
     : > "$TEST_SUDO_LOG"
     rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" files repack "$files_dir")"
-    rm -f -- "$T/bin/mksquashfs"
+    rm -f -- "$T/bin/mksquashfs" "$T/bin/dd" "$T/bin/tar"
     assert_status 0 "$rc" "terminal: interactive PTY repack succeeds"
     assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
         "terminal: PTY repack asks for sudo password once"
     assert_not_contains "$out" "$PASSWORD" "terminal: PTY repack does not echo password"
     assert_eq 1 "$(grep -a -Fc 'Using GPG key:' "$out" || true)" \
         "terminal: PTY repack resolves the GPG key once"
-    assert_contains "$out" "Extracting:" "terminal: interactive repack shows extraction progress"
+    assert_not_contains "$out" "Extracting:" \
+        "terminal: interactive repack no longer shows per-file extraction progress"
+    assert_true "terminal: interactive repack shows full archive extraction progress bar" \
+        grep -aqE 'Extracting full:.*\[[#-]+\] [0-9]+%' "$out"
+    assert_true "terminal: interactive repack shows incremental archive extraction progress bar" \
+        grep -aqE 'Extracting inc:.*\[[#-]+\] [0-9]+%' "$out"
     assert_contains "$out" "Building SquashFS filesystem for: backup_files_" \
         "terminal: interactive repack logs SquashFS build stage"
     assert_contains "$out" "Creating LUKS2 container for: ${files_dir}/backup_files_" \
@@ -7021,6 +7101,18 @@ EOF
         "terminal: interactive repack requests dd progress"
     assert_not_contains "$TEST_SUDO_LOG" "status=none" \
         "terminal: interactive repack does not disable dd progress"
+    assert_true "terminal: interactive repack streams full archive with dd progress" \
+        grep -Eq 'backup_files_[^ ]*_full\.tar\.zst\.gpg .*status=progress' "$dd_pty_log"
+    assert_true "terminal: interactive repack streams incremental archive with dd progress" \
+        grep -Eq 'backup_files_[^ ]*_inc\.tar\.zst\.gpg .*status=progress' "$dd_pty_log"
+    assert_not_contains "$dd_pty_log" "status=none" \
+        "terminal: interactive repack does not disable extraction or LUKS dd progress"
+    assert_contains "$tar_pty_log" "-xpf -" \
+        "terminal: interactive repack extracts archives with tar"
+    assert_not_contains "$tar_pty_log" "--verbose" \
+        "terminal: interactive repack does not use verbose tar extraction progress"
+    assert_not_contains "$tar_pty_log" "--index-file" \
+        "terminal: interactive repack does not use tar index-file progress"
     assert_contains "$out" $'\033[1;32m[INFO]\033[0m' "terminal: interactive repack INFO is colored green"
     assert_contains "$out" $'\r' "terminal: interactive repack progress uses carriage returns"
     assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY repack leaves no temp FIFO residue"
