@@ -83,7 +83,7 @@ The installed package provides:
 |---|---|
 | Public command | `/usr/bin/backup-tools` (symlink to the launcher) |
 | Core and launcher | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` (each with `module.py`) |
 | Configuration | `/etc/backup-tools/backup.toml` |
 | Systemd units (not enabled by default) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
 | Documentation | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
@@ -102,8 +102,8 @@ No installation is required for development or testing. Layout:
 src/backup-tools             Python launcher
 src/backup.toml              source-tree configuration
 src/backup_tools/            Python core package
-src/modules/files/           files module (Python wrapper + Bash payload)
-src/modules/incus/           incus module (Python)
+src/modules/files/           files module (module.py + Bash payload)
+src/modules/incus/           incus module (module.py)
 docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           integration test suite
 packaging/arch/              Arch PKGBUILD
@@ -125,6 +125,19 @@ cd src
 pass another file with `--config=PATH` or `BACKUP_CONFIG=/path/to/backup.toml`.
 Relative paths in the configuration resolve against the directory containing
 the configuration file.
+
+### Module layout and discovery
+
+Every module lives in its own directory with one standardized entry file named
+`module.py` (for example, `src/modules/files/module.py` and
+`src/modules/incus/module.py`). The core scans immediate subdirectories of the
+bundled modules root dynamically; it keeps no list of module names or filenames.
+The module ID comes from `BackupModule.id`, not from the directory or file name.
+For local development, set `BACKUP_TOOLS_MODULES_DIR` to a root with the same
+`<module-dir>/module.py` layout and run `./backup-tools modules`. See
+[docs/help.md](docs/help.md#module-layout-and-discovery) and
+[docs/architecture.md](docs/architecture.md#33-registry-and-module-loading) for
+the API contract and discovery algorithm.
 
 ## Configuration
 

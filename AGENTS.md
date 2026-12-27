@@ -43,8 +43,8 @@ Read the relevant human docs before changing behavior:
 |---|---|
 | `src/backup-tools` | Executable Python launcher; adds `src/` (or installed `/usr/lib/backup-tools/`) to `sys.path`. |
 | `src/backup_tools/` | Python core package: `api`, `cli`, `config`, `modules`, `runner`, `preflight`, `privileges`, `log`, `errors`. |
-| `src/modules/files/` | `FilesModule` Python wrapper + Bash payload (`bin/files`, `lib/*.sh`). |
-| `src/modules/incus/` | `IncusModule` implementation in Python. |
+| `src/modules/files/` | `module.py` (`FilesModule` Python wrapper) + Bash payload (`bin/files`, `lib/*.sh`). |
+| `src/modules/incus/` | `module.py` (`IncusModule` implementation in Python). |
 | `src/backup.toml` | Generic source-tree config; no personal paths or lists. |
 | `tests/run_tests.sh` | Integration and Python API test suite (Bash). |
 | `docs/` | Human docs: architecture (EN/RU), coding style (EN), full help (EN/RU). |

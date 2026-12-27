@@ -248,20 +248,45 @@ declares it.
 
 ### 3.3 Registry and module loading
 
-`ModuleRegistry` loads module classes through `ModuleProvider` implementations:
+Every module lives in its own directory and exposes one standardized entry
+file, `module.py`. The bundled modules root is `src/modules/` in the source
+tree and `/usr/lib/backup-tools/modules/` in the installed package:
 
-- `BuiltinModuleProvider` loads the bundled official modules:
-  - `files` from `src/modules/files/backup_tools_files.py`;
-  - `incus` from `src/modules/incus/backup_tools_incus.py`.
-- `PythonDirectoryProvider` loads `*.py` files from a directory (used by
-  development/tests via `BACKUP_TOOLS_MODULES_DIR`).
+```text
+modules/
+  files/
+    module.py
+    bin/files
+    lib/*.sh
+  incus/
+    module.py
+```
 
-Each loaded Python file is inspected for `BackupModule` subclasses defined in
-that file. Validation errors are collected and reported by `modules`,
-`check`, or the CLI instead of silently ignoring broken modules. The
-`ModuleProvider` interface is the extension point for alternative module
-sources; the current implementation uses the built-in and directory providers
-only.
+`ModuleRegistry.load()` chooses providers in this order:
+
+1. an explicit `modules_dir` argument (internal/test API) or the
+   `BACKUP_TOOLS_MODULES_DIR` environment variable creates a
+   `DirectoryModuleProvider` for that root;
+2. otherwise `BuiltinModuleProvider` uses `DirectoryModuleProvider` on the
+   bundled `MODULES_ROOT`.
+
+`DirectoryModuleProvider.load()` scans immediate subdirectories in sorted name
+order, skipping names that start with `.` or `_`. Each directory must contain
+`module.py`; a missing entry is recorded as an error. The entry is imported
+dynamically under a unique internal Python module name, and every
+`BackupModule` subclass defined in it is collected. The directory name is used
+only as a diagnostic source label. Module IDs come from the class `id`
+metadata, so the core does not map filenames or directory names to module IDs
+and contains no list of official modules.
+
+`ModuleRegistry.refresh()` validates every collected class through
+`validate_module_class()` (module ID format and reserved names, API version,
+version string, description, and non-empty valid actions) and rejects
+duplicate module IDs. Provider and validation errors are collected by source
+label and reported by `modules`, `modules info`, `check`, or the CLI instead of
+silently ignoring broken modules. The `ModuleProvider` interface is the
+extension point for alternative module sources; the current implementations
+are `DirectoryModuleProvider` and its `BuiltinModuleProvider` wrapper.
 
 ### 3.4 Invocation modes and orchestration
 
@@ -312,7 +337,7 @@ installation/restoration and cleanup at the invocation boundary.
 
 #### `files`
 
-`src/modules/files/backup_tools_files.py` defines `FilesModule`, which
+`src/modules/files/module.py` defines `FilesModule`, which
 validates its `[modules.files]` section and invokes the Bash entry point
 `src/modules/files/bin/files` with a private environment and response-file
 protocol. The Bash payload sources helpers from `src/modules/files/lib/`:
@@ -394,7 +419,7 @@ part of the core module API.
 
 #### `incus`
 
-`src/modules/incus/backup_tools_incus.py` defines `IncusModule` and the
+`src/modules/incus/module.py` defines `IncusModule` and the
 `IncusBackup` helper. It requires the optional `incus` command plus `tar` and
 `zstd`; it does not require `jq`. `[modules.incus]` accepts only `zstd_level`
 (default `10`) and `threads` (default `0`, meaning automatic), both non-negative
@@ -623,8 +648,9 @@ by decryption, repacking, and encrypted image operations. `mount`, `list`, and
 src/backup-tools             executable Python launcher
 src/backup.toml              generic source-tree configuration
 src/backup_tools/            Python core package (backup_tools)
-src/modules/files/           FilesModule + Bash payload (bin/files, lib/*.sh)
-src/modules/incus/           IncusModule (Python)
+src/modules/files/           module.py (FilesModule) + Bash payload
+                             (bin/files, lib/*.sh)
+src/modules/incus/           module.py (IncusModule, Python)
 docs/                        help, architecture, coding style
 tests/run_tests.sh           integration and Python API test suite
 packaging/arch/PKGBUILD      Arch package recipe
@@ -642,7 +668,7 @@ the same core package layout (`backup_tools` next to the launcher, modules under
 |---|---|
 | Public command | `/usr/bin/backup-tools` (symlink to the launcher) |
 | Launcher and core | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Modules | `/usr/lib/backup-tools/modules/files/module.py`, `/usr/lib/backup-tools/modules/incus/module.py` (plus `files` payload) |
 | Configuration | `/etc/backup-tools/backup.toml` |
 | Systemd units (not enabled) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
 | Help documentation | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
@@ -651,10 +677,10 @@ the same core package layout (`backup_tools` next to the launcher, modules under
 `packaging/arch/PKGBUILD` declares the public GitHub repository with `url=` and
 downloads the source archive for tag `v$pkgver` with a pinned SHA-256 checksum.
 It extracts the archive to `${srcdir}/${pkgname}-${pkgver}` and installs the
-launcher, all core Python files, module wrappers/payloads, generic
-configuration, systemd units, help files, and license. Python is a runtime
-dependency; `incus` is an optional dependency. Core and module code use only
-the Python standard library.
+launcher, all core Python files, module directories and their `module.py`
+entries and payloads, generic configuration, systemd units, help files, and
+license. Python is a runtime dependency; `incus` is an optional dependency.
+Core and module code use only the Python standard library.
 
 Runtime external tools depend on the module:
 

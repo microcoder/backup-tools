@@ -34,7 +34,7 @@ Python 3.11+ (только стандартная библиотека) реал
 |---|---|
 | Команда | `/usr/bin/backup-tools` |
 | Лаунчер и ядро | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Модули | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Модули | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` (в каждом `module.py`) |
 | Конфигурация | `/etc/backup-tools/backup.toml` |
 | Systemd units (не включены по умолчанию) | `/usr/lib/systemd/system/backup-tools.service`, `/usr/lib/systemd/system/backup-tools.timer` |
 | Полная справка (EN) | `/usr/share/doc/backup-tools/help.md` |
@@ -62,8 +62,8 @@ less /usr/share/doc/backup-tools/help.ru.md
 src/backup-tools             Python-лаунчер
 src/backup.toml              пример/конфигурация для исходников
 src/backup_tools/            Python-ядро
-src/modules/files/           модуль files (Python-обёртка + Bash payload)
-src/modules/incus/           модуль incus (Python)
+src/modules/files/           модуль files (module.py + Bash payload)
+src/modules/incus/           модуль incus (module.py)
 docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           набор интеграционных тестов
 packaging/arch/PKGBUILD      рецепт пакета Arch Linux
@@ -457,6 +457,34 @@ backup-tools --dry-run incus create
 
 ### Кратко о контракте модуля
 
+#### Раскладка модулей и обнаружение
+
+Каждый модуль — отдельный каталог с одним стандартизированным входным файлом
+`module.py`:
+
+```text
+modules/
+  files/
+    module.py
+    bin/files
+    lib/*.sh
+  incus/
+    module.py
+```
+
+Ядро динамически обходит непосредственные подкаталоги корня модулей и
+загружает каждый `module.py`; списка имён или файлов модулей в ядре нет. Корень
+встроенных модулей — `src/modules/` в дереве исходников и
+`/usr/lib/backup-tools/modules/` в установленном пакете. ID модуля берётся из
+метаданных класса `id`, а не из имени каталога или файла; имя каталога
+используется только как метка источника в диагностике. Каталог без
+`module.py`, ошибка импорта, отсутствие подкласса `BackupModule`, неверные
+метаданные или дубликат ID модуля сообщаются как некорректный модуль.
+
+Для локальной разработки укажите `BACKUP_TOOLS_MODULES_DIR` на каталог с такой
+же раскладкой `<каталог-модуля>/module.py`; он заменяет встроенный корень
+модулей, а `backup-tools modules` показывает обнаруженные модули.
+
 Модули используют Python plugin API из `backup_tools.api`. Модуль — подкласс
 `BackupModule` с метаданными класса `id`, `version`, `api_version = 1` и
 `description`. Действиями являются только методы, помеченные `@action` и
@@ -501,11 +529,11 @@ class ExampleModule(BackupModule):
 `artifacts` и `exit_code`. Необязательный метод `help(action=None)` задаёт
 собственный текст справки.
 
-В версии 1 реестр использует встроенный провайдер официальных модулей `files`
-и `incus`; entry points для будущих раздельных пакетов отложены. Ядро не
-читает TOML-манифесты и не обменивается с модулями JSON request/response;
-модуль сам решает, использовать Python или запускать внешний процесс
-(например, обёртка `files` вызывает Bash payload).
+Реестр динамически загружает модули из входов `<каталог-модуля>/module.py`, как
+описано выше; package entry points для будущего раздельного распространения
+отложены. Ядро не читает TOML-манифесты и не обменивается с модулями JSON
+request/response; модуль сам решает, использовать Python или запускать внешний
+процесс (например, обёртка `files` вызывает Bash payload).
 
 Ошибки выражаются типизированными исключениями: `ModuleUsageError`,
 `ModuleConfigError` и `ModulePreconditionError` дают код 2 при одиночном

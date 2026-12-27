@@ -17,6 +17,7 @@ from .config import MODULE_ID_RE, RESERVED_MODULE_IDS
 from .errors import ModuleLoadError
 
 MODULES_ROOT = Path(__file__).resolve().parents[1] / "modules"
+MODULE_ENTRY_FILE = "module.py"
 
 
 @dataclass(frozen=True)
@@ -65,49 +66,14 @@ def _module_classes(module: ModuleType) -> list[type[BackupModule]]:
     return result
 
 
-class BuiltinModuleProvider(ModuleProvider):
-    """Provider for the official modules bundled with the system package."""
+def _module_import_name(index: int, source: str) -> str:
 
-    BUILTINS = (
-        ("files", MODULES_ROOT / "files" / "backup_tools_files.py", "backup_tools_files"),
-        ("incus", MODULES_ROOT / "incus" / "backup_tools_incus.py", "backup_tools_incus"),
-    )
-
-    def __init__(self, modules_root: Path | None = None) -> None:
-
-        if modules_root is not None:
-            root = modules_root
-            self._builtins = (
-                ("files", root / "files" / "backup_tools_files.py", "backup_tools_files"),
-                ("incus", root / "incus" / "backup_tools_incus.py", "backup_tools_incus"),
-            )
-        else:
-            self._builtins = self.BUILTINS
-
-    def load(self) -> tuple[list[LoadedModule], list[tuple[str, str]]]:
-
-        loaded: list[LoadedModule] = []
-        errors: list[tuple[str, str]] = []
-        for expected_id, path, module_name in self._builtins:
-            if not path.is_file():
-                errors.append((expected_id, f"module implementation not found: {path}"))
-                continue
-            try:
-                module = _import_python_file(path, module_name)
-            except Exception as exc:
-                errors.append((expected_id, f"cannot load module: {exc}"))
-                continue
-            classes = _module_classes(module)
-            if not classes:
-                errors.append((expected_id, "no BackupModule subclass found"))
-                continue
-            for cls in classes:
-                loaded.append(LoadedModule(cls=cls, source=expected_id))
-        return loaded, errors
+    safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in source)
+    return f"_backup_tools_module_{index}_{safe}"
 
 
-class PythonDirectoryProvider(ModuleProvider):
-    """Development/test provider loading ``*.py`` plugin files from a directory."""
+class DirectoryModuleProvider(ModuleProvider):
+    """Discover module directories with a standardized ``module.py`` entry."""
 
     def __init__(self, directory: Path) -> None:
 
@@ -122,13 +88,24 @@ class PythonDirectoryProvider(ModuleProvider):
                 ("modules_dir", f"Modules directory not found: {self.directory}")
             )
             return loaded, errors
-        for path in sorted(self.directory.glob("*.py")):
-            if path.name.startswith("_"):
+        directories = sorted(
+            (
+                path
+                for path in self.directory.iterdir()
+                if path.is_dir() and not path.name.startswith((".", "_"))
+            ),
+            key=lambda path: path.name,
+        )
+        for index, module_dir in enumerate(directories):
+            source = module_dir.name
+            entry = module_dir / MODULE_ENTRY_FILE
+            if not entry.is_file():
+                errors.append((source, f"module entry file not found: {entry}"))
                 continue
-            source = path.stem
-            module_name = f"_backup_tools_plugin_{source}"
             try:
-                module = _import_python_file(path, module_name)
+                module = _import_python_file(
+                    entry, _module_import_name(index, source)
+                )
             except Exception as exc:
                 errors.append((source, f"cannot load module: {exc}"))
                 continue
@@ -141,13 +118,21 @@ class PythonDirectoryProvider(ModuleProvider):
         return loaded, errors
 
 
+class BuiltinModuleProvider(DirectoryModuleProvider):
+    """Provider for the official modules bundled with the system package."""
+
+    def __init__(self, modules_root: Path | None = None) -> None:
+
+        super().__init__(modules_root if modules_root is not None else MODULES_ROOT)
+
+
 def _default_providers(modules_dir: Path | None = None) -> list[ModuleProvider]:
 
     if modules_dir is not None:
-        return [PythonDirectoryProvider(modules_dir)]
+        return [DirectoryModuleProvider(modules_dir)]
     env_dir = os.environ.get("BACKUP_TOOLS_MODULES_DIR")
     if env_dir:
-        return [PythonDirectoryProvider(Path(env_dir))]
+        return [DirectoryModuleProvider(Path(env_dir))]
     return [BuiltinModuleProvider()]
 
 

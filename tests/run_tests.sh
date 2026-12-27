@@ -1474,8 +1474,8 @@ test_module_manifest_and_contract() {
     init_case t_contract
     out="$T/out"
     mdir="$T/custom-modules"
-    mkdir -p "$mdir"
-    cat > "$mdir/probe.py" <<'PY'
+    mkdir -p "$mdir/arbitrary-directory"
+    cat > "$mdir/arbitrary-directory/module.py" <<'PY'
 from __future__ import annotations
 
 import json
@@ -1755,13 +1755,14 @@ EOF
     assert_status 2 "$rc" "missing modules directory fails"
     assert_contains "$out" "Modules directory not found" "missing modules directory error"
 
-    # Invalid Python plugin files are reported as invalid and cannot be invoked.
+    # Invalid Python plugins are reported as invalid and cannot be invoked.
     badroot="$T/bad-modules"
     mkdir -p "$badroot"
-    cat > "$badroot/no_class.py" <<'PY'
+    mkdir -p "$badroot"/{no_class,badapi,reserved,reserved_check,noactions,kwargs,dup_a,dup_b,missing_entry}
+    cat > "$badroot/no_class/module.py" <<'PY'
 value = 1
 PY
-    cat > "$badroot/badapi.py" <<'PY'
+    cat > "$badroot/badapi/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class BadApi(BackupModule):
@@ -1771,7 +1772,7 @@ class BadApi(BackupModule):
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
-    cat > "$badroot/reserved.py" <<'PY'
+    cat > "$badroot/reserved/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class Reserved(BackupModule):
@@ -1780,7 +1781,7 @@ class Reserved(BackupModule):
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
-    cat > "$badroot/reserved_check.py" <<'PY'
+    cat > "$badroot/reserved_check/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class ReservedCheck(BackupModule):
@@ -1789,13 +1790,13 @@ class ReservedCheck(BackupModule):
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
-    cat > "$badroot/noactions.py" <<'PY'
+    cat > "$badroot/noactions/module.py" <<'PY'
 from backup_tools.api import BackupModule
 class NoActions(BackupModule):
     id = "noactions"
     version = "0.9.5"
 PY
-    cat > "$badroot/kwargs.py" <<'PY'
+    cat > "$badroot/kwargs/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class BadKwargs(BackupModule):
@@ -1807,7 +1808,7 @@ class BadKwargs(BackupModule):
 
         return ModuleResult(ok=True)
 PY
-    cat > "$badroot/dup_a.py" <<'PY'
+    cat > "$badroot/dup_a/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class DupA(BackupModule):
@@ -1816,7 +1817,7 @@ class DupA(BackupModule):
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
-    cat > "$badroot/dup_b.py" <<'PY'
+    cat > "$badroot/dup_b/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class DupB(BackupModule):
@@ -1837,6 +1838,9 @@ PY
     assert_contains "$out" "at least one @action" "module without actions is reported"
     assert_contains "$out" "must not accept **kwargs" "**kwargs in action is reported"
     assert_contains "$out" "duplicate module id" "duplicate module id is reported"
+    assert_contains "$out" "missing_entry" "directory without module.py is reported"
+    assert_contains "$out" "module entry file not found" \
+        "missing standardized module entry is reported"
     BACKUP_TOOLS_MODULES_DIR="$badroot" "$CLI" modules info badapi >"$out" 2>&1
     rc=$?
     assert_status 2 "$rc" "modules info invalid module exits 2"
@@ -1855,8 +1859,8 @@ PY
 
     # check on a module without check action reports failure.
     nocheck="$T/nocheck-modules"
-    mkdir -p "$nocheck"
-    cat > "$nocheck/nocheck.py" <<'PY'
+    mkdir -p "$nocheck/nocheck"
+    cat > "$nocheck/nocheck/module.py" <<'PY'
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class NoCheck(BackupModule):
@@ -6907,7 +6911,8 @@ test_multi_module_orchestration() {
     # Build two Python probe modules with different --full support.
     for id in alpha beta; do
         if [[ "$id" == "alpha" ]]; then supports=True; else supports=False; fi
-        cat > "$T/modules/$id.py" <<PY
+        mkdir -p "$T/modules/$id"
+        cat > "$T/modules/$id/module.py" <<PY
 from __future__ import annotations
 
 import os
@@ -7400,6 +7405,14 @@ test_packaging_docs_and_clean_tree() {
         include_list.txt exclude_list.txt; do
         assert_file_missing "$SRC_DIR/$old" "old or personal source file removed: $old"
     done
+    assert_file_exists "$MODULES_DIR/files/module.py" \
+        "files module entry uses standardized module.py"
+    assert_file_exists "$MODULES_DIR/incus/module.py" \
+        "incus module entry uses standardized module.py"
+    assert_file_missing "$MODULES_DIR/files/backup_tools_files.py" \
+        "legacy files module entry removed"
+    assert_file_missing "$MODULES_DIR/incus/backup_tools_incus.py" \
+        "legacy incus module entry removed"
 
     assert_contains "$pkg" "pkgver=0.9.5" "PKGBUILD version is 0.9.5"
     assert_contains "$pkg" 'url="https://github.com/microcoder/backup-tools"' \
@@ -7422,9 +7435,12 @@ test_packaging_docs_and_clean_tree() {
         '${libdir}/modules/files/bin' \
         '${libdir}/modules/files/lib' \
         '${libdir}/modules/incus' \
+        'for module_dir in "${src}"/src/modules/*/; do' \
+        'install -m 0644 "${module_dir}"*.py' \
+        '${libdir}/modules/${module_id}/' \
         '${src}/src/backup.toml' \
-        '${src}/src/modules/files/backup_tools_files.py' \
-        '${src}/src/modules/incus/backup_tools_incus.py' \
+        '${src}/src/modules/files/bin/files' \
+        'src/modules/files/lib/*.sh' \
         '${src}/packaging/systemd/backup-tools.service' \
         '${src}/packaging/systemd/backup-tools.timer' \
         '${src}/docs/help.md' \
@@ -7434,6 +7450,7 @@ test_packaging_docs_and_clean_tree() {
     done
     for stale in '0.6.0' 'backup.conf' 'include_list.txt' 'exclude_list.txt' 'jq' \
         'module.toml' 'incus_module.py' 'modules/incus/bin' \
+        'backup_tools_files.py' 'backup_tools_incus.py' \
         'backup_common.sh' 'backup_image.sh' 'create_incus_backup.sh' \
         'create_system_backup.sh' 'repack_backup.sh' 'systemctl enable' \
         'git+file://' 'startdir' "sha256sums=('SKIP')" "makedepends=('git')"; do
@@ -7453,8 +7470,10 @@ test_packaging_docs_and_clean_tree() {
         'src/modules' \
         'usr/lib/backup-tools/backup_tools/api.py' \
         'usr/lib/backup-tools/backup_tools/cli.py' \
-        'usr/lib/backup-tools/modules/files/backup_tools_files.py' \
+        'usr/lib/backup-tools/modules/files/module.py' \
         'usr/lib/backup-tools/modules/files/bin/files' \
+        'usr/lib/backup-tools/modules/incus/module.py' \
+        'usr/lib/backup-tools/modules/files/backup_tools_files.py' \
         'usr/lib/backup-tools/modules/incus/backup_tools_incus.py' \
         'etc/backup-tools/backup.toml' \
         'usr/lib/systemd/system/backup-tools.service' \
@@ -7525,6 +7544,8 @@ PY
             '--config=PATH' \
             '--key=value' \
             'backup.toml' \
+            'module.py' \
+            'BACKUP_TOOLS_MODULES_DIR' \
             'gpg_home' \
             'encryption = "gpg"' \
             'encryption = "none"' \
@@ -7538,7 +7559,21 @@ PY
         for stale in '0.6.0' 'backup.conf' '--system' '--incus' \
             'create_system_backup.sh' 'create_incus_backup.sh' \
             'repack_backup.sh' 'backup_common.sh' \
+            'backup_tools_files.py' 'backup_tools_incus.py' \
             'backup-tools files check' 'backup-tools incus check'; do
+            assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
+        done
+    done
+
+    for doc in "$REPO_DIR/docs/architecture.md" "$REPO_DIR/docs/architecture.ru.md"; do
+        label="${doc#"$REPO_DIR"/}"
+        assert_file_exists "$doc" "$label exists"
+        for pattern in 'DirectoryModuleProvider' 'BuiltinModuleProvider' \
+            'module.py' 'BACKUP_TOOLS_MODULES_DIR'; do
+            assert_contains "$doc" "$pattern" "$label documents $pattern"
+        done
+        for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
+            'PythonDirectoryProvider'; do
             assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
         done
     done

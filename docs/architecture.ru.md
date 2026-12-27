@@ -256,19 +256,46 @@ Bash-payload).
 
 ### 3.3 Реестр и загрузка модулей
 
-`ModuleRegistry` загружает классы модулей через реализации `ModuleProvider`:
+Каждый модуль располагается в собственном каталоге и имеет единый
+стандартизированный входной файл `module.py`. Корень встроенных модулей —
+`src/modules/` в дереве исходников и `/usr/lib/backup-tools/modules/` в
+установленном пакете:
 
-- `BuiltinModuleProvider` загружает встроенные официальные модули:
-  - `files` из `src/modules/files/backup_tools_files.py`;
-  - `incus` из `src/modules/incus/backup_tools_incus.py`.
-- `PythonDirectoryProvider` загружает `*.py` из каталога (используется в
-  разработке/тестах через `BACKUP_TOOLS_MODULES_DIR`).
+```text
+modules/
+  files/
+    module.py
+    bin/files
+    lib/*.sh
+  incus/
+    module.py
+```
 
-Каждый загруженный Python-файл проверяется на наличие подклассов
-`BackupModule`, определённых в этом файле. Ошибки валидации собираются и
-сообщаются через `modules`, `check` или CLI. Интерфейс `ModuleProvider` —
-точка расширения для альтернативных источников модулей; сейчас реализованы
-только встроенный провайдер и провайдер каталога.
+`ModuleRegistry.load()` выбирает провайдеры в таком порядке:
+
+1. явный аргумент `modules_dir` (внутренний/тестовый API) или переменная
+   окружения `BACKUP_TOOLS_MODULES_DIR` создаёт `DirectoryModuleProvider` для
+   указанного корня;
+2. иначе `BuiltinModuleProvider` использует `DirectoryModuleProvider` для
+   встроенного `MODULES_ROOT`.
+
+`DirectoryModuleProvider.load()` обходит непосредственные подкаталоги в
+порядке имён, пропуская имена, начинающиеся с `.` или `_`. В каждом каталоге
+должен быть `module.py`; отсутствие входа записывается как ошибка. Входной
+файл динамически импортируется под уникальным внутренним именем Python-модуля,
+после чего собираются все определённые в нём подклассы `BackupModule`. Имя
+каталога используется только как метка источника для диагностики. ID модуля
+берётся из метаданных класса `id`, поэтому ядро не привязывает имена файлов
+или каталогов к ID модулей и не содержит списка официальных модулей.
+
+`ModuleRegistry.refresh()` проверяет каждый собранный класс через
+`validate_module_class()` (формат ID модуля и зарезервированные имена, версия
+API, строка версии, описание и непустой корректный набор действий) и
+отклоняет дубликаты ID модулей. Ошибки провайдеров и валидации собираются по
+метке источника и сообщаются через `modules`, `modules info`, `check` или CLI,
+а не игнорируются молча. Интерфейс `ModuleProvider` — точка расширения для
+альтернативных источников модулей; сейчас реализованы
+`DirectoryModuleProvider` и его обёртка `BuiltinModuleProvider`.
 
 ### 3.4 Режимы вызова и оркестрация
 
@@ -320,7 +347,7 @@ Bash-payload).
 
 #### `files`
 
-`src/modules/files/backup_tools_files.py` определяет `FilesModule`, который
+`src/modules/files/module.py` определяет `FilesModule`, который
 проверяет секцию `[modules.files]` и вызывает Bash-точку входа
 `src/modules/files/bin/files` через приватный протокол окружения и файла
 ответа. Bash-payload подключает помощники из `src/modules/files/lib/`:
@@ -405,7 +432,7 @@ staging-каталог) и конфигурацию модуля в Bash-payload
 
 #### `incus`
 
-`src/modules/incus/backup_tools_incus.py` определяет `IncusModule` и
+`src/modules/incus/module.py` определяет `IncusModule` и
 вспомогательный класс `IncusBackup`. Требуются необязательная команда `incus`,
 а также `tar` и `zstd`; `jq` не нужен. `[modules.incus]` принимает только
 `zstd_level` (по умолчанию `10`) и `threads` (по умолчанию `0` — авто), оба
@@ -636,8 +663,9 @@ UUID и резервный заголовок LUKS2, образ открывае
 src/backup-tools             исполняемый Python-лаунчер
 src/backup.toml              общая конфигурация для запуска из исходников
 src/backup_tools/            Python-пакет ядра (backup_tools)
-src/modules/files/           FilesModule + Bash-payload (bin/files, lib/*.sh)
-src/modules/incus/           IncusModule (Python)
+src/modules/files/           module.py (FilesModule) + Bash-payload
+                             (bin/files, lib/*.sh)
+src/modules/incus/           module.py (IncusModule, Python)
 docs/                        справка, архитектура, стиль кода
 tests/run_tests.sh           интеграционные тесты и тесты Python API
 packaging/arch/PKGBUILD      рецепт Arch-пакета
@@ -655,7 +683,7 @@ packaging/systemd/           backup-tools.service, backup-tools.timer
 |---|---|
 | Публичная команда | `/usr/bin/backup-tools` (симлинк на лаунчер) |
 | Лаунчер и ядро | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Модули | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Модули | `/usr/lib/backup-tools/modules/files/module.py`, `/usr/lib/backup-tools/modules/incus/module.py` (плюс payload `files`) |
 | Конфигурация | `/etc/backup-tools/backup.toml` |
 | Systemd units (не включены) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
 | Справочная документация | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
@@ -664,10 +692,10 @@ packaging/systemd/           backup-tools.service, backup-tools.timer
 `packaging/arch/PKGBUILD` задаёт публичный GitHub-репозиторий через `url=` и
 скачивает архив исходников тега `v$pkgver` с закреплённой контрольной суммой
 SHA-256. Он распаковывает архив в `${srcdir}/${pkgname}-${pkgver}` и
-устанавливает лаунчер, все файлы ядра, обёртки/payload модулей, общую
-конфигурацию, systemd units, справку и лицензию. Python — runtime-зависимость;
-`incus` — необязательная зависимость. Код ядра и модулей использует только
-стандартную библиотеку Python.
+устанавливает лаунчер, все файлы ядра, каталоги модулей с их входными файлами
+`module.py` и payload, общую конфигурацию, systemd units, справку и лицензию.
+Python — runtime-зависимость; `incus` — необязательная зависимость. Код ядра
+и модулей использует только стандартную библиотеку Python.
 
 Внешние инструменты зависят от модуля:
 

@@ -103,14 +103,12 @@ jobs:
             usr/lib/backup-tools/backup_tools/preflight.py \
             usr/lib/backup-tools/backup_tools/privileges.py \
             usr/lib/backup-tools/backup_tools/runner.py \
-            usr/lib/backup-tools/modules/files/backup_tools_files.py \
             usr/lib/backup-tools/modules/files/bin/files \
             usr/lib/backup-tools/modules/files/lib/check.sh \
             usr/lib/backup-tools/modules/files/lib/common.sh \
             usr/lib/backup-tools/modules/files/lib/create.sh \
             usr/lib/backup-tools/modules/files/lib/image.sh \
             usr/lib/backup-tools/modules/files/lib/repack.sh \
-            usr/lib/backup-tools/modules/incus/backup_tools_incus.py \
             etc/backup-tools/backup.toml \
             usr/lib/systemd/system/backup-tools.service \
             usr/lib/systemd/system/backup-tools.timer \
@@ -119,6 +117,31 @@ jobs:
             usr/share/licenses/backup-tools/LICENSE; do
             grep -Fxq "$expected" pkg-files.txt
           done
+          if grep -Fxq 'usr/lib/backup-tools/modules/files/module.py' pkg-files.txt; then
+            for expected in \
+              usr/lib/backup-tools/modules/files/module.py \
+              usr/lib/backup-tools/modules/incus/module.py; do
+              grep -Fxq "$expected" pkg-files.txt
+            done
+            for forbidden_entry in \
+              usr/lib/backup-tools/modules/files/backup_tools_files.py \
+              usr/lib/backup-tools/modules/incus/backup_tools_incus.py; do
+              if grep -Fxq "$forbidden_entry" pkg-files.txt; then
+                echo "Unexpected legacy module entry in package: $forbidden_entry" >&2
+                exit 1
+              fi
+            done
+          elif [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            echo "Release package is missing standardized module.py entries" >&2
+            exit 1
+          else
+            # Push/PR builds package the latest release tag archive, which may
+            # predate the standardized module.py entry layout.
+            for module_id in files incus; do
+              grep -Eq "^usr/lib/backup-tools/modules/${module_id}/[^/]+\\.py$" \
+                pkg-files.txt
+            done
+          fi
           if grep -Eq '(^|/)__pycache__(/|$)|\.pyc$' pkg-files.txt; then
             echo "Unexpected Python bytecode in package" >&2
             exit 1

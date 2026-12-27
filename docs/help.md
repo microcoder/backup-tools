@@ -35,7 +35,7 @@ The `backup-tools` package installs a single public command,
 |---|---|
 | Command | `/usr/bin/backup-tools` |
 | Launcher and core | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` (each with `module.py`) |
 | Configuration | `/etc/backup-tools/backup.toml` |
 | Systemd units (not enabled by default) | `/usr/lib/systemd/system/backup-tools.service`, `/usr/lib/systemd/system/backup-tools.timer` |
 | Full help (EN) | `/usr/share/doc/backup-tools/help.md` |
@@ -64,8 +64,8 @@ The source layout is:
 src/backup-tools             Python launcher
 src/backup.toml              example/source-tree configuration
 src/backup_tools/            Python core package
-src/modules/files/           files module (Python wrapper + Bash payload)
-src/modules/incus/           incus module (Python)
+src/modules/files/           files module (module.py + Bash payload)
+src/modules/incus/           incus module (module.py)
 docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           integration test suite
 packaging/arch/PKGBUILD      Arch Linux package recipe
@@ -455,6 +455,34 @@ validate the action in the core and exit 2 for unknown actions.
 
 ### Module contract summary
 
+#### Module layout and discovery
+
+Every module is a directory with one standardized entry file named
+`module.py`:
+
+```text
+modules/
+  files/
+    module.py
+    bin/files
+    lib/*.sh
+  incus/
+    module.py
+```
+
+The core scans immediate subdirectories of the modules root dynamically and
+loads each `module.py`; it does not keep a list of module names or filenames.
+The bundled root is `src/modules/` in the source tree and
+`/usr/lib/backup-tools/modules/` in the installed package. The module ID is
+read from the class metadata `id`, not from the directory or file name; the
+directory name is only used as a source label in diagnostics. A directory
+without `module.py`, a broken import, a missing `BackupModule` subclass,
+invalid metadata, or a duplicate module ID is reported as an invalid module.
+
+For local development, set `BACKUP_TOOLS_MODULES_DIR` to a directory using the
+same `<module-dir>/module.py` layout; it replaces the bundled modules root and
+`backup-tools modules` lists the discovered modules.
+
 Modules use the Python plugin API from `backup_tools.api`. A module is a
 `BackupModule` subclass with class metadata `id`, `version`, `api_version = 1`,
 and `description`. Only methods decorated with `@action` and defined directly
@@ -498,11 +526,12 @@ concrete base method `run(action, args, **options)`. The action returns a
 `ModuleResult` with `ok`, `skipped`, `summary`, `artifacts`, and `exit_code`.
 The optional `help(action=None)` method customizes generated help.
 
-In v1 the registry uses a built-in provider for the official `files` and
-`incus` modules; entry points for future split packages are deferred. The core
-does not read TOML manifests or exchange request/response JSON with modules;
-a module decides internally whether to use Python or spawn an external process
-(for example, the `files` wrapper invokes its Bash payload).
+The registry loads modules dynamically from `<module-dir>/module.py` entries
+as described above; package entry points for future split distribution are
+deferred. The core does not read TOML manifests or exchange request/response
+JSON with modules; a module decides internally whether to use Python or spawn
+an external process (for example, the `files` wrapper invokes its Bash
+payload).
 
 Errors use typed exceptions: `ModuleUsageError`, `ModuleConfigError`, and
 `ModulePreconditionError` map to exit 2 in single-module calls,

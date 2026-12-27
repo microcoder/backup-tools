@@ -86,7 +86,7 @@ sudo pacman -U backup-tools-0.9.5-1-any.pkg.tar.zst
 |---|---|
 | Общедоступная команда | `/usr/bin/backup-tools` (симлинк на лаунчер) |
 | Ядро и лаунчер | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Модули | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` |
+| Модули | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` (в каждом `module.py`) |
 | Конфигурация | `/etc/backup-tools/backup.toml` |
 | Systemd units (не включены по умолчанию) | `/usr/lib/systemd/system/backup-tools.service`, `backup-tools.timer` |
 | Документация | `/usr/share/doc/backup-tools/help.md`, `help.ru.md` |
@@ -105,8 +105,8 @@ sudo pacman -U backup-tools-0.9.5-1-any.pkg.tar.zst
 src/backup-tools             Python-лаунчер
 src/backup.toml              конфигурация для запуска из исходников
 src/backup_tools/            Python-ядро
-src/modules/files/           модуль files (Python-обёртка + Bash payload)
-src/modules/incus/           модуль incus (Python)
+src/modules/files/           модуль files (module.py + Bash payload)
+src/modules/incus/           модуль incus (module.py)
 docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
 tests/run_tests.sh           набор интеграционных тестов
 packaging/arch/              PKGBUILD для Arch Linux
@@ -128,6 +128,19 @@ cd src
 изменить или указать другой файл через `--config=PATH` или
 `BACKUP_CONFIG=/path/to/backup.toml`. Относительные пути в конфигурации
 считаются от каталога файла конфигурации.
+
+### Раскладка модулей и обнаружение
+
+Каждый модуль располагается в собственном каталоге с одним стандартизированным
+входным файлом `module.py` (например, `src/modules/files/module.py` и
+`src/modules/incus/module.py`). Ядро динамически обходит непосредственные
+подкаталоги корня встроенных модулей и не хранит список имён или файлов
+модулей. ID модуля берётся из `BackupModule.id`, а не из имени каталога или
+файла. Для локальной разработки укажите `BACKUP_TOOLS_MODULES_DIR` на корень с
+такой же раскладкой `<каталог-модуля>/module.py` и запустите
+`./backup-tools modules`. Подробности API и алгоритма обнаружения см. в
+[docs/help.ru.md](docs/help.ru.md) и
+[docs/architecture.ru.md](docs/architecture.ru.md).
 
 ## Конфигурация
 
