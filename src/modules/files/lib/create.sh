@@ -204,7 +204,7 @@ expand_include_list() {
                 printf "%s\n" "Include path not found, skipping: $line" >&3
             fi
         done < "$1"
-    ' bash "$input" 3>"$warnings" >"$output" || rc=$?
+    ' expand_include_list "$input" 3>"$warnings" >"$output" || rc=$?
 
     while IFS= read -r warning || [[ -n "$warning" ]]; do
         log_warn "$warning"
@@ -306,7 +306,7 @@ create_tar_archive_stream() {
             chmod 600 -- "$3" 2>/dev/null || true
         fi
         exit "$rc"
-    ' bash "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
+    ' create_tar_archive_stream "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
         "$FILES_CHECK_DEVICE" "$incremental" 2>"$tar_err_log"
 }
 

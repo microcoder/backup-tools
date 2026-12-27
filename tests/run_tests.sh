@@ -2787,7 +2787,7 @@ test_files_include_glob_with_tar_privileges() {
             printf "literal\n" > "$1/literal.txt"
             chown -R root:root -- "$1"
             chmod 700 -- "$1"
-        ' bash "$root_dir"
+        ' init_root_only_fixture "$root_dir"
         rm -f -- "$T/bin/sudo"
         ln -s "$REAL_SUDO" "$T/bin/sudo"
     else
