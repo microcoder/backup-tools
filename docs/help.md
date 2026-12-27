@@ -913,7 +913,7 @@ sudo mount -t squashfs -o ro,nosuid,nodev /dev/mapper/backup-image /mnt/backup
 # List or extract (umask 000 preserves file permissions):
 sudo unsquashfs -ll /dev/mapper/backup-image
 sudo sh -c 'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
-  extract_image_path /mnt/restore /dev/mapper/backup-image
+  '_' /mnt/restore /dev/mapper/backup-image
 
 # Unmount and close:
 sudo umount /mnt/backup

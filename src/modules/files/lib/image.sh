@@ -564,7 +564,7 @@ extract_image_path() {
         fi
         if ! sudo_n sh -c \
             'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
-            extract_image_path "$DEST" "$IMAGE"; then
+            '_' "$DEST" "$IMAGE"; then
             log_error "Failed to extract image to: $DEST (partially restored files may remain)"
             return 1
         fi
@@ -584,7 +584,7 @@ extract_image_path() {
     local rc=0
     if ! sudo_n sh -c \
         'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
-        extract_image_path "$DEST" "/dev/mapper/$mapper"; then
+        '_' "$DEST" "/dev/mapper/$mapper"; then
         log_error "Failed to extract image to: $DEST (partially restored files may remain)"
         rc=1
     else

@@ -175,9 +175,12 @@ expand_include_list() {
     : > "$warnings" || return 1
 
     # Expand paths and globs under the same privileges as tar so entries
-    # inside root-only directories are not silently skipped.
+    # inside root-only directories are not silently skipped. Warnings are
+    # appended to a file path because sudo closes inherited descriptors > 2.
     sudo_n bash -c '
         set -e
+        input="$1"
+        warnings="$2"
         while IFS= read -r line || [[ -n "$line" ]]; do
             if [[ -z "$line" || "$line" == \#* ]]; then
                 continue
@@ -192,7 +195,7 @@ expand_include_list() {
                 done < <(compgen -G "$line" || true)
 
                 if ((${#matches[@]} == 0)); then
-                    printf "%s\n" "Include pattern matched nothing, skipping: $line" >&3
+                    printf "%s\n" "Include pattern matched nothing, skipping: $line" >> "$warnings"
                     continue
                 fi
                 for match in "${matches[@]}"; do
@@ -201,10 +204,10 @@ expand_include_list() {
             elif [[ -e "$line" || -L "$line" ]]; then
                 printf "%s\n" "$line"
             else
-                printf "%s\n" "Include path not found, skipping: $line" >&3
+                printf "%s\n" "Include path not found, skipping: $line" >> "$warnings"
             fi
-        done < "$1"
-    ' expand_include_list "$input" 3>"$warnings" >"$output" || rc=$?
+        done < "$input"
+    ' '_' "$input" "$warnings" >"$output" || rc=$?
 
     while IFS= read -r warning || [[ -n "$warning" ]]; do
         log_warn "$warning"
@@ -306,7 +309,7 @@ create_tar_archive_stream() {
             chmod 600 -- "$3" 2>/dev/null || true
         fi
         exit "$rc"
-    ' create_tar_archive_stream "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
+    ' '_' "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
         "$FILES_CHECK_DEVICE" "$incremental" 2>"$tar_err_log"
 }
 

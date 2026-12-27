@@ -2787,7 +2787,7 @@ test_files_include_glob_with_tar_privileges() {
             printf "literal\n" > "$1/literal.txt"
             chown -R root:root -- "$1"
             chmod 700 -- "$1"
-        ' init_root_only_fixture "$root_dir"
+        ' '_' "$root_dir"
         rm -f -- "$T/bin/sudo"
         ln -s "$REAL_SUDO" "$T/bin/sudo"
     else
@@ -2807,6 +2807,8 @@ test_files_include_glob_with_tar_privileges() {
     cat > "$TEST_INCLUDE" <<EOF
 $root_dir/*.secret
 $root_dir/literal.txt
+$root_dir/nomatch/*.missing
+$root_dir/not-there.txt
 EOF
     write_files_config none never
 
@@ -2814,10 +2816,14 @@ EOF
     run_files_create "$out"
     rc=$?
     assert_status 0 "$rc" "root-only include glob backup succeeds"
-    assert_not_contains "$out" "Include pattern matched nothing" \
+    assert_not_contains "$out" "Include pattern matched nothing, skipping: $root_dir/*.secret" \
         "root-only include glob is expanded"
-    assert_not_contains "$out" "Include path not found" \
+    assert_not_contains "$out" "Include path not found, skipping: $root_dir/literal.txt" \
         "root-only literal include is found"
+    assert_contains "$out" "Include pattern matched nothing, skipping: $root_dir/nomatch/*.missing" \
+        "root-only unmatched include glob warning is logged"
+    assert_contains "$out" "Include path not found, skipping: $root_dir/not-there.txt" \
+        "root-only missing include path warning is logged"
     archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
     assert_file_exists "$archive" "root-only include archive exists"
     list="$T/root-glob.list"

@@ -928,7 +928,7 @@ sudo mount -t squashfs -o ro,nosuid,nodev /dev/mapper/backup-image /mnt/backup
 # Посмотреть список или распаковать (umask 000 сохраняет права файлов):
 sudo unsquashfs -ll /dev/mapper/backup-image
 sudo sh -c 'umask 000; exec unsquashfs -no-progress -d "$1" "$2"' \
-  extract_image_path /mnt/restore /dev/mapper/backup-image
+  '_' /mnt/restore /dev/mapper/backup-image
 
 # Размонтировать и закрыть:
 sudo umount /mnt/backup
