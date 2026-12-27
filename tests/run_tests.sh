@@ -705,7 +705,7 @@ init_case() {
         FAKE_SHA256_FAIL FAKE_MV_FAIL_SNAR \
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
-        FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL FAKE_IMAGE_VERIFY_AUTH_LOG \
+        FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL \
         FAKE_MKSQUASHFS_HANG_MARKER FAKE_MKSQUASHFS_HANG_SECONDS 2>/dev/null || true
     rm -f -- "$TEST_SUDO_AUTH"
     write_files_config gpg auto
@@ -4430,7 +4430,7 @@ EOF
 
 test_files_image_gpg_mount_and_umount() {
     local out rc mnow files_dir D image mountpoint nonempty failed_mount
-    local mounted_name verify_auth_log mount_log_before
+    local mounted_name image_hash_log mount_log_before
     init_case t_image_gpg_mount
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -4455,36 +4455,43 @@ test_files_image_gpg_mount_and_umount() {
     : > "$FAKE_UMOUNT_LOG"
     : > "$FAKE_MOUNTS_FILE"
 
-    # Record whether sudo was already validated when the image SHA-256 starts.
-    verify_auth_log="$T/verify-auth.log"
+    # mount/list must not hash the whole image; full verification is explicit.
+    image_hash_log="$T/image-hash.log"
     rm -f -- "$TEST_SUDO_AUTH"
     cat > "$T/bin/sha256sum" <<EOF
 #!/usr/bin/env bash
-if [[ "\$*" == *"$image"* && -n "\${FAKE_IMAGE_VERIFY_AUTH_LOG:-}" ]]; then
-    if [[ -n "\${FAKE_SUDO_AUTH_FILE:-}" && -e "\$FAKE_SUDO_AUTH_FILE" ]]; then
-        echo auth-present >> "\$FAKE_IMAGE_VERIFY_AUTH_LOG"
-    else
-        echo auth-missing >> "\$FAKE_IMAGE_VERIFY_AUTH_LOG"
+for arg in "\$@"; do
+    if [[ "\$arg" == "$image" ]]; then
+        printf '%s\n' "\$*" >> "\$image_hash_log"
     fi
-fi
+done
 exec "$REAL_SHA256SUM" "\$@"
 EOF
     chmod +x "$T/bin/sha256sum"
-    : > "$verify_auth_log"
-    export FAKE_IMAGE_VERIFY_AUTH_LOG="$verify_auth_log"
+    : > "$image_hash_log"
+
+    RUN_INPUT="$PASSWORD"
+    run_image "$out" list "$image"
+    rc=$?
+    assert_status 0 "$rc" "files list on gpg image succeeds"
+    assert_contains "$out" "Reading key bundle:" \
+        "list mode reports key bundle reading"
+    assert_not_contains "$out" "Verifying image integrity (size and SHA-256)" \
+        "list mode skips full image integrity verification"
+    assert_contains "$out" "${D#/}/mount.txt" "gpg image list contains archived file"
+    assert_eq "" "$(cat "$image_hash_log")" "list does not hash the image"
+    assert_no_mapper "$FAKE_MAPPER_DIR" "gpg image list closes LUKS mapper"
 
     RUN_INPUT="$PASSWORD"
     run_image "$out" mount "$image" "$mountpoint"
     rc=$?
-    unset FAKE_IMAGE_VERIFY_AUTH_LOG
     rm -f -- "$T/bin/sha256sum"
     assert_status 0 "$rc" "files mount mounts gpg image"
-    assert_eq "auth-present" "$(cat "$verify_auth_log" 2>/dev/null)" \
-        "sudo password is validated before image integrity verification"
     assert_contains "$out" "Reading key bundle:" \
         "mount mode reports key bundle reading"
-    assert_contains "$out" "Verifying image integrity (size and SHA-256): $image" \
-        "mount mode reports image verification progress"
+    assert_not_contains "$out" "Verifying image integrity (size and SHA-256)" \
+        "mount mode skips full image integrity verification"
+    assert_eq "" "$(cat "$image_hash_log")" "mount does not hash the image"
     assert_contains "$out" "Mounted image read-only at: $mountpoint" \
         "mount mode reports mount point"
     assert_contains "$out" "Unmount and close LUKS with:" \

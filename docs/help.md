@@ -870,9 +870,12 @@ For `gpg` images, `mount/list/extract`:
 
 1. Read and validate `*.luks-key.gpg` (all seven fields, `format`, image name,
    size/sha format, UUID format, key format).
-2. Verify image size and SHA-256 against the bundle, logging the start of this
-   check. If size or SHA-256 differs, log warnings and continue in read-only
-   salvage mode.
+2. `mount` and `list` skip the full-image size/SHA-256 verification so they
+   open quickly; problems are reported by LUKS2 open, mount, or SquashFS list
+   errors. Run `backup-tools files verify` when full integrity verification is
+   needed. `extract` still verifies image size and SHA-256 against the bundle,
+   logging the start of this check; if size or SHA-256 differs, it logs
+   warnings and continues in read-only salvage mode.
 3. Check the embedded LUKS2 header/UUID. UUID mismatch logs a warning and
    continues salvage; if the embedded header cannot be read and the
    `.luks-header` backup exists, use the header backup.

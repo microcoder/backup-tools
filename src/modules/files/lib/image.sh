@@ -56,6 +56,9 @@ Work with a repacked files image. Encrypted images use the suffix
 .luks-header backup for recovery). Plain images use the suffix
 .squashfs.img and require no GPG keys or LUKS2 tools.
 
+mount and list do not run full image integrity verification so they open
+quickly. Use 'backup-tools files verify' for full size/SHA-256 verification.
+
 Commands:
   mount IMAGE MOUNTPOINT
       Mount IMAGE read-only at an empty directory.
@@ -396,10 +399,14 @@ validate_image_destination() {
 }
 
 prepare_gpg_image_access() {
+    local verify_integrity="${1:-1}"
+
     log_info "Reading key bundle: $KEY_FILE"
     read_key_bundle "$KEY_FILE" "$(basename -- "$IMAGE")" || return 1
-    log_info "Verifying image integrity (size and SHA-256): $IMAGE"
-    verify_image_integrity "$IMAGE" || return 1
+    if ((verify_integrity)); then
+        log_info "Verifying image integrity (size and SHA-256): $IMAGE"
+        verify_image_integrity "$IMAGE" || return 1
+    fi
     check_image_header "$IMAGE" || return 1
 }
 
@@ -429,7 +436,9 @@ mount_image_path() {
         return 0
     fi
 
-    prepare_gpg_image_access
+    # Mount/list skip the full-image SHA-256 check so they open quickly; use
+    # the explicit `files verify` action for complete integrity verification.
+    prepare_gpg_image_access 0
     local mapper
     mapper="$(mapper_name_for_mountpoint "$MOUNT_POINT")"
     log_info "Opening LUKS2 image read-only..."
@@ -522,7 +531,7 @@ list_image_path() {
 
     [[ -f "$KEY_FILE" && -r "$KEY_FILE" ]] ||
         die "Key bundle not found or not readable: $KEY_FILE"
-    prepare_gpg_image_access
+    prepare_gpg_image_access 0
     local mapper="backup-image-$$-${RANDOM}"
     log_info "Opening LUKS2 image read-only..."
     if ! open_image "$IMAGE" "$mapper"; then
@@ -572,7 +581,7 @@ extract_image_path() {
         return 0
     fi
 
-    prepare_gpg_image_access
+    prepare_gpg_image_access 1
     local mapper="backup-image-$$-${RANDOM}"
     log_info "Opening LUKS2 image read-only..."
     if ! open_image "$IMAGE" "$mapper"; then

@@ -638,7 +638,11 @@ decryption, repacking, and image access. Public keys are sufficient to create
 archives; a private key of at least one recipient is needed for verification
 by decryption, repacking, and encrypted image operations. `mount`, `list`, and
 `extract` of an encrypted LUKS image require the matching private key and
-`cryptsetup`; plain images require neither GPG keys nor LUKS2 tools.
+`cryptsetup`; plain images require neither GPG keys nor LUKS2 tools. `mount`
+and `list` skip the full-image size/SHA-256 check so they open without hashing
+the whole image; they rely on LUKS2 open and SquashFS mount/list errors, and
+`files verify` remains the full integrity check. `extract` keeps the pre-open
+image check and read-only salvage warnings.
 
 ## 7. Packaging and source layout
 
