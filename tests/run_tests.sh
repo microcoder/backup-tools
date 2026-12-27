@@ -1225,17 +1225,93 @@ test_core_cli_help_config() {
     "$CLI" files mount --help >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "files mount --help exits 0"
-    assert_contains "$out" "backup-tools files mount IMAGE MOUNTPOINT" "image help documents mount"
-    assert_contains "$out" "backup-tools files umount MOUNTPOINT" "image help documents umount"
-    assert_contains "$out" "backup-tools files list IMAGE" "image help documents list"
-    assert_contains "$out" "backup-tools files extract IMAGE DEST" "image help documents extract"
+    assert_contains "$out" "Usage: backup-tools files mount IMAGE MOUNTPOINT" \
+        "files mount help shows mount usage"
     assert_contains "$out" "backup-tools files mount --image=IMAGE --mountpoint=MOUNTPOINT" \
-        "image help documents preferred --key=value options"
+        "files mount help documents preferred --key=value options"
     assert_contains "$out" "--key=value preferred" \
-        "image help documents both value option forms"
-    assert_contains "$out" ".squashfs.img" "image help documents plain images"
-    assert_contains "$out" "read-only" "image help documents read-only mount"
-    assert_not_contains "$out" "--unmount" "image help has no old --unmount option"
+        "files mount help documents both value option forms"
+    assert_contains "$out" "Mount a repacked files image read-only" \
+        "files mount help describes mount action"
+    assert_contains "$out" ".squashfs.img" "files mount help documents plain images"
+    assert_contains "$out" "full image integrity verification" \
+        "files mount help documents skipped full verification"
+    assert_not_contains "$out" "backup-tools files umount" \
+        "files mount help omits umount usage"
+    assert_not_contains "$out" "backup-tools files list" \
+        "files mount help omits list usage"
+    assert_not_contains "$out" "backup-tools files extract" \
+        "files mount help omits extract usage"
+    assert_not_contains "$out" "--unmount" "files mount help has no old --unmount option"
+    "$CLI" help files mount >"$T/files-mount-help" 2>&1
+    assert_true "help files mount matches files mount --help" \
+        cmp -s "$T/files-mount-help" "$out"
+    "$CLI" files help mount >"$T/files-help-mount" 2>&1
+    assert_true "files help mount matches files mount --help" \
+        cmp -s "$T/files-help-mount" "$out"
+
+    "$CLI" files umount --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "files umount --help exits 0"
+    assert_contains "$out" "Usage: backup-tools files umount MOUNTPOINT" \
+        "files umount help shows umount usage"
+    assert_contains "$out" "backup-tools files umount --mountpoint=MOUNTPOINT" \
+        "files umount help documents preferred --key=value options"
+    assert_contains "$out" "Unmount a mounted files image at MOUNTPOINT" \
+        "files umount help describes umount action"
+    assert_contains "$out" "leftover LUKS mapper" \
+        "files umount help documents leftover mapper cleanup"
+    assert_not_contains "$out" "backup-tools files mount" \
+        "files umount help omits mount usage"
+    assert_not_contains "$out" "backup-tools files list" \
+        "files umount help omits list usage"
+    assert_not_contains "$out" "backup-tools files extract" \
+        "files umount help omits extract usage"
+    "$CLI" help files umount >"$T/files-umount-help" 2>&1
+    assert_true "help files umount matches files umount --help" \
+        cmp -s "$T/files-umount-help" "$out"
+
+    "$CLI" files list --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "files list --help exits 0"
+    assert_contains "$out" "Usage: backup-tools files list IMAGE" \
+        "files list help shows list usage"
+    assert_contains "$out" "backup-tools files list --image=IMAGE" \
+        "files list help documents preferred --key=value options"
+    assert_contains "$out" "List files in a repacked files image without mounting or extracting it." \
+        "files list help describes list action"
+    assert_contains "$out" "full image integrity verification" \
+        "files list help documents skipped full verification"
+    assert_not_contains "$out" "backup-tools files mount" \
+        "files list help omits mount usage"
+    assert_not_contains "$out" "backup-tools files umount" \
+        "files list help omits umount usage"
+    assert_not_contains "$out" "backup-tools files extract" \
+        "files list help omits extract usage"
+    "$CLI" help files list >"$T/files-list-help" 2>&1
+    assert_true "help files list matches files list --help" \
+        cmp -s "$T/files-list-help" "$out"
+
+    "$CLI" files extract --help >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "files extract --help exits 0"
+    assert_contains "$out" "Usage: backup-tools files extract IMAGE DEST" \
+        "files extract help shows extract usage"
+    assert_contains "$out" "backup-tools files extract --image=IMAGE --destination=DEST" \
+        "files extract help documents preferred --key=value options"
+    assert_contains "$out" "Extract a repacked files image into DEST." \
+        "files extract help describes extract action"
+    assert_contains "$out" "read-only salvage mode" \
+        "files extract help documents salvage behavior"
+    assert_not_contains "$out" "backup-tools files mount" \
+        "files extract help omits mount usage"
+    assert_not_contains "$out" "backup-tools files umount" \
+        "files extract help omits umount usage"
+    assert_not_contains "$out" "backup-tools files list" \
+        "files extract help omits list usage"
+    "$CLI" help files extract >"$T/files-extract-help" 2>&1
+    assert_true "help files extract matches files extract --help" \
+        cmp -s "$T/files-extract-help" "$out"
 
     "$CLI" files >"$out" 2>&1
     rc=$?

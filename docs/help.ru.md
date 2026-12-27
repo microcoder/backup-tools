@@ -416,6 +416,11 @@ backup-tools incus create
 backup-tools --dry-run incus create
 ```
 
+`backup-tools help MODULE ACTION`, `backup-tools MODULE help ACTION` и
+`backup-tools MODULE ACTION --help` показывают справку только по указанному
+действию; справка модуля перечисляет все действия, а справка ядра — команды
+ядра.
+
 `--dry-run` — глобальная опция, она указывается до модуля/команды; `--full` —
 опция действия `create`. Dry-run пропускает общую блокировку, staging-каталог
 и подготовку sudo, а действия модулей сообщают план работы без изменения

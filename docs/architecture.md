@@ -233,6 +233,7 @@ to `1` at the invocation boundary.
 `BackupModule.help(action=None)` generates basic help from metadata,
 docstrings, and declared options. A module may override `help()` to provide
 custom text (for example, `FilesModule` delegates to the Bash payload's help).
+Action help describes only the requested action; module help lists actions.
 
 #### Lifecycle
 

@@ -53,7 +53,7 @@ EOF
             verify_usage
             ;;
         mount|umount|list|extract)
-            image_usage
+            image_usage "$action"
             ;;
         *)
             cat <<'EOF'

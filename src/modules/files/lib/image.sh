@@ -38,36 +38,24 @@ cleanup_image() {
 }
 
 image_usage() {
-    cat <<'EOF'
-Usage:
-  backup-tools files mount IMAGE MOUNTPOINT
-  backup-tools files umount MOUNTPOINT
-  backup-tools files list IMAGE
-  backup-tools files extract IMAGE DEST
+    local action="${1:-${ACTION_FOR_IMAGE:-}}"
+    case "$action" in
+        mount)
+            cat <<'EOF'
+Usage: backup-tools files mount IMAGE MOUNTPOINT
 
 Option forms (--key=value preferred; --key value also accepted):
   backup-tools files mount --image=IMAGE --mountpoint=MOUNTPOINT
-  backup-tools files umount --mountpoint=MOUNTPOINT
-  backup-tools files list --image=IMAGE
-  backup-tools files extract --image=IMAGE --destination=DEST
 
-Work with a repacked files image. Encrypted images use the suffix
-.squashfs.luks.img and require the matching .luks-key.gpg bundle (and
-.luks-header backup for recovery). Plain images use the suffix
-.squashfs.img and require no GPG keys or LUKS2 tools.
+Mount a repacked files image read-only at MOUNTPOINT. MOUNTPOINT must be
+absent or an empty directory (not /); it is created if absent.
 
-mount and list do not run full image integrity verification so they open
-quickly. Use 'backup-tools files verify' for full size/SHA-256 verification.
+Encrypted images use the suffix .squashfs.luks.img and require the matching
+.luks-key.gpg bundle (and .luks-header backup for recovery). Plain images use
+the suffix .squashfs.img and require no GPG keys or LUKS2 tools.
 
-Commands:
-  mount IMAGE MOUNTPOINT
-      Mount IMAGE read-only at an empty directory.
-  umount MOUNTPOINT
-      Unmount MOUNTPOINT and close its LUKS mapper, if any.
-  list IMAGE
-      List files in IMAGE without extracting.
-  extract IMAGE DEST
-      Extract IMAGE into DEST (which must be absent or empty).
+mount does not run full image integrity verification so it starts quickly.
+Use 'backup-tools files verify' for full size/SHA-256 verification.
 
 Options:
   -h, --help            Show this help and exit
@@ -75,6 +63,77 @@ Options:
 Global options (before files):
   --dry-run             Show planned actions without changing files
 EOF
+            ;;
+        umount)
+            cat <<'EOF'
+Usage: backup-tools files umount MOUNTPOINT
+
+Option forms (--key=value preferred; --key value also accepted):
+  backup-tools files umount --mountpoint=MOUNTPOINT
+
+Unmount a mounted files image at MOUNTPOINT and close its LUKS mapper, if any.
+Works for encrypted and plain images; if the filesystem was unmounted
+manually, a leftover LUKS mapper derived from MOUNTPOINT is still closed.
+
+Options:
+  -h, --help            Show this help and exit
+
+Global options (before files):
+  --dry-run             Show planned actions without changing files
+EOF
+            ;;
+        list)
+            cat <<'EOF'
+Usage: backup-tools files list IMAGE
+
+Option forms (--key=value preferred; --key value also accepted):
+  backup-tools files list --image=IMAGE
+
+List files in a repacked files image without mounting or extracting it.
+
+Encrypted images use the suffix .squashfs.luks.img and require the matching
+.luks-key.gpg bundle (and .luks-header backup for recovery). Plain images use
+the suffix .squashfs.img and require no GPG keys or LUKS2 tools.
+
+list does not run full image integrity verification so it starts quickly.
+Use 'backup-tools files verify' for full size/SHA-256 verification.
+
+Options:
+  -h, --help            Show this help and exit
+
+Global options (before files):
+  --dry-run             Show planned actions without changing files
+EOF
+            ;;
+        extract)
+            cat <<'EOF'
+Usage: backup-tools files extract IMAGE DEST
+
+Option forms (--key=value preferred; --key value also accepted):
+  backup-tools files extract --image=IMAGE --destination=DEST
+
+Extract a repacked files image into DEST. DEST must be absent or an empty
+directory (not /); it is created if absent.
+
+Encrypted images use the suffix .squashfs.luks.img and require the matching
+.luks-key.gpg bundle (and .luks-header backup for recovery). Plain images use
+the suffix .squashfs.img and require no GPG keys or LUKS2 tools.
+
+extract verifies image size and SHA-256 against the key bundle and continues
+in read-only salvage mode on mismatches. Use 'backup-tools files verify' for
+strict verification.
+
+Options:
+  -h, --help            Show this help and exit
+
+Global options (before files):
+  --dry-run             Show planned actions without changing files
+EOF
+            ;;
+        *)
+            die_usage "Unknown image action for usage: ${action:-<none>} (use --help)"
+            ;;
+    esac
 }
 
 parse_image_args() {

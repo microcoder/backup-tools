@@ -414,6 +414,10 @@ backup-tools incus create
 backup-tools --dry-run incus create
 ```
 
+`backup-tools help MODULE ACTION`, `backup-tools MODULE help ACTION`, and
+`backup-tools MODULE ACTION --help` show help for that action only; module
+help lists all actions, and core help lists core commands.
+
 `--dry-run` is a global option and must precede the module/command; `--full`
 is an action option of `create`. A dry run skips the shared lock, staging
 directory, and sudo preparation, and module actions report planned work without
