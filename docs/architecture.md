@@ -542,7 +542,11 @@ against the configuration directory. The package ships a generic
 - Log colors are used only on a TTY and are disabled by `NO_COLOR=1`.
 - Progress lines are shown only when stdout/stderr are terminals and
   `--non-interactive` is not active.
-- `--non-interactive` disables password prompts and progress output.
+- `files repack` renders percentage bars for `mksquashfs` (`-quiet
+  -percentage`) and for `dd` into LUKS2 (`status=progress`); elsewhere it uses
+  `-no-progress` and `status=none` with no carriage returns in logs.
+- `--non-interactive` (and `BACKUP_PROGRESS=0`) disables password prompts and
+  progress output.
 - `files` module dry-run reports planned work and changes nothing.
 
 ### Systemd units

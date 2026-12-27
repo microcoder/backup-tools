@@ -231,9 +231,36 @@ write_key_bundle() {
 
 build_squashfs() {
     local src="$1" out="$2" log="$3"
-    local -a opts=(-noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs -no-progress)
+    local -a opts=(-noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs)
+    local -a ps=()
+    local rc=0
 
-    if ! sudo_n mksquashfs "$src" "$out" "${opts[@]}" >"$log" 2>&1; then
+    if ! : > "$log"; then
+        log_error "Cannot create mksquashfs log: $log"
+        return 1
+    fi
+    if progress_enabled; then
+        opts+=(-quiet -percentage)
+        PROGRESS_ACTIVE=1
+        set +e
+        sudo_n mksquashfs "$src" "$out" "${opts[@]}" 2>>"$log" |
+            progress_filter_percentage "Building SquashFS filesystem" "$log"
+        ps=("${PIPESTATUS[@]}")
+        set -e
+        PROGRESS_ACTIVE=0
+        rc="${ps[0]:-1}"
+        if (( ${ps[1]:-1} != 0 )); then
+            rc=1
+        fi
+    else
+        opts+=(-no-progress)
+        if sudo_n mksquashfs "$src" "$out" "${opts[@]}" >"$log" 2>&1; then
+            rc=0
+        else
+            rc=$?
+        fi
+    fi
+    if ((rc != 0)); then
         if [[ -s "$log" ]]; then
             cat -- "$log" >&2
         fi
@@ -269,6 +296,9 @@ verify_plain_image() {
 create_luks_image() {
     local sqfs="$1" image="$2" key_hex="$3" mapper="$4"
     local sqfs_size padded image_size
+    local dd_log="${STAGING_DIR}/dd.stderr"
+    local -a ps=()
+    local dd_rc=0
     sqfs_size="$(stat -c '%s' -- "$sqfs")" || return 1
     [[ "$sqfs_size" =~ ^[0-9]+$ && "$sqfs_size" -gt 0 ]] || {
         log_error "Invalid SquashFS image size: $sqfs"
@@ -293,8 +323,38 @@ create_luks_image() {
         return 1
     fi
     LUKS_OPEN=1
-    if ! sudo_n dd if="$sqfs" of="/dev/mapper/$mapper" \
-        bs=4M status=none conv=fsync; then
+    log_info "Writing SquashFS into LUKS2 container..."
+    if ! : > "$dd_log"; then
+        log_error "Cannot create dd stderr log: $dd_log"
+        return 1
+    fi
+    if progress_enabled; then
+        PROGRESS_ACTIVE=1
+        set +e
+        LC_ALL=C sudo_n dd if="$sqfs" of="/dev/mapper/$mapper" \
+            bs=4M status=progress conv=fsync 2>&1 >/dev/null |
+            tr '\r' '\n' |
+            progress_filter_bytes "Writing SquashFS into LUKS2 container" \
+                "$sqfs_size" "$dd_log"
+        ps=("${PIPESTATUS[@]}")
+        set -e
+        PROGRESS_ACTIVE=0
+        dd_rc="${ps[0]:-1}"
+        if (( ${ps[1]:-1} != 0 || ${ps[2]:-1} != 0 )); then
+            dd_rc=1
+        fi
+    else
+        if sudo_n dd if="$sqfs" of="/dev/mapper/$mapper" \
+            bs=4M status=none conv=fsync; then
+            dd_rc=0
+        else
+            dd_rc=$?
+        fi
+    fi
+    if ((dd_rc != 0)); then
+        if [[ -s "$dd_log" ]]; then
+            cat -- "$dd_log" >&2
+        fi
         log_error "Failed to write SquashFS into LUKS2 container"
         return 1
     fi
@@ -549,7 +609,7 @@ cmd_repack() {
     local mksq_log="${STAGING_DIR}/mksquashfs.log"
     mapper="backup-repack-$$"
 
-    log_info "Building SquashFS image: ${image_name}"
+    log_info "Building SquashFS filesystem for: ${image_name}"
     build_squashfs "$extract_dir" "$SQFS_FILE" "$mksq_log" ||
         die "Failed to create SquashFS image"
 
@@ -562,7 +622,7 @@ cmd_repack() {
         key_hex="$(generate_luks_key)" || die "Failed to generate LUKS key"
         [[ "$key_hex" =~ ^[0-9a-f]{64}$ ]] || die "Generated LUKS key has invalid format"
 
-        log_info "Creating LUKS2 image: ${image_final}"
+        log_info "Creating LUKS2 container for: ${image_final}"
         create_luks_image "$SQFS_FILE" "$IMAGE_PART" "$key_hex" "$mapper" ||
             die "Failed to create LUKS2 image"
 

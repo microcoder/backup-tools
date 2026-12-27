@@ -702,11 +702,14 @@ Repacking:
    temporary directory inside `BACKUP_DIR` (the live filesystem is not
    modified).
 2. Builds and verifies SquashFS with
-   `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs -no-progress`.
+   `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs`
+   plus `-quiet -percentage` in an interactive terminal or `-no-progress`
+   otherwise.
 3. In `gpg` mode: creates a LUKS2 container (`aes-xts-plain64`, 512-bit key,
    argon2id) with one random 256-bit key and one keyslot, copies SquashFS into
-   it, backs up the LUKS2 header (`*.luks-header`, mode `0600`), and encrypts
-   the key bundle (`*.luks-key.gpg`, mode `0600`) for all recipients.
+   it (`dd status=progress` in an interactive terminal, `status=none`
+   otherwise), backs up the LUKS2 header (`*.luks-header`, mode `0600`), and
+   encrypts the key bundle (`*.luks-key.gpg`, mode `0600`) for all recipients.
 4. Writes the key bundle with fields `format=squashfs-luks-key-v1`, `created`,
    `image`, `image_size`, `image_sha256`, `luks_uuid`, `key_hex`.
 5. Verifies the new image according to `verify` (see above).
@@ -714,6 +717,15 @@ Repacking:
    replaces `manifest.txt`.
 7. Deletes the source tar archives and `.snar` files only after successful
    verification and manifest commit.
+
+Repack logs identify the stages as `Building SquashFS filesystem for:
+<target image>`, `Creating LUKS2 container for: <target image>`, and
+`Writing SquashFS into LUKS2 container...`. On an interactive terminal the
+SquashFS build and LUKS2 write also show bars such as
+`Building SquashFS filesystem: [####------] 42%` and
+`Writing SquashFS into LUKS2 container: [####------] 42%`. Progress bars are
+disabled by `--non-interactive`, `BACKUP_PROGRESS=0`, or redirected output,
+and never add carriage returns to logs.
 
 If any step before publication fails, temporary files, published partial
 files, LUKS mappings, and the staging directory are cleaned up; the source

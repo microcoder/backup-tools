@@ -3916,7 +3916,27 @@ EOF
         "repack shows extraction destination for full archive"
     assert_contains "$out" "Extracting inc: ${inc##*/} -> ${extract_staging}" \
         "repack shows extraction destination for incremental archive"
-    assert_contains "$out" "Building SquashFS image:" "repack logs SquashFS build"
+    assert_contains "$out" "Building SquashFS filesystem for: backup_files_" \
+        "repack logs SquashFS build stage"
+    assert_not_contains "$out" "Building SquashFS image:" \
+        "repack no longer claims to build the final image while building SquashFS"
+    assert_contains "$mksquashfs_log" "-no-progress" \
+        "non-interactive repack disables mksquashfs progress"
+    assert_not_contains "$mksquashfs_log" "-percentage" \
+        "non-interactive repack does not request mksquashfs percentages"
+    assert_contains "$out" "Creating LUKS2 container for: ${files_dir}/backup_files_" \
+        "repack logs LUKS2 container creation stage"
+    assert_contains "$out" "Writing SquashFS into LUKS2 container..." \
+        "repack logs LUKS2 write stage"
+    assert_contains "$TEST_SUDO_LOG" "dd if=" "repack copies SquashFS with dd"
+    assert_contains "$TEST_SUDO_LOG" "status=none" \
+        "non-interactive repack disables dd progress"
+    assert_not_contains "$TEST_SUDO_LOG" "status=progress" \
+        "non-interactive repack does not request dd progress"
+    assert_not_contains "$out" "Building SquashFS filesystem: [" \
+        "non-interactive repack shows no SquashFS progress bar"
+    assert_not_contains "$out" "Writing SquashFS into LUKS2 container: [" \
+        "non-interactive repack shows no LUKS2 write progress bar"
     assert_contains "$out" "Removing extracted files to free space:" \
         "repack removes the extracted tree after SquashFS creation"
     assert_contains "$out" "Removing SquashFS staging file to free space:" \
@@ -6910,7 +6930,7 @@ test_privileges_and_sudo() {
 }
 
 test_terminal_logging_and_progress() {
-    local out rc mnow files_dir D image
+    local out rc mnow files_dir D image mksq_pty_log
     init_case t_terminal_plain
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -6959,11 +6979,21 @@ test_terminal_logging_and_progress() {
         "terminal: PTY create creates encrypted archive"
     assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY create leaves no temp FIFO residue"
 
-    # Interactive repack also prompts once and shows extraction progress.
+    # Interactive repack also prompts once and shows extraction progress,
+    # SquashFS build progress and LUKS2 write progress.
     sleep 1
     out="$T/repack-out"
+    mksq_pty_log="$T/mksquashfs-pty.args"
+    cat > "$T/bin/mksquashfs" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "$mksq_pty_log"
+exec "$REAL_MKSQUASHFS" "\$@"
+EOF
+    chmod +x "$T/bin/mksquashfs"
     rm -f -- "$TEST_SUDO_AUTH"
+    : > "$TEST_SUDO_LOG"
     rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" files repack "$files_dir")"
+    rm -f -- "$T/bin/mksquashfs"
     assert_status 0 "$rc" "terminal: interactive PTY repack succeeds"
     assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
         "terminal: PTY repack asks for sudo password once"
@@ -6971,7 +7001,26 @@ test_terminal_logging_and_progress() {
     assert_eq 1 "$(grep -a -Fc 'Using GPG key:' "$out" || true)" \
         "terminal: PTY repack resolves the GPG key once"
     assert_contains "$out" "Extracting:" "terminal: interactive repack shows extraction progress"
-    assert_contains "$out" "Building SquashFS image:" "terminal: interactive repack logs SquashFS build"
+    assert_contains "$out" "Building SquashFS filesystem for: backup_files_" \
+        "terminal: interactive repack logs SquashFS build stage"
+    assert_contains "$out" "Creating LUKS2 container for: ${files_dir}/backup_files_" \
+        "terminal: interactive repack logs LUKS2 container stage"
+    assert_contains "$out" "Writing SquashFS into LUKS2 container..." \
+        "terminal: interactive repack logs LUKS2 write stage"
+    assert_true "terminal: interactive repack shows SquashFS progress bar" \
+        grep -aqE 'Building SquashFS filesystem:.*\[[#-]+\] [0-9]+%' "$out"
+    assert_true "terminal: interactive repack shows LUKS2 write progress bar" \
+        grep -aqE 'Writing SquashFS into LUKS2 container:.*\[[#-]+\] [0-9]+%' "$out"
+    assert_contains "$mksq_pty_log" "-percentage" \
+        "terminal: interactive repack requests mksquashfs percentages"
+    assert_contains "$mksq_pty_log" "-quiet" \
+        "terminal: interactive repack quiets mksquashfs banner"
+    assert_not_contains "$mksq_pty_log" "-no-progress" \
+        "terminal: interactive repack does not disable mksquashfs progress"
+    assert_contains "$TEST_SUDO_LOG" "status=progress" \
+        "terminal: interactive repack requests dd progress"
+    assert_not_contains "$TEST_SUDO_LOG" "status=none" \
+        "terminal: interactive repack does not disable dd progress"
     assert_contains "$out" $'\033[1;32m[INFO]\033[0m' "terminal: interactive repack INFO is colored green"
     assert_contains "$out" $'\r' "terminal: interactive repack progress uses carriage returns"
     assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY repack leaves no temp FIFO residue"

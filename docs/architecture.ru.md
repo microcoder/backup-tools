@@ -555,7 +555,11 @@ threads = 0
 - Цвета используются только на TTY и отключаются `NO_COLOR=1`.
 - Строки прогресса показываются только на терминале и без
   `--non-interactive`.
-- `--non-interactive` отключает запросы пароля и вывод прогресса.
+- `files repack` показывает полосы процентов для `mksquashfs` (`-quiet
+  -percentage`) и для `dd` в LUKS2 (`status=progress`); в остальных случаях
+  используются `-no-progress` и `status=none` без возврата каретки в логах.
+- `--non-interactive` (и `BACKUP_PROGRESS=0`) отключает запросы пароля и вывод
+  прогресса.
 - В dry-run модуль `files` сообщает планируемые действия и ничего не меняет.
 
 ### Systemd units

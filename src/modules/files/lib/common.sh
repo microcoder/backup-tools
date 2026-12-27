@@ -13,6 +13,7 @@ fi
 
 PROGRESS_PID="${PROGRESS_PID:-}"
 PROGRESS_FIFO="${PROGRESS_FIFO:-}"
+PROGRESS_ACTIVE="${PROGRESS_ACTIVE:-0}"
 GPG_RECIPIENTS=()
 GPG_CONFIG_REFS=()
 GPG_NORMALIZED_REFS=()
@@ -76,7 +77,7 @@ progress_enabled() {
 terminal_columns() {
     local cols="${COLUMNS:-}" size=""
     if [[ -t "$LOG_STDERR_FD" ]] && command -v stty >/dev/null 2>&1; then
-        size="$(stty size < /dev/tty 2>/dev/null || true)"
+        size="$(stty size 2>/dev/null < /dev/tty || true)"
         if [[ "$size" =~ ^[0-9]+[[:space:]]+([0-9]+)$ ]]; then
             cols="${BASH_REMATCH[1]}"
         fi
@@ -88,9 +89,90 @@ terminal_columns() {
 }
 
 clear_progress_line() {
-    if [[ -n "${PROGRESS_PID:-}" && -t "$LOG_STDERR_FD" ]]; then
+    if [[ ( -n "${PROGRESS_PID:-}" || "${PROGRESS_ACTIVE:-0}" == "1" ) && -t "$LOG_STDERR_FD" ]]; then
         printf '\r\033[2K' >&"$LOG_STDERR_FD" 2>/dev/null || true
     fi
+}
+
+progress_bar_render() {
+    local label="$1" percent="$2" width="${3:-}"
+    local bar_width filled empty fill_chars empty_chars use_color
+    progress_enabled || return 0
+    [[ "$percent" =~ ^[0-9]+$ ]] || percent=0
+    (( percent < 0 )) && percent=0
+    (( percent > 100 )) && percent=100
+
+    [[ -n "$width" ]] || width="$(terminal_columns)"
+    bar_width=$((width - ${#label} - 9))
+    (( bar_width > 30 )) && bar_width=30
+    (( bar_width < 8 )) && bar_width=8
+    filled=$((percent * bar_width / 100))
+    printf -v fill_chars '%*s' "$filled" ''
+    fill_chars="${fill_chars// /#}"
+    printf -v empty_chars '%*s' "$((bar_width - filled))" ''
+    empty_chars="${empty_chars// /-}"
+
+    use_color=0
+    [[ -z "${NO_COLOR:-}" ]] && use_color=1
+    if ((use_color)); then
+        printf '\r\033[2K\033[36m%s:\033[0m [%s%s] %d%%' \
+            "$label" "$fill_chars" "$empty_chars" "$percent" >&"$LOG_STDERR_FD"
+    else
+        printf '\r\033[2K%s: [%s%s] %d%%' \
+            "$label" "$fill_chars" "$empty_chars" "$percent" >&"$LOG_STDERR_FD"
+    fi
+}
+
+progress_bar_clear() {
+    if [[ -t "$LOG_STDERR_FD" ]]; then
+        printf '\r\033[2K' >&"$LOG_STDERR_FD" 2>/dev/null || true
+    fi
+}
+
+progress_filter_percentage() {
+    local label="$1" log="${2:-}"
+    local line percent last_percent=-1 width
+    width="$(terminal_columns)"
+    progress_bar_render "$label" 0 "$width"
+    last_percent=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "$line" =~ ^[[:space:]]*([0-9]{1,3})[[:space:]]*$ ]]; then
+            percent="${BASH_REMATCH[1]}"
+            (( percent > 100 )) && percent=100
+            if (( percent != last_percent )); then
+                progress_bar_render "$label" "$percent" "$width"
+                last_percent=$percent
+            fi
+        elif [[ -n "$line" && -n "$log" ]]; then
+            printf '%s\n' "$line" >> "$log" || true
+        fi
+    done
+    progress_bar_clear
+}
+
+progress_filter_bytes() {
+    local label="$1" total_bytes="$2" log="${3:-}"
+    local line bytes percent last_percent=-1 width
+    [[ "$total_bytes" =~ ^[0-9]+$ && "$total_bytes" -gt 0 ]] || total_bytes=1
+    width="$(terminal_columns)"
+    progress_bar_render "$label" 0 "$width"
+    last_percent=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ (.*[^0-9]|^)([0-9]+)\ bytes ]]; then
+            bytes="${BASH_REMATCH[2]}"
+            percent=$((bytes * 100 / total_bytes))
+            (( percent < 0 )) && percent=0
+            (( percent > 100 )) && percent=100
+            if (( percent != last_percent )); then
+                progress_bar_render "$label" "$percent" "$width"
+                last_percent=$percent
+            fi
+        elif [[ -n "$line" && -n "$log" ]]; then
+            printf '%s\n' "$line" >> "$log" || true
+        fi
+    done
+    progress_bar_clear
 }
 
 start_progress() {
@@ -155,6 +237,7 @@ stop_progress() {
         rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
         PROGRESS_FIFO=""
     fi
+    PROGRESS_ACTIVE=0
 }
 
 abort_progress() {
@@ -164,11 +247,14 @@ abort_progress() {
         exec {PROGRESS_FIFO_FD}>&- || true
         wait "$PROGRESS_PID" 2>/dev/null || true
         PROGRESS_PID=""
+    elif [[ "${PROGRESS_ACTIVE:-0}" == "1" ]]; then
+        clear_progress_line
     fi
     if [[ -n "${PROGRESS_FIFO:-}" ]]; then
         rm -f -- "$PROGRESS_FIFO" 2>/dev/null || true
         PROGRESS_FIFO=""
     fi
+    PROGRESS_ACTIVE=0
 }
 
 handle_signal() {

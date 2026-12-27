@@ -709,12 +709,15 @@ backup-tools --dry-run files repack /mnt/backup/2026.01/files
    временный каталог внутри `BACKUP_DIR` (живая файловая система не
    изменяется).
 2. Собирает и проверяет SquashFS командой
-   `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs -no-progress`.
+   `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs`
+   с `-quiet -percentage` в интерактивном терминале или `-no-progress` в
+   остальных случаях.
 3. В режиме `gpg`: создаёт LUKS2-контейнер (`aes-xts-plain64`, ключ 512 бит,
    argon2id) с одним случайным 256-битным ключом и одним keyslot, копирует
-   SquashFS внутрь, сохраняет резервную копию заголовка LUKS2 (`*.luks-header`,
-   права `0600`) и шифрует key bundle (`*.luks-key.gpg`, права `0600`) для всех
-   получателей.
+   SquashFS внутрь (`dd status=progress` в интерактивном терминале,
+   `status=none` в остальных случаях), сохраняет резервную копию заголовка
+   LUKS2 (`*.luks-header`, права `0600`) и шифрует key bundle
+   (`*.luks-key.gpg`, права `0600`) для всех получателей.
 4. Записывает key bundle с полями `format=squashfs-luks-key-v1`, `created`,
    `image`, `image_size`, `image_sha256`, `luks_uuid`, `key_hex`.
 5. Проверяет новый образ согласно `verify` (см. выше).
@@ -722,6 +725,15 @@ backup-tools --dry-run files repack /mnt/backup/2026.01/files
    заменяет `manifest.txt`.
 7. Удаляет исходные tar-архивы и файлы `.snar` только после успешной проверки
    и фиксации манифеста.
+
+В логе перепаковки этапы обозначены как `Building SquashFS filesystem for:
+<target image>`, `Creating LUKS2 container for: <target image>` и
+`Writing SquashFS into LUKS2 container...`. В интерактивном терминале сборка
+SquashFS и запись в LUKS2 также показывают полосы прогресса, например
+`Building SquashFS filesystem: [####------] 42%` и
+`Writing SquashFS into LUKS2 container: [####------] 42%`. Полосы прогресса
+отключаются при `--non-interactive`, `BACKUP_PROGRESS=0` и перенаправленном
+выводе и никогда не добавляют символы возврата каретки в логи.
 
 При ошибке до публикации временные файлы, частично опубликованные файлы,
 LUKS-mapper и staging-каталог очищаются; исходные архивы и `manifest.txt`
