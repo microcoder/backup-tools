@@ -336,6 +336,48 @@ installation/restoration and cleanup at the invocation boundary.
 
 ### 3.6 Interruption contract
 
+#### Simplified model
+
+At the OS level, `Ctrl+C` delivers `SIGINT` to the CLI process. Python's signal
+handler turns it into an ordinary exception, so it unwinds normal module code
+the same way as any other Python exception. A minimal model of the mechanism
+is:
+
+```python
+import signal
+import time
+
+from backup_tools.api import ModuleInterrupted, ModuleResult
+
+def signal_handler(signum: int, _frame: object) -> None:
+    # The real core also logs the warning once here.
+    raise ModuleInterrupted(signum)
+
+signal.signal(signal.SIGINT, signal_handler)
+
+def module_action() -> ModuleResult:
+    try:
+        while True:
+            time.sleep(0.5)   # normal work; SIGINT interrupts it
+    finally:
+        release_resource()    # always runs
+
+def invoke_module() -> ModuleResult:   # simplified core boundary
+    try:
+        return module_action()
+    except ModuleInterrupted as exc:
+        return ModuleResult(
+            ok=False, summary="interrupted", exit_code=128 + exc.signum
+        )
+```
+
+The `except` is at the core boundary, not inside the work loop: if a module
+catches `ModuleInterrupted` and continues, the CLI never receives the signal
+result. The module only cleans up in `finally` and lets the exception
+propagate. The real `_SignalGuard` registers the same kind of handler for
+`SIGHUP`, `SIGINT`, and `SIGTERM`, restores previous handlers, and suppresses
+duplicate warnings; see the full implementation below.
+
 The core owns interruption logging. `invoke_module()` wraps every action in
 `_SignalGuard`, which installs handlers for `SIGHUP`, `SIGINT`, and `SIGTERM`.
 On a signal the guard logs `Interrupted by SIG<NAME>; cleaning up...` once

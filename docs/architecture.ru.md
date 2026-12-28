@@ -346,6 +346,48 @@ API, строка версии, описание и непустой корре�
 
 ### 3.6 Контракт прерывания
 
+#### Упрощённая модель
+
+На уровне ОС `Ctrl+C` доставляет `SIGINT` процессу CLI. Обработчик сигнала в
+Python превращает его в обычное исключение, поэтому оно разворачивает обычный
+код модуля так же, как любое другое исключение Python. Минимальная модель
+механизма:
+
+```python
+import signal
+import time
+
+from backup_tools.api import ModuleInterrupted, ModuleResult
+
+def signal_handler(signum: int, _frame: object) -> None:
+    # В реальном ядре здесь ещё один раз пишется предупреждение.
+    raise ModuleInterrupted(signum)
+
+signal.signal(signal.SIGINT, signal_handler)
+
+def module_action() -> ModuleResult:
+    try:
+        while True:
+            time.sleep(0.5)   # обычная работа; SIGINT прерывает её
+    finally:
+        release_resource()    # выполняется всегда
+
+def invoke_module() -> ModuleResult:   # упрощённая граница ядра
+    try:
+        return module_action()
+    except ModuleInterrupted as exc:
+        return ModuleResult(
+            ok=False, summary="interrupted", exit_code=128 + exc.signum
+        )
+```
+
+`except` находится на границе ядра, а не внутри рабочего цикла: если модуль
+перехватит `ModuleInterrupted` и продолжит работу, CLI никогда не получит
+сигнальный результат. Модуль только выполняет очистку в `finally` и пропускает
+исключение наружу. Реальный `_SignalGuard` регистрирует такой же обработчик
+для `SIGHUP`, `SIGINT` и `SIGTERM`, восстанавливает предыдущие обработчики и
+подавляет повторные предупреждения; полная реализация приведена ниже.
+
 Предупреждение о прерывании логирует только ядро. `invoke_module()`
 оборачивает каждое действие в `_SignalGuard`, который устанавливает
 обработчики `SIGHUP`, `SIGINT` и `SIGTERM`. При сигнале guard один раз пишет
