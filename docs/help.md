@@ -731,9 +731,10 @@ extraction, SquashFS build, and LUKS2 write also show bars such as
 `Writing SquashFS into LUKS2 container: [####------] 42%`. Extraction progress
 is based on bytes read from the compressed archive (`dd status=progress` before
 `gpg`/`zstd`); per-file `tar --verbose`/`--index-file` extraction progress is
-not used. Progress bars are disabled by `--non-interactive`,
-`BACKUP_PROGRESS=0`, or redirected output, and never add carriage returns to
-logs.
+not used. Progress bars stretch across the terminal width and are recomputed
+from the current terminal size on every update. Progress bars are disabled by
+`--non-interactive`, `BACKUP_PROGRESS=0`, or redirected output, and never add
+carriage returns to logs.
 
 If any step before publication fails, temporary files, published partial
 files, LUKS mappings, and the staging directory are cleaned up; the source

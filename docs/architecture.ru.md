@@ -775,7 +775,8 @@ threads = 0
   status=progress` перед `gpg`/`zstd`), для `mksquashfs` (`-quiet
   -percentage`) и для `dd` в LUKS2 (`status=progress`); неинтерактивные
   запуски используют `dd status=none`, `-no-progress` и `status=none` без
-  возврата каретки в логах. При распаковке в repack не используется
+  возврата каретки в логах. Полосы занимают всю ширину терминала и перечитывают
+  его размер при каждом обновлении. При распаковке в repack не используется
   пофайловый прогресс `tar --verbose`/`--index-file`.
 - `--non-interactive` (и `BACKUP_PROGRESS=0`) отключает запросы пароля и вывод
   прогресса.

@@ -77,7 +77,7 @@ progress_enabled() {
 terminal_columns() {
     local cols="${COLUMNS:-}" size=""
     if [[ -t "$LOG_STDERR_FD" ]] && command -v stty >/dev/null 2>&1; then
-        size="$(stty size 2>/dev/null < /dev/tty || true)"
+        size="$(stty size <&"$LOG_STDERR_FD" 2>/dev/null || true)"
         if [[ "$size" =~ ^[0-9]+[[:space:]]+([0-9]+)$ ]]; then
             cols="${BASH_REMATCH[1]}"
         fi
@@ -95,16 +95,15 @@ clear_progress_line() {
 }
 
 progress_bar_render() {
-    local label="$1" percent="$2" width="${3:-}"
-    local bar_width filled empty fill_chars empty_chars use_color
+    local label="$1" percent="$2"
+    local width bar_width filled empty fill_chars empty_chars use_color
     progress_enabled || return 0
     [[ "$percent" =~ ^[0-9]+$ ]] || percent=0
     (( percent < 0 )) && percent=0
     (( percent > 100 )) && percent=100
 
-    [[ -n "$width" ]] || width="$(terminal_columns)"
+    width="$(terminal_columns)"
     bar_width=$((width - ${#label} - 9))
-    (( bar_width > 30 )) && bar_width=30
     (( bar_width < 8 )) && bar_width=8
     filled=$((percent * bar_width / 100))
     printf -v fill_chars '%*s' "$filled" ''
@@ -131,9 +130,8 @@ progress_bar_clear() {
 
 progress_filter_percentage() {
     local label="$1" log="${2:-}"
-    local line percent last_percent=-1 width
-    width="$(terminal_columns)"
-    progress_bar_render "$label" 0 "$width"
+    local line percent last_percent=-1
+    progress_bar_render "$label" 0
     last_percent=0
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'\r'}"
@@ -141,7 +139,7 @@ progress_filter_percentage() {
             percent="${BASH_REMATCH[1]}"
             (( percent > 100 )) && percent=100
             if (( percent != last_percent )); then
-                progress_bar_render "$label" "$percent" "$width"
+                progress_bar_render "$label" "$percent"
                 last_percent=$percent
             fi
         elif [[ -n "$line" && -n "$log" ]]; then
@@ -153,10 +151,9 @@ progress_filter_percentage() {
 
 progress_filter_bytes() {
     local label="$1" total_bytes="$2" log="${3:-}"
-    local line bytes percent last_percent=-1 width
+    local line bytes percent last_percent=-1
     [[ "$total_bytes" =~ ^[0-9]+$ && "$total_bytes" -gt 0 ]] || total_bytes=1
-    width="$(terminal_columns)"
-    progress_bar_render "$label" 0 "$width"
+    progress_bar_render "$label" 0
     last_percent=0
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" =~ (.*[^0-9]|^)([0-9]+)\ bytes ]]; then
@@ -165,7 +162,7 @@ progress_filter_bytes() {
             (( percent < 0 )) && percent=0
             (( percent > 100 )) && percent=100
             if (( percent != last_percent )); then
-                progress_bar_render "$label" "$percent" "$width"
+                progress_bar_render "$label" "$percent"
                 last_percent=$percent
             fi
         elif [[ -n "$line" && -n "$log" ]]; then
@@ -177,21 +174,21 @@ progress_filter_bytes() {
 
 start_progress() {
     local fifo="$1" label="${2:-Working}"
-    local width use_color
+    local use_color
     PROGRESS_PID=""
     PROGRESS_FIFO=""
 
     progress_enabled || return 1
     mkfifo -- "$fifo" 2>/dev/null || return 1
-    width="$(terminal_columns)"
     use_color=0
     [[ -z "${NO_COLOR:-}" ]] && use_color=1
 
     (
-        local file prefix="${label}: " max prev_len=0 line_len
-        max=$((width - ${#prefix} - 1))
-        ((max < 16)) && max=16
+        local file width prefix="${label}: " max prev_len=0 line_len
         while IFS= read -r file; do
+            width="$(terminal_columns)"
+            max=$((width - ${#prefix} - 1))
+            ((max < 16)) && max=16
             file="${file#./}"
             if ((${#file} > max)); then
                 file="...${file: -$((max - 3))}"

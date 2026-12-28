@@ -758,17 +758,24 @@ run_in_pty() {
     local out="$1" input="$2"
     shift 2
     python3 - "$out" "$input" "$@" <<'PY'
+import fcntl
 import os
 import pty
 import select
 import signal
+import struct
 import subprocess
 import sys
+import termios
 import time
 
 out_path, input_text = sys.argv[1], sys.argv[2]
 argv = sys.argv[3:]
 master, slave = pty.openpty()
+pty_cols = int(os.environ.get("PTY_COLS") or "0")
+pty_rows = int(os.environ.get("PTY_ROWS") or "24")
+if pty_cols > 0:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", pty_rows, pty_cols, 0, 0))
 proc = subprocess.Popen(
     argv,
     stdin=slave,
@@ -7095,7 +7102,9 @@ EOF
     chmod +x "$T/bin/tar"
     rm -f -- "$TEST_SUDO_AUTH"
     : > "$TEST_SUDO_LOG"
+    export PTY_COLS=120
     rc="$(run_in_pty "$out" "$PASSWORD" "$CLI" files repack "$files_dir")"
+    unset PTY_COLS
     rm -f -- "$T/bin/mksquashfs" "$T/bin/dd" "$T/bin/tar"
     assert_status 0 "$rc" "terminal: interactive PTY repack succeeds"
     assert_eq 1 "$(grep -a -Fc 'Password for sudo:' "$out" || true)" \
@@ -7119,6 +7128,31 @@ EOF
         grep -aqE 'Building SquashFS filesystem:.*\[[#-]+\] [0-9]+%' "$out"
     assert_true "terminal: interactive repack shows LUKS2 write progress bar" \
         grep -aqE 'Writing SquashFS into LUKS2 container:.*\[[#-]+\] [0-9]+%' "$out"
+    assert_true "terminal: repack progress bars span the terminal width" \
+        python3 - "$out" 120 <<'PY'
+import re
+import sys
+
+raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+width = int(sys.argv[2])
+plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+bars = []
+for line in re.split(r"[\r\n]", plain):
+    line = line.replace("\x1b[2K", "")
+    match = re.search(
+        r"((?:Extracting (?:full|inc)|Building SquashFS filesystem|"
+        r"Writing SquashFS into LUKS2 container): \[[#-]+\] [0-9]+%)",
+        line,
+    )
+    if match:
+        bars.append(match.group(1))
+if not bars:
+    raise SystemExit("no progress bars found")
+if max(len(bar) for bar in bars) != width:
+    raise SystemExit(f"expected a {width}-column bar, got {max(len(bar) for bar in bars)}")
+if any(len(bar) > width for bar in bars):
+    raise SystemExit("progress bar exceeds terminal width")
+PY
     assert_contains "$mksq_pty_log" "-percentage" \
         "terminal: interactive repack requests mksquashfs percentages"
     assert_contains "$mksq_pty_log" "-quiet" \
@@ -7157,6 +7191,81 @@ EOF
     rc="$(run_in_pty "$out" "" env NO_COLOR=1 "$CLI" files create --bogus)"
     assert_status 2 "$rc" "terminal: NO_COLOR invalid option still exits 2"
     assert_not_contains "$out" $'\033[' "terminal: NO_COLOR disables ANSI escapes in terminal"
+}
+
+test_progress_bar_terminal_width() {
+    # Render at 100 columns, resize the PTY to 60, render again without
+    # restarting progress; each bar must match the current terminal width.
+    assert_true "progress bars stretch to terminal width and track resizes" \
+        python3 - "$SRC_DIR/modules/files/lib/common.sh" <<'PY'
+import fcntl
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+common_sh = sys.argv[1]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+script = (
+    'export BACKUP_TOOLS_MODULE_DIR=test NO_COLOR=1; '
+    'source "$1"; '
+    'progress_bar_render "Resize" 100; '
+    'printf "ready\\n" >&"$LOG_STDERR_FD"; '
+    'read -r _; '
+    'progress_bar_render "Resize" 100; '
+    'printf "\\n" >&"$LOG_STDERR_FD"'
+)
+proc = subprocess.Popen(
+    ["bash", "-c", script, "bash", common_sh],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+)
+buf = bytearray()
+resized = False
+deadline = time.time() + 10
+while True:
+    if time.time() > deadline:
+        proc.kill()
+        break
+    ready, _, _ = select.select([master], [], [], 0.1)
+    if ready:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if not resized and b"ready" in buf:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
+            os.write(master, b"\n")
+            resized = True
+    elif proc.poll() is not None:
+        break
+try:
+    proc.wait(timeout=5)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    proc.wait()
+os.close(master)
+os.close(slave)
+plain = re.sub(r"\x1b\[[0-9;]*m", "", buf.decode("utf-8", "replace"))
+bars = re.findall(r"Resize: \[([#-]+)\] 100%", plain)
+if len(bars) != 2:
+    raise SystemExit(f"expected two rendered bars, got {len(bars)}")
+lengths = [len("Resize") + 9 + len(bar) for bar in bars]
+if lengths != [100, 60]:
+    raise SystemExit(f"expected bar widths [100, 60], got {lengths}")
+PY
 }
 
 test_multi_module_orchestration() {
@@ -7865,6 +7974,7 @@ test_incus_partial_failures
 test_signals_create_and_incus
 test_privileges_and_sudo
 test_terminal_logging_and_progress
+test_progress_bar_terminal_width
 test_multi_module_orchestration
 test_preflight_core_errors
 test_metadata_preservation
