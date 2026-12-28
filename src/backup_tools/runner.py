@@ -51,6 +51,7 @@ class _SignalGuard:
     def __init__(self) -> None:
 
         self._old: dict[int, Any] = {}
+        self.warned: bool = False
 
     def __enter__(self) -> "_SignalGuard":
 
@@ -72,9 +73,18 @@ class _SignalGuard:
                 pass
         self._old.clear()
 
-    @staticmethod
-    def _handle(signum: int, _frame: Any) -> None:
-
+    def _handle(self, signum: int, _frame: Any) -> None:
+        if not self.warned:
+            try:
+                log_warn(
+                    f"Interrupted by {_signal_label(signum)}; cleaning up..."
+                )
+            except Exception:
+                # A re-entrant signal may interrupt an active stderr write;
+                # invoke_module() retries logging outside the handler.
+                pass
+            else:
+                self.warned = True
         raise ModuleInterrupted(signum)
 
 
@@ -92,8 +102,9 @@ def invoke_module(
     """Instantiate a fresh module and invoke one action in-process."""
 
     module_id = getattr(module_cls, "id", module_cls.__name__)
+    guard = _SignalGuard()
     try:
-        with _SignalGuard():
+        with guard:
             instance = module_cls(context)
             result = instance.run(action, args, **options)
             if not isinstance(result, ModuleResult):
@@ -101,9 +112,11 @@ def invoke_module(
                     f"action returned {type(result).__name__}, expected ModuleResult"
                 )
     except ModuleInterrupted as exc:
-        log_warn(
-            f"Interrupted by {_signal_label(exc.signum)}; cleaning up..."
-        )
+        if not guard.warned:
+            log_warn(
+                f"Interrupted by {_signal_label(exc.signum)}; cleaning up..."
+            )
+            guard.warned = True
         result = ModuleResult(
             ok=False,
             summary="interrupted",
@@ -111,7 +124,9 @@ def invoke_module(
         )
         return ModuleOutcome(result=result, exception=exc)
     except KeyboardInterrupt:
-        log_warn("Interrupted by SIGINT; cleaning up...")
+        if not guard.warned:
+            log_warn("Interrupted by SIGINT; cleaning up...")
+            guard.warned = True
         result = ModuleResult(ok=False, summary="interrupted", exit_code=130)
         return ModuleOutcome(
             result=result,
@@ -143,6 +158,12 @@ def invoke_module(
     # the default exit_code 0).  Normalize only the code used at the boundary.
     if not result.ok and result.exit_code == 0:
         result.exit_code = 1
+    if result.exit_code in (129, 130, 143) and not guard.warned:
+        log_warn(
+            f"Interrupted by {_signal_label(result.exit_code - 128)}; "
+            "cleaning up..."
+        )
+        guard.warned = True
     return ModuleOutcome(result=result)
 
 

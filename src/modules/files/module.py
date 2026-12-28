@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -175,47 +176,40 @@ class FilesModule(BackupModule):
             env = self._payload_env(response_path, full=full)
             command = ["bash", str(BIN_FILE), action, *args]
             try:
-                proc = subprocess.Popen(command, env=env)
+                # Keep the payload and its children in one group for signals.
+                proc = subprocess.Popen(command, env=env, process_group=0)
             except OSError as exc:
                 raise ModuleError(f"Cannot execute files module: {exc}") from exc
-            interrupted: ModuleInterrupted | None = None
             try:
                 returncode = proc.wait()
             except ModuleInterrupted as exc:
-                interrupted = exc
                 if proc.poll() is None:
                     try:
-                        os.kill(proc.pid, exc.signum)
+                        os.killpg(proc.pid, exc.signum)
                     except OSError:
                         pass
                 while True:
                     try:
-                        returncode = proc.wait()
+                        proc.wait()
                         break
                     except ModuleInterrupted:
                         continue
+                raise
             except BaseException:
                 if proc.poll() is None:
                     try:
-                        proc.terminate()
+                        os.killpg(proc.pid, signal.SIGTERM)
                     except OSError:
                         pass
                     try:
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
-                        proc.kill()
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
                         proc.wait()
                 raise
-            if interrupted is not None:
-                if returncode == 128 + interrupted.signum:
-                    # The Bash payload already logged the signal warning and
-                    # completed its cleanup; do not let the core repeat it.
-                    return ModuleResult(
-                        ok=False,
-                        summary="interrupted",
-                        exit_code=returncode,
-                    )
-                raise interrupted
             response = self._read_response(response_path)
         finally:
             try:

@@ -258,18 +258,16 @@ abort_progress() {
 }
 
 handle_signal() {
-    local name="$1"
-    local rc="$2"
+    local rc="$1"
     trap '' INT TERM HUP
     clear_progress_line
-    log_warn "Interrupted by SIG${name}; cleaning up..."
     exit "$rc"
 }
 
 install_signal_traps() {
-    trap 'handle_signal INT 130' INT
-    trap 'handle_signal TERM 143' TERM
-    trap 'handle_signal HUP 129' HUP
+    trap 'handle_signal 130' INT
+    trap 'handle_signal 143' TERM
+    trap 'handle_signal 129' HUP
 }
 
 install_cleanup_traps() {

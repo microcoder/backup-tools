@@ -703,7 +703,7 @@ init_case() {
         FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH FAKE_INCUS_HANG_SECONDS \
         FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS FAKE_SUDO_HANG_CMD \
         FAKE_SUDO_FAIL_TAR INCUS_SOCKET FAKE_TAR_FORCE_EXIT1 NO_COLOR \
-        FAKE_SHA256_FAIL FAKE_MV_FAIL_SNAR \
+        FAKE_SHA256_FAIL FAKE_MV_FAIL_SNAR SIGINT_TO_PID \
         FAKE_CRYPTSETUP_FAIL FAKE_CRYPTSETUP_HANG_MARKER \
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
         FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL \
@@ -841,7 +841,10 @@ with open(input_path, "rb") as inp, open(out_path, "wb") as out:
             break
         time.sleep(0.05)
     if proc.poll() is None:
-        os.killpg(proc.pid, signal.SIGINT)
+        if os.environ.get("SIGINT_TO_PID") == "1":
+            os.kill(proc.pid, signal.SIGINT)
+        else:
+            os.killpg(proc.pid, signal.SIGINT)
     try:
         rc = proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -6864,6 +6867,29 @@ test_signals_create_and_incus() {
         "SIGINT during files backup does not create manifest"
     assert_no_residue "$TEST_BACKUP_DIR" \
         "SIGINT during files backup removes temporary and part files"
+
+    # A signal sent only to the CLI PID is forwarded to the Bash payload.
+    init_case t_signal_files_pid
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    marker="$T/hang.marker"
+    printf '%s\n' "$PASSWORD" > "$T/input"
+    printf 'data\n' > "$T/data/f.txt"
+    printf '%s\n' "$T/data/f.txt" > "$TEST_INCLUDE"
+    export FAKE_SUDO_HANG_MARKER="$marker"
+    export FAKE_SUDO_HANG_SECONDS=30
+    export SIGINT_TO_PID=1
+    rc="$(run_cli_with_sigint "$out" "$marker" "$T/input" files create)"
+    unset SIGINT_TO_PID FAKE_SUDO_HANG_MARKER FAKE_SUDO_HANG_SECONDS
+    assert_status 130 "$rc" "PID-targeted SIGINT during files backup exits 130"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "PID-targeted SIGINT during files backup logs cleanup once"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
+        "PID-targeted SIGINT during files backup removes lock file"
+    assert_file_missing "$TEST_BACKUP_DIR/$mnow/files/manifest.txt" \
+        "PID-targeted SIGINT during files backup does not create manifest"
+    assert_no_residue "$TEST_BACKUP_DIR" \
+        "PID-targeted SIGINT during files backup removes temporary and part files"
 }
 test_privileges_and_sudo() {
     local out rc mnow files_dir archive bad_sudo nosudo_bin
