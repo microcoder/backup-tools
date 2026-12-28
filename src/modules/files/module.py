@@ -178,9 +178,11 @@ class FilesModule(BackupModule):
                 proc = subprocess.Popen(command, env=env)
             except OSError as exc:
                 raise ModuleError(f"Cannot execute files module: {exc}") from exc
+            interrupted: ModuleInterrupted | None = None
             try:
                 returncode = proc.wait()
             except ModuleInterrupted as exc:
+                interrupted = exc
                 if proc.poll() is None:
                     try:
                         os.kill(proc.pid, exc.signum)
@@ -188,11 +190,10 @@ class FilesModule(BackupModule):
                         pass
                 while True:
                     try:
-                        proc.wait()
+                        returncode = proc.wait()
                         break
                     except ModuleInterrupted:
                         continue
-                raise
             except BaseException:
                 if proc.poll() is None:
                     try:
@@ -205,6 +206,16 @@ class FilesModule(BackupModule):
                         proc.kill()
                         proc.wait()
                 raise
+            if interrupted is not None:
+                if returncode == 128 + interrupted.signum:
+                    # The Bash payload already logged the signal warning and
+                    # completed its cleanup; do not let the core repeat it.
+                    return ModuleResult(
+                        ok=False,
+                        summary="interrupted",
+                        exit_code=returncode,
+                    )
+                raise interrupted
             response = self._read_response(response_path)
         finally:
             try:

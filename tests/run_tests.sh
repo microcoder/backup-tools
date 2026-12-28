@@ -4542,6 +4542,8 @@ EOF
     assert_status 130 "$rc" "SIGINT during repack SquashFS build exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT during repack logs cleanup"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during repack logs cleanup once"
     assert_file_exists "$old_full" "SIGINT during repack keeps old chain"
     assert_eq "$manifest_sha" "$(sha256sum -- "$manifest" | awk '{print $1}')" \
         "manifest unchanged after SIGINT during repack"
@@ -4563,6 +4565,8 @@ EOF
     assert_status 130 "$rc" "SIGINT during repack verification exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT during repack verification logs cleanup"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during repack verification logs cleanup once"
     assert_contains "$out" "Verifying new LUKS2 image" \
         "repack reached verification before SIGINT"
     assert_file_exists "$old_full" "SIGINT during verification keeps old chain"
@@ -4880,6 +4884,8 @@ test_files_image_restore_salvage_and_header() {
     assert_status 130 "$rc" "SIGINT during files list exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT during files list logs cleanup"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during files list logs cleanup once"
     assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during files list closes LUKS mapper"
 }
 
@@ -6341,6 +6347,8 @@ EOF
     assert_status 130 "$rc" "SIGINT during verify exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT during verify logs cleanup"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during verify logs cleanup once"
     assert_no_mapper "$FAKE_MAPPER_DIR" "SIGINT during verify closes LUKS mapper"
 }
 write_incus_config() {
@@ -6825,6 +6833,8 @@ test_signals_create_and_incus() {
     unset FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH FAKE_INCUS_HANG_SECONDS
     assert_status 130 "$rc" "SIGINT during incus backup exits 130"
     assert_contains "$out" "cleaning up" "SIGINT cleanup is logged during incus backup"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during incus backup logs cleanup once"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
         "SIGINT during incus backup removes lock file"
     assert_no_residue "$TEST_BACKUP_DIR" \
@@ -6846,6 +6856,8 @@ test_signals_create_and_incus() {
     assert_status 130 "$rc" "SIGINT during files backup exits 130"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT cleanup is logged during files backup"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during files backup logs cleanup once"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
         "SIGINT during files backup removes lock file"
     assert_file_missing "$TEST_BACKUP_DIR/$mnow/files/manifest.txt" \
@@ -7369,6 +7381,8 @@ EOF
     assert_status 130 "$rc_sig" "orchestration: SIGINT exits 130"
     assert_eq 1 "$(wc -l < "$PROBE_ORDER")" "orchestration: SIGINT does not start next module"
     assert_contains "$out" "Backup summary" "orchestration: summary is printed after SIGINT"
+    assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "orchestration: SIGINT logs cleanup once"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "orchestration: SIGINT releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: SIGINT cleans staging"
 

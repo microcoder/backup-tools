@@ -362,7 +362,11 @@ and resolved-fingerprint deduplication are shared by `check` and
 once per run. CLI argument parsing, signal/cleanup traps, GPG recipient
 arguments, LUKS mapper cleanup, and mapped SquashFS checks are shared helpers
 in `common.sh`; repeated tar creation and extraction pipelines are wrapped in
-action-local helpers.
+action-local helpers. On interruption, the Bash payload logs the signal warning,
+runs its cleanup trap, and exits with `128 + signal`; `FilesModule` waits for
+that cleanup and returns the interrupted result without logging a second core
+warning. The core still logs the warning for Python modules and for signals the
+payload could not handle itself.
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,
