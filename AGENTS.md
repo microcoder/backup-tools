@@ -138,6 +138,11 @@ not duplicate those rules here.
   add a proposals document. Use issue types `Task`, `Bug`, and `Feature`.
   Final behavior is documented in `docs/help*.md` and
   `docs/architecture*.md`.
+- Always create a GitHub issue in `microcoder/backup-tools` before starting any
+  change—whether requested by the user or initiated by the agent from the
+  request—so every change is tracked. This includes documentation and
+  style-only changes. Reference the implementing commit(s) and documentation in
+  the issue and close it as completed when done.
 
 ### Git and environment
 
