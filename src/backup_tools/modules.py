@@ -84,16 +84,10 @@ class DirectoryModuleProvider(ModuleProvider):
         loaded: list[LoadedModule] = []
         errors: list[tuple[str, str]] = []
         if not self.directory.is_dir():
-            errors.append(
-                ("modules_dir", f"Modules directory not found: {self.directory}")
-            )
+            errors.append(("modules_dir", f"Modules directory not found: {self.directory}"))
             return loaded, errors
         directories = sorted(
-            (
-                path
-                for path in self.directory.iterdir()
-                if path.is_dir() and not path.name.startswith((".", "_"))
-            ),
+            (path for path in self.directory.iterdir() if path.is_dir() and not path.name.startswith((".", "_"))),
             key=lambda path: path.name,
         )
         for index, module_dir in enumerate(directories):
@@ -103,9 +97,7 @@ class DirectoryModuleProvider(ModuleProvider):
                 errors.append((source, f"module entry file not found: {entry}"))
                 continue
             try:
-                module = _import_python_file(
-                    entry, _module_import_name(index, source)
-                )
+                module = _import_python_file(entry, _module_import_name(index, source))
             except Exception as exc:
                 errors.append((source, f"cannot load module: {exc}"))
                 continue
@@ -152,9 +144,7 @@ def validate_module_class(cls: object) -> type[BackupModule]:
     if type(api_version) is not int:
         raise ModuleLoadError("module api_version must be an integer")
     if api_version != API_VERSION:
-        raise ModuleLoadError(
-            f"unsupported module API version {api_version} (core supports {API_VERSION})"
-        )
+        raise ModuleLoadError(f"unsupported module API version {api_version} (core supports {API_VERSION})")
 
     version = getattr(cls, "version", None)
     if not isinstance(version, str) or not version.strip():
@@ -173,9 +163,7 @@ def validate_module_class(cls: object) -> type[BackupModule]:
             raise ModuleLoadError(f"invalid action name: {action_name!r}")
         attr = handlers.get(action_name)
         if not isinstance(attr, str) or not callable(getattr(cls, attr, None)):
-            raise ModuleLoadError(
-                f"action '{action_name}' has no method implementation"
-            )
+            raise ModuleLoadError(f"action '{action_name}' has no method implementation")
     return cls
 
 
@@ -194,9 +182,7 @@ class ModuleRegistry:
         providers: Sequence[ModuleProvider] | None = None) -> "ModuleRegistry":
 
         if providers is None:
-            providers = _default_providers(
-                Path(modules_dir) if modules_dir is not None else None
-            )
+            providers = _default_providers(Path(modules_dir) if modules_dir is not None else None)
         registry = cls(providers)
         registry.refresh()
         return registry
@@ -216,9 +202,7 @@ class ModuleRegistry:
                     continue
                 module_id = module_cls.id
                 if module_id in self.modules:
-                    self.errors.append(
-                        (item.source, f"duplicate module id '{module_id}'")
-                    )
+                    self.errors.append((item.source, f"duplicate module id '{module_id}'"))
                     continue
                 self.modules[module_id] = module_cls
 

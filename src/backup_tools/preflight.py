@@ -103,9 +103,7 @@ class BackupLock:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             os.close(fd)
-            raise PreflightError(
-                f"Another backup process is already running (lock: {self.lock_path})"
-            ) from exc
+            raise PreflightError(f"Another backup process is already running (lock: {self.lock_path})") from exc
         self.fd = fd
         self.held = True
 

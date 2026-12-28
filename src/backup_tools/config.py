@@ -107,9 +107,7 @@ def load_config(path: Path) -> Config:
     allowed_general = {"backup_dir", "min_free_mb", "modules", "on_error"}
     unknown_general = sorted(set(general_raw) - allowed_general)
     if unknown_general:
-        raise ConfigError(
-            "Unknown key(s) in [general]: " + ", ".join(unknown_general)
-        )
+        raise ConfigError("Unknown key(s) in [general]: " + ", ".join(unknown_general))
 
     if "backup_dir" not in general_raw:
         raise ConfigError("Required setting 'general.backup_dir' is missing")
@@ -154,11 +152,6 @@ def load_config(path: Path) -> Config:
     return Config(
         path=path,
         directory=directory,
-        general=GeneralConfig(
-            backup_dir=backup_dir,
-            min_free_mb=min_free_mb,
-            modules=modules,
-            on_error=on_error,
-        ),
+        general=GeneralConfig(backup_dir=backup_dir, min_free_mb=min_free_mb, modules=modules, on_error=on_error),
         modules=module_sections,
     )

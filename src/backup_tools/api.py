@@ -18,13 +18,7 @@ from types import MappingProxyType
 from typing import Any, ClassVar, TypeVar, Union, get_args, get_origin, get_type_hints, overload
 
 from . import API_VERSION
-from .errors import (
-    ModuleConfigError,
-    ModuleError,
-    ModuleInterrupted,
-    ModulePreconditionError,
-    ModuleUsageError,
-)
+from .errors import ModuleConfigError, ModuleError, ModuleInterrupted, ModulePreconditionError, ModuleUsageError
 
 __all__ = [
     "API_VERSION",
@@ -95,11 +89,7 @@ class ModuleContext:
         # nested TOML values for each invocation before passing them in.
 
         if not isinstance(self.module_config, MappingProxyType):
-            object.__setattr__(
-                self,
-                "module_config",
-                MappingProxyType(dict(self.module_config)),
-            )
+            object.__setattr__(self, "module_config", MappingProxyType(dict(self.module_config)))
 
 
 @dataclass
@@ -122,13 +112,10 @@ class ModuleResult:
 def _validate_action_name(name: str) -> None:
 
     if not isinstance(name, str) or not ACTION_NAME_RE.match(name):
-        raise ValueError(
-            f"Invalid action name {name!r}: expected [a-z][a-z0-9-]*"
-        )
+        raise ValueError(f"Invalid action name {name!r}: expected [a-z][a-z0-9-]*")
 
 
-def _decorate_action(
-    func: Any, explicit_name: str | None, *, privileged: bool, lock: bool) -> Any:
+def _decorate_action(func: Any, explicit_name: str | None, *, privileged: bool, lock: bool) -> Any:
 
     if not inspect.isfunction(func):
         raise TypeError("@action can only decorate module action methods")
@@ -147,14 +134,10 @@ def action(name: _F) -> _F: ...
 
 
 @overload
-def action(
-    name: str | None = None, *, privileged: bool = False,
-    lock: bool = False) -> Callable[[_F], _F]: ...
+def action(name: str | None = None, *, privileged: bool = False, lock: bool = False) -> Callable[[_F], _F]: ...
 
 
-def action(
-    name: str | Callable[..., Any] | None = None, *,
-    privileged: bool = False, lock: bool = False) -> Any:
+def action(name: str | Callable[..., Any] | None = None, *, privileged: bool = False, lock: bool = False) -> Any:
     """Mark a module method as a CLI action.
 
     Supports ``@action``, ``@action()``, ``@action("explicit-name")`` and
@@ -185,10 +168,7 @@ def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> 
         hints = {}
     annotation: Any = hints.get(param.name, param.annotation)
     if annotation is inspect.Parameter.empty:
-        raise TypeError(
-            f"Action option {param.name!r} must have a type annotation "
-            "(bool, str, int or pathlib.Path)"
-        )
+        raise TypeError(f"Action option {param.name!r} must have a type annotation (bool, str, int or pathlib.Path)")
     if isinstance(annotation, str):
         resolved: Any = {
             "bool": bool,
@@ -211,39 +191,24 @@ def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> 
 
 
 def _inspect_action_method(
-    cls: type[Any], attr_name: str,
-    func: Callable[..., Any]) -> tuple[inspect.Signature, list[ActionOption]]:
+    cls: type[Any], attr_name: str, func: Callable[..., Any]) -> tuple[inspect.Signature, list[ActionOption]]:
 
     signature = inspect.signature(func)
     params = list(signature.parameters.values())
     if not params:
-        raise TypeError(
-            f"Action method {cls.__name__}.{attr_name} must accept self and args"
-        )
+        raise TypeError(f"Action method {cls.__name__}.{attr_name} must accept self and args")
     first = params[0]
-    if first.kind not in (
-        inspect.Parameter.POSITIONAL_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    ):
-        raise TypeError(
-            f"Action method {cls.__name__}.{attr_name} must be an instance method"
-        )
+    if first.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+        raise TypeError(f"Action method {cls.__name__}.{attr_name} must be an instance method")
 
     positional: list[inspect.Parameter] = []
     options: list[ActionOption] = []
     for param in params[1:]:
         if param.kind is inspect.Parameter.VAR_KEYWORD:
-            raise TypeError(
-                f"Action method {cls.__name__}.{attr_name} must not accept **kwargs"
-            )
+            raise TypeError(f"Action method {cls.__name__}.{attr_name} must not accept **kwargs")
         if param.kind is inspect.Parameter.VAR_POSITIONAL:
-            raise TypeError(
-                f"Action method {cls.__name__}.{attr_name} must use a single args parameter"
-            )
-        if param.kind in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        ):
+            raise TypeError(f"Action method {cls.__name__}.{attr_name} must use a single args parameter")
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
             positional.append(param)
             continue
         # Keyword-only parameter: an action option.
@@ -252,21 +217,13 @@ def _inspect_action_method(
         default = param.default
         if not required and default is not None:
             if value_type is bool and not isinstance(default, bool):
-                raise TypeError(
-                    f"Default for option {param.name!r} must be bool or None"
-                )
+                raise TypeError(f"Default for option {param.name!r} must be bool or None")
             if value_type is str and not isinstance(default, str):
-                raise TypeError(
-                    f"Default for option {param.name!r} must be str or None"
-                )
+                raise TypeError(f"Default for option {param.name!r} must be str or None")
             if value_type is int and type(default) is not int:
-                raise TypeError(
-                    f"Default for option {param.name!r} must be int or None"
-                )
+                raise TypeError(f"Default for option {param.name!r} must be int or None")
             if value_type is Path and not isinstance(default, Path):
-                raise TypeError(
-                    f"Default for option {param.name!r} must be pathlib.Path or None"
-                )
+                raise TypeError(f"Default for option {param.name!r} must be pathlib.Path or None")
         options.append(
             ActionOption(
                 name=param.name.replace("_", "-"),
@@ -317,21 +274,15 @@ class BackupModule:
             if not isinstance(spec, ActionSpec):
                 raise TypeError(f"Invalid @action metadata on {cls.__name__}.{attr_name}")
             if spec.name in handlers:
-                raise ValueError(
-                    f"Duplicate action name {spec.name!r} in module {cls.__name__}"
-                )
+                raise ValueError(f"Duplicate action name {spec.name!r} in module {cls.__name__}")
             _, action_opts = _inspect_action_method(cls, attr_name, value)
             handlers[spec.name] = attr_name
             specs[spec.name] = spec
             options[spec.name] = tuple(action_opts)
 
         cls.actions = tuple(handlers.keys())
-        cls.privileged_actions = frozenset(
-            name for name, spec in specs.items() if spec.privileged
-        )
-        cls.lock_actions = frozenset(
-            name for name, spec in specs.items() if spec.lock
-        )
+        cls.privileged_actions = frozenset(name for name, spec in specs.items() if spec.privileged)
+        cls.lock_actions = frozenset(name for name, spec in specs.items() if spec.lock)
         cls._action_handlers = handlers
         cls._action_specs = specs
         cls._action_options = options
@@ -345,32 +296,21 @@ class BackupModule:
 
         handler_name = type(self)._action_handlers.get(action)
         if handler_name is None:
-            raise ModuleUsageError(
-                f"Unknown action for module '{self.id}': {action}"
-            )
+            raise ModuleUsageError(f"Unknown action for module '{self.id}': {action}")
         action_options_for_call = type(self)._action_options.get(action, ())
         allowed = {opt.param: opt for opt in action_options_for_call}
         unknown = sorted(set(options) - set(allowed))
         if unknown:
             rendered = ", ".join("--" + name.replace("_", "-") for name in unknown)
-            raise ModuleUsageError(
-                f"Unknown option(s) for {self.id} {action}: {rendered}"
-            )
-        missing = [
-            opt for opt in action_options_for_call
-            if opt.required and opt.param not in options
-        ]
+            raise ModuleUsageError(f"Unknown option(s) for {self.id} {action}: {rendered}")
+        missing = [opt for opt in action_options_for_call if opt.required and opt.param not in options]
         if missing:
             names = ", ".join("--" + opt.name for opt in missing)
-            raise ModuleUsageError(
-                f"Missing required option(s) for {self.id} {action}: {names}"
-            )
+            raise ModuleUsageError(f"Missing required option(s) for {self.id} {action}: {names}")
         try:
             arg_list = list(args)
         except TypeError as exc:
-            raise ModuleUsageError(
-                f"Arguments for {self.id} {action} must be a sequence of strings"
-            ) from exc
+            raise ModuleUsageError(f"Arguments for {self.id} {action} must be a sequence of strings") from exc
         handler = getattr(self, handler_name)
         return handler(arg_list, **options)
 
@@ -378,15 +318,9 @@ class BackupModule:
         """Return generated help text for the module or one action."""
 
         if action is not None and action not in self.actions:
-            raise ModuleUsageError(
-                f"Unknown action for module '{self.id}': {action}"
-            )
+            raise ModuleUsageError(f"Unknown action for module '{self.id}': {action}")
         if action is not None:
-            usage = (
-                f"Usage: backup-tools check {self.id}"
-                if action == "check"
-                else f"Usage: backup-tools {self.id} {action} [OPTIONS] [ARGS...]"
-            )
+            usage = f"Usage: backup-tools check {self.id}" if action == "check" else f"Usage: backup-tools {self.id} {action} [OPTIONS] [ARGS...]"
             lines = [usage]
             handler_name = type(self)._action_handlers.get(action)
             doc = inspect.getdoc(getattr(self, handler_name)) if handler_name else None
@@ -400,15 +334,8 @@ class BackupModule:
                         suffix = "" if not opt.required else " (required)"
                         lines.append(f"  --{opt.name}{suffix}")
                     else:
-                        label = {
-                            bool: "BOOL",
-                            str: "VALUE",
-                            int: "INTEGER",
-                            Path: "PATH",
-                        }.get(opt.value_type, "VALUE")
-                        suffix = " (required)" if opt.required else (
-                            f" (default: {opt.default})" if opt.default is not None else ""
-                        )
+                        label = {bool: "BOOL", str: "VALUE", int: "INTEGER", Path: "PATH"}.get(opt.value_type, "VALUE")
+                        suffix = " (required)" if opt.required else f" (default: {opt.default})" if opt.default is not None else ""
                         lines.append(f"  --{opt.name}={label}{suffix}")
                 lines.append("  -h, --help            Show this help and exit")
             return "\n".join(lines) + "\n"
@@ -421,20 +348,14 @@ class BackupModule:
         width = max([len(name) for name in visible_actions] + [10])
         for name in visible_actions:
             opts = type(self)._action_options.get(name, ())
-            opt_names = "".join(
-                f" [--{opt.name}]" if opt.flag else f" [--{opt.name}=VALUE]"
-                for opt in opts
-            )
+            opt_names = "".join(f" [--{opt.name}]" if opt.flag else f" [--{opt.name}=VALUE]" for opt in opts)
             lines.append(f"  {name:<{width}} {self.id} action{opt_names}")
         lines.append("")
-        lines.append(
-            f'Use "backup-tools {self.id} ACTION --help" for action help.'
-        )
+        lines.append(f'Use "backup-tools {self.id} ACTION --help" for action help.')
         return "\n".join(lines) + "\n"
 
 
-def action_options(
-    module_cls: type[BackupModule], action_name: str) -> tuple[ActionOption, ...]:
+def action_options(module_cls: type[BackupModule], action_name: str) -> tuple[ActionOption, ...]:
     """Return declared keyword-only options for an action."""
 
     return tuple(module_cls._action_options.get(action_name, ()))

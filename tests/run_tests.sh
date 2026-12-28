@@ -1563,12 +1563,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from backup_tools.api import (
-    BackupModule,
-    ModuleResult,
-    ModuleUsageError,
-    action,
-)
+from backup_tools.api import BackupModule, ModuleResult, ModuleUsageError, action
 
 
 def _log(line: str) -> None:
@@ -1652,10 +1647,7 @@ class ProbeModule(BackupModule):
     @action()
     def required(self, args: Sequence[str], *, token: str) -> ModuleResult:
 
-        _log(
-            "required "
-            + json.dumps({"args": list(args), "token": token}, sort_keys=True)
-        )
+        _log("required " + json.dumps({"args": list(args), "token": token}, sort_keys=True))
         return ModuleResult(ok=True, summary="required ok")
 PY
     export BACKUP_TOOLS_MODULES_DIR="$mdir"
@@ -1883,8 +1875,7 @@ class BadKwargs(BackupModule):
     id = "kwargs"
     version = "0.10.0"
     @action()
-    def check(
-        self, args: Sequence[str], **kwargs: object) -> ModuleResult:
+    def check(self, args: Sequence[str], **kwargs: object) -> ModuleResult:
 
         return ModuleResult(ok=True)
 PY
@@ -2023,8 +2014,7 @@ assert action_options(Good, "make-it")[0].name == "full"
 assert action_options(Good, "multi-word")[0].name == "some-option"
 
 
-def expect_error(
-    factory: Callable[[], object], exc_type: type[BaseException], needle: str) -> None:
+def expect_error(factory: Callable[[], object], exc_type: type[BaseException], needle: str) -> None:
 
     try:
         factory()
@@ -7188,12 +7178,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from backup_tools.api import (
-    BackupModule,
-    ModuleResult,
-    ModuleUsageError,
-    action,
-)
+from backup_tools.api import BackupModule, ModuleResult, ModuleUsageError, action
 
 MODULE_ID = "$id"
 SUPPORTS_FULL = $supports
@@ -7217,11 +7202,7 @@ def _create(module: BackupModule, args: Sequence[str], full: bool) -> ModuleResu
         time.sleep(30)
     if os.environ.get("PROBE_FAIL_ID") == MODULE_ID:
         code = int(os.environ.get("PROBE_FAIL_EXIT", "0") or 0)
-        return ModuleResult(
-            ok=False,
-            summary=f"{MODULE_ID} forced failure (exit {code})",
-            exit_code=code,
-        )
+        return ModuleResult(ok=False, summary=f"{MODULE_ID} forced failure (exit {code})", exit_code=code)
     return ModuleResult(ok=True, summary=f"{MODULE_ID} ok")
 
 
@@ -7239,8 +7220,7 @@ class ProbeModule(BackupModule):
 
     if SUPPORTS_FULL:
         @action(lock=True)
-        def create(
-            self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+        def create(self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
 
             return _create(self, args, full)
     else:

@@ -67,10 +67,10 @@ values, and `field(default_factory=...)` for mutable defaults.
 
 These rules are mandatory for `def` and `async def` definitions.
 
-- Preferred line length is **100 characters** from the start of the line,
-  including indentation. The hard maximum is **110 characters**.
-- If keeping the final parameter on its current line makes the line 101–110
-  characters long, it may stay there. If it would exceed 110, wrap parameters
+- Preferred line length is **110 characters** from the start of the line,
+  including indentation. The hard maximum is **120 characters**.
+- If keeping the final parameter on its current line makes the line 111–120
+  characters long, it may stay there. If it would exceed 120, wrap parameters
   onto continuation lines (indented 4 spaces from the `def`/`async def` line).
 - The closing `)` and return annotation (`-> ReturnType:`) must **not** be
   moved to a separate line. Keep them on the same line as the last parameter.
@@ -78,7 +78,7 @@ These rules are mandatory for `def` and `async def` definitions.
   length limits.
 - If a parameter would have an inline comment on the same line, move that
   parameter to a new line.
-- The 100/110-character limit applies to the entire physical line, including
+- The 110/120-character limit applies to the entire physical line, including
   the closing `)` and return annotation.
 
 For every implemented function or method, separate the signature from the
@@ -95,7 +95,7 @@ Example with no docstring:
 ```python
     def extract(
         self, args: Sequence[str], *, image: str | None = None,
-        destination: str | None = None) -> ModuleResult:
+        destination: Path | None = None, overwrite: bool = False) -> ModuleResult:
 
         payload_args = self._two_arguments(...)
         return self._run_bash("extract", payload_args)
@@ -106,7 +106,7 @@ Example with a docstring:
 ```python
     def extract(
         self, args: Sequence[str], *, image: str | None = None,
-        destination: str | None = None) -> ModuleResult:
+        destination: Path | None = None, overwrite: bool = False) -> ModuleResult:
         """Extract an image into DEST."""
 
         payload_args = self._two_arguments(...)
@@ -119,19 +119,33 @@ configured for this repository.
 
 ## Wrapping other code
 
-For code other than `def` / `async def` signatures, the same 100-character
-target and 110-character tolerated maximum apply as **recommendations**, not
+For code other than `def` / `async def` signatures, the same 110-character
+target and 120-character tolerated maximum apply as **recommendations**, not
 hard rules. Readability takes precedence.
 
+- Inline conditional expressions (`A if CONDITION else B`) must always stay on
+  one line, as `XXXX if YYYY else ZZZZ`, even when the line exceeds the 110/120
+  character limits. Do not split them before or after `if` / `else`, and do not
+  parenthesize them just to break the line. This includes nested/chained
+  conditional expressions and conditional expressions inside comprehensions or
+  calls.
 - If a statement, call, or collection exceeds the limit (including any inline
   comment), split arguments/elements one per line with a trailing comma and put
   the closing bracket on its own line.
 - Use 4-space continuation indentation; do not align continuations to an
   opening parenthesis.
 - You may leave a longer line when wrapping would make it less readable (for
-  example long log messages, URLs, or simple expressions).
+  example long log messages, URLs, simple expressions, or inline conditional
+  expressions).
 
-Example:
+Inline conditional expressions (always one line, even beyond the limits):
+
+```python
+artifacts = [str(item) for item in artifacts_raw] if isinstance(artifacts_raw, list) else []
+exit_code = returncode if returncode > 0 else 1
+```
+
+Wrapping a long call:
 
 ```python
 result = subprocess.run(

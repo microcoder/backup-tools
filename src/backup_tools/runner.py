@@ -12,13 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from .api import BackupModule, ModuleContext, ModuleResult
-from .errors import (
-    ModuleConfigError,
-    ModuleError,
-    ModuleInterrupted,
-    ModulePreconditionError,
-    ModuleUsageError,
-)
+from .errors import ModuleConfigError, ModuleError, ModuleInterrupted, ModulePreconditionError, ModuleUsageError
 from .log import log_error, log_info, log_warn
 
 
@@ -76,9 +70,7 @@ class _SignalGuard:
     def _handle(self, signum: int, _frame: Any) -> None:
         if not self.warned:
             try:
-                log_warn(
-                    f"Interrupted by {_signal_label(signum)}; cleaning up..."
-                )
+                log_warn(f"Interrupted by {_signal_label(signum)}; cleaning up...")
             except Exception:
                 # A re-entrant signal may interrupt an active stderr write;
                 # invoke_module() retries logging outside the handler.
@@ -97,8 +89,8 @@ def _signal_label(signum: int) -> str:
 
 
 def invoke_module(
-    module_cls: type[BackupModule], action: str, args: Sequence[str],
-    options: dict[str, object], context: ModuleContext) -> ModuleOutcome:
+    module_cls: type[BackupModule], action: str, args: Sequence[str], options: dict[str, object],
+    context: ModuleContext) -> ModuleOutcome:
     """Instantiate a fresh module and invoke one action in-process."""
 
     module_id = getattr(module_cls, "id", module_cls.__name__)
@@ -108,30 +100,19 @@ def invoke_module(
             instance = module_cls(context)
             result = instance.run(action, args, **options)
             if not isinstance(result, ModuleResult):
-                raise TypeError(
-                    f"action returned {type(result).__name__}, expected ModuleResult"
-                )
+                raise TypeError(f"action returned {type(result).__name__}, expected ModuleResult")
     except ModuleInterrupted as exc:
         if not guard.warned:
-            log_warn(
-                f"Interrupted by {_signal_label(exc.signum)}; cleaning up..."
-            )
+            log_warn(f"Interrupted by {_signal_label(exc.signum)}; cleaning up...")
             guard.warned = True
-        result = ModuleResult(
-            ok=False,
-            summary="interrupted",
-            exit_code=128 + exc.signum,
-        )
+        result = ModuleResult(ok=False, summary="interrupted", exit_code=128 + exc.signum)
         return ModuleOutcome(result=result, exception=exc)
     except KeyboardInterrupt:
         if not guard.warned:
             log_warn("Interrupted by SIGINT; cleaning up...")
             guard.warned = True
         result = ModuleResult(ok=False, summary="interrupted", exit_code=130)
-        return ModuleOutcome(
-            result=result,
-            exception=ModuleInterrupted(signal.SIGINT),
-        )
+        return ModuleOutcome(result=result, exception=ModuleInterrupted(signal.SIGINT))
     except (ModuleUsageError, ModuleConfigError, ModulePreconditionError) as exc:
         log_error(str(exc))
         result = ModuleResult(ok=False, summary=str(exc), exit_code=2)
@@ -141,17 +122,10 @@ def invoke_module(
         result = ModuleResult(ok=False, summary=str(exc), exit_code=1)
         return ModuleOutcome(result=result, exception=exc)
     except Exception as exc:
-        log_error(
-            f"Module '{module_id}' action '{action}' failed unexpectedly: "
-            f"{type(exc).__name__}: {exc}"
-        )
+        log_error(f"Module '{module_id}' action '{action}' failed unexpectedly: {type(exc).__name__}: {exc}")
         if _debug_enabled():
             traceback.print_exc()
-        result = ModuleResult(
-            ok=False,
-            summary=f"unexpected error: {exc}",
-            exit_code=1,
-        )
+        result = ModuleResult(ok=False, summary=f"unexpected error: {exc}", exit_code=1)
         return ModuleOutcome(result=result, exception=exc)
 
     # A module may return a non-normalized result (for example ok=False with
@@ -159,10 +133,7 @@ def invoke_module(
     if not result.ok and result.exit_code == 0:
         result.exit_code = 1
     if result.exit_code in (129, 130, 143) and not guard.warned:
-        log_warn(
-            f"Interrupted by {_signal_label(result.exit_code - 128)}; "
-            "cleaning up..."
-        )
+        log_warn(f"Interrupted by {_signal_label(result.exit_code - 128)}; cleaning up...")
         guard.warned = True
     return ModuleOutcome(result=result)
 

@@ -39,17 +39,13 @@ def parse_module_config(section: dict[str, Any]) -> tuple[int, int]:
         raise ModuleConfigError("module configuration must be a TOML table")
     unknown = sorted(set(section) - ALLOWED_CONFIG_KEYS)
     if unknown:
-        raise ModuleConfigError(
-            "unknown setting(s) in [modules.incus]: " + ", ".join(unknown)
-        )
+        raise ModuleConfigError("unknown setting(s) in [modules.incus]: " + ", ".join(unknown))
 
     def _uint(key: str, default: int) -> int:
 
         value = section.get(key, default)
         if type(value) is not int or value < 0:
-            raise ModuleConfigError(
-                f"Setting 'modules.incus.{key}' must be a non-negative integer (got {value!r})"
-            )
+            raise ModuleConfigError(f"Setting 'modules.incus.{key}' must be a non-negative integer (got {value!r})")
         return value
 
     return _uint("zstd_level", DEFAULT_ZSTD_LEVEL), _uint("threads", DEFAULT_THREADS)
@@ -59,9 +55,7 @@ def check_command(command: str, package: str) -> bool:
 
     if shutil.which(command) is not None:
         return True
-    log_error(
-        f"Command '{command}' is not installed. Please install package: sudo pacman -S {package}"
-    )
+    log_error(f"Command '{command}' is not installed. Please install package: sudo pacman -S {package}")
     return False
 
 
@@ -119,8 +113,8 @@ def sync_file(path: Path) -> None:
 
 class IncusBackup:
     def __init__(
-        self, backup_dir: Path, staging_dir: Path | None, zstd_level: int,
-        threads: int, datetime_str: str, month: str) -> None:
+        self, backup_dir: Path, staging_dir: Path | None, zstd_level: int, threads: int, datetime_str: str,
+        month: str) -> None:
 
         self.zstd_level: int = zstd_level
         self.threads: int = threads
@@ -147,9 +141,7 @@ class IncusBackup:
             self.work_dir = staging / f"incus-{os.getpid()}"
             self.own_work_dir = False
         else:
-            self.work_dir = Path(
-                tempfile.mkdtemp(prefix=".tmp-incus-", dir=self.incus_dir)
-            )
+            self.work_dir = Path(tempfile.mkdtemp(prefix=".tmp-incus-", dir=self.incus_dir))
             self.own_work_dir = True
         self.work_dir.mkdir(parents=True, exist_ok=True)
         for name in ("containers", "profiles", "networks", "database"):
@@ -207,16 +199,7 @@ class IncusBackup:
                 try:
                     try:
                         tar_proc = subprocess.Popen(
-                            [
-                                "tar",
-                                "-C",
-                                str(self.work_dir),
-                                "--xattrs",
-                                "--acls",
-                                "-cf",
-                                "-",
-                                subdir,
-                            ],
+                            ["tar", "-C", str(self.work_dir), "--xattrs", "--acls", "-cf", "-", subdir],
                             stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE,
                             stderr=tar_err_handle,
@@ -235,11 +218,7 @@ class IncusBackup:
                     try:
                         try:
                             zstd_proc = subprocess.Popen(
-                                [
-                                    "zstd",
-                                    f"--threads={self.threads}",
-                                    f"-{self.zstd_level}",
-                                ],
+                                ["zstd", f"--threads={self.threads}", f"-{self.zstd_level}"],
                                 stdin=tar_proc.stdout,
                                 stdout=out_handle,
                                 stderr=zstd_err_handle,
@@ -315,9 +294,7 @@ class IncusBackup:
     def _export_instances(self) -> None:
 
         assert self.work_dir is not None
-        result = run_capture(
-            ["incus", "list", "--format=csv", "--columns=n"], text=True
-        )
+        result = run_capture(["incus", "list", "--format=csv", "--columns=n"], text=True)
         if result is None or result.returncode != 0:
             error_text = decode_error(result)
             if error_text:
@@ -436,9 +413,7 @@ class IncusBackup:
 
         for name in names:
             tmp_file = self.work_dir / kind / f"{name}.json"
-            fetch = run_capture(
-                ["incus", "query", f"{endpoint}/{name}"], text=True
-            )
+            fetch = run_capture(["incus", "query", f"{endpoint}/{name}"], text=True)
             if fetch is None or fetch.returncode != 0:
                 error_text = decode_error(fetch)
                 if error_text:
@@ -543,16 +518,12 @@ class IncusModule(BackupModule):
     def __init__(self, context: ModuleContext) -> None:
 
         super().__init__(context)
-        self._zstd_level, self._threads = parse_module_config(
-            dict(context.module_config)
-        )
+        self._zstd_level, self._threads = parse_module_config(dict(context.module_config))
 
     def help(self, action: str | None = None) -> str:
 
         if action is not None and action not in self.actions:
-            raise ModuleUsageError(
-                f"Unknown action for module '{self.id}': {action}"
-            )
+            raise ModuleUsageError(f"Unknown action for module '{self.id}': {action}")
         return usage_text(action)
 
     @action()
@@ -561,22 +532,14 @@ class IncusModule(BackupModule):
         if args:
             raise ModuleUsageError("incus check accepts no arguments")
         failures = 0
-        for command, package in (
-            ("incus", "incus"),
-            ("tar", "tar"),
-            ("zstd", "zstd"),
-        ):
+        for command, package in (("incus", "incus"), ("tar", "tar"), ("zstd", "zstd")):
             if not check_command(command, package):
                 failures += 1
         if not self.context.backup_dir:
             log_error("Required setting 'general.backup_dir' is missing")
             failures += 1
         if failures:
-            return ModuleResult(
-                ok=False,
-                summary=f"{failures} error(s)",
-                exit_code=1,
-            )
+            return ModuleResult(ok=False, summary=f"{failures} error(s)", exit_code=1)
         log_info("Incus module check passed")
         return ModuleResult(ok=True, summary="all checks passed")
 
@@ -588,9 +551,7 @@ class IncusModule(BackupModule):
         ctx = self.context
         backup_dir = ctx.backup_dir
         if not backup_dir:
-            raise ModuleConfigError(
-                "Required setting 'general.backup_dir' is missing"
-            )
+            raise ModuleConfigError("Required setting 'general.backup_dir' is missing")
 
         dry_run = ctx.dry_run
         non_interactive = ctx.non_interactive
@@ -617,60 +578,30 @@ class IncusModule(BackupModule):
                 log_warn("Incus is not installed; Incus backup skipped")
                 return ModuleResult(ok=True, skipped=True, summary="not installed")
             log_error("incus is not installed, but an Incus backup was requested")
-            return ModuleResult(
-                ok=False,
-                summary="incus is not installed",
-                exit_code=1,
-            )
+            return ModuleResult(ok=False, summary="incus is not installed", exit_code=1)
 
         for command, package in (("tar", "tar"), ("zstd", "zstd")):
             if not check_command(command, package):
-                return ModuleResult(
-                    ok=False,
-                    summary=f"missing dependency: {command}",
-                    exit_code=1,
-                )
+                return ModuleResult(ok=False, summary=f"missing dependency: {command}", exit_code=1)
 
         if not non_interactive:
             log_info(f"Incus backup directory: {incus_dir}")
 
-        backup = IncusBackup(
-            Path(backup_dir),
-            ctx.staging_dir,
-            self._zstd_level,
-            self._threads,
-            datetime_str,
-            month,
-        )
+        backup = IncusBackup(Path(backup_dir), ctx.staging_dir, self._zstd_level, self._threads, datetime_str, month)
         try:
             try:
                 return_code = backup.run()
             except OSError as exc:
                 log_error(f"Incus backup failed: {exc}")
-                return ModuleResult(
-                    ok=False,
-                    summary=f"I/O error: {exc}",
-                    exit_code=1,
-                )
+                return ModuleResult(ok=False, summary=f"I/O error: {exc}", exit_code=1)
         finally:
             backup.cleanup()
 
         if return_code == 0:
-            summary = (
-                f"{backup.files_created} file(s), {backup.bytes_created} bytes -> {incus_dir}"
-            )
-            return ModuleResult(
-                ok=True,
-                summary=summary,
-                artifacts=backup.artifacts,
-            )
+            summary = f"{backup.files_created} file(s), {backup.bytes_created} bytes -> {incus_dir}"
+            return ModuleResult(ok=True, summary=summary, artifacts=backup.artifacts)
         summary = f"{backup.failures} error(s); {backup.files_created} file(s) created"
-        return ModuleResult(
-            ok=False,
-            summary=summary,
-            artifacts=backup.artifacts,
-            exit_code=1,
-        )
+        return ModuleResult(ok=False, summary=summary, artifacts=backup.artifacts, exit_code=1)
 
 
 def usage_text(action: str | None = None) -> str:

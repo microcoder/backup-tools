@@ -93,12 +93,8 @@ def validate_files_config(section: Mapping[str, Any]) -> dict[str, Any]:
 
     if "gpg_recipients" in config:
         recipients = config["gpg_recipients"]
-        if not isinstance(recipients, list) or not all(
-            isinstance(item, str) for item in recipients
-        ):
-            raise ModuleConfigError(
-                "Setting 'modules.files.gpg_recipients' must be a list of strings"
-            )
+        if not isinstance(recipients, list) or not all(isinstance(item, str) for item in recipients):
+            raise ModuleConfigError("Setting 'modules.files.gpg_recipients' must be a list of strings")
 
     if "gpg_home" in config and not isinstance(config["gpg_home"], str):
         raise ModuleConfigError(
@@ -166,8 +162,7 @@ class FilesModule(BackupModule):
             raise ModuleError("Invalid response from files module: expected a JSON object")
         return data
 
-    def _run_bash(
-        self, action: str, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+    def _run_bash(self, action: str, args: Sequence[str], *, full: bool = False) -> ModuleResult:
 
         fd, response_name = tempfile.mkstemp(prefix="backup-tools-files-response-")
         os.close(fd)
@@ -224,32 +219,18 @@ class FilesModule(BackupModule):
             if not isinstance(summary, str):
                 summary = str(summary)
             artifacts_raw = response.get("artifacts", [])
-            artifacts = (
-                [str(item) for item in artifacts_raw]
-                if isinstance(artifacts_raw, list)
-                else []
-            )
+            artifacts = [str(item) for item in artifacts_raw] if isinstance(artifacts_raw, list) else []
             skipped = bool(response.get("skipped", False)) and ok
             if returncode == 0:
                 exit_code = 0 if ok else 1
             else:
                 exit_code = returncode if returncode > 0 else 1
-            return ModuleResult(
-                ok=ok,
-                skipped=skipped,
-                summary=summary,
-                artifacts=artifacts,
-                exit_code=exit_code,
-            )
+            return ModuleResult(ok=ok, skipped=skipped, summary=summary, artifacts=artifacts, exit_code=exit_code)
 
         if returncode == 0:
             return ModuleResult(ok=True)
         if returncode in (129, 130, 143):
-            return ModuleResult(
-                ok=False,
-                summary="interrupted",
-                exit_code=returncode,
-            )
+            return ModuleResult(ok=False, summary="interrupted", exit_code=returncode)
         if returncode == 2:
             return ModuleResult(ok=False, exit_code=2)
         return ModuleResult(ok=False, exit_code=returncode if returncode > 0 else 1)
@@ -257,9 +238,7 @@ class FilesModule(BackupModule):
     def help(self, action: str | None = None) -> str:
 
         if action is not None and action not in self.actions:
-            raise ModuleUsageError(
-                f"Unknown action for module '{self.id}': {action}"
-            )
+            raise ModuleUsageError(f"Unknown action for module '{self.id}': {action}")
         try:
             command = ["bash", str(BIN_FILE), "help"]
             if action is not None:
@@ -316,27 +295,21 @@ class FilesModule(BackupModule):
 
     @staticmethod
     def _single_argument(
-        action: str, args: Sequence[str], option: str | None,
-        option_name: str, placeholder: str) -> list[str]:
+        action: str, args: Sequence[str], option: str | None, option_name: str, placeholder: str) -> list[str]:
 
         positional = list(args)
         if option is not None:
             if positional:
-                raise ModuleUsageError(
-                    f"files {action} accepts either {placeholder} or "
-                    f"--{option_name}, not both"
-                )
+                raise ModuleUsageError(f"files {action} accepts either {placeholder} or --{option_name}, not both")
             return [option]
         if len(positional) != 1:
-            raise ModuleUsageError(
-                f"files {action} requires exactly one argument: {placeholder}"
-            )
+            raise ModuleUsageError(f"files {action} requires exactly one argument: {placeholder}")
         return positional
 
     @staticmethod
     def _two_arguments(
-        action: str, args: Sequence[str], first: str | None, second: str | None,
-        first_name: str, second_name: str, placeholders: str) -> list[str]:
+        action: str, args: Sequence[str], first: str | None, second: str | None, first_name: str,
+        second_name: str, placeholders: str) -> list[str]:
 
         positional = list(args)
         if first is not None or second is not None:
@@ -348,15 +321,11 @@ class FilesModule(BackupModule):
                 )
             return [first, second]
         if len(positional) != 2:
-            raise ModuleUsageError(
-                f"files {action} requires {placeholders}"
-            )
+            raise ModuleUsageError(f"files {action} requires {placeholders}")
         return positional
 
     @action(privileged=True)
-    def mount(
-        self, args: Sequence[str], *, image: str | None = None,
-        mountpoint: str | None = None) -> ModuleResult:
+    def mount(self, args: Sequence[str], *, image: str | None = None, mountpoint: str | None = None) -> ModuleResult:
 
         payload_args = self._two_arguments(
             "mount", args, image, mountpoint,
@@ -367,9 +336,7 @@ class FilesModule(BackupModule):
     @action(privileged=True)
     def umount(self, args: Sequence[str], *, mountpoint: str | None = None) -> ModuleResult:
 
-        payload_args = self._single_argument(
-            "umount", args, mountpoint, "mountpoint", "MOUNTPOINT"
-        )
+        payload_args = self._single_argument("umount", args, mountpoint, "mountpoint", "MOUNTPOINT")
         return self._run_bash("umount", payload_args)
 
     @action("list", privileged=True)
@@ -379,9 +346,7 @@ class FilesModule(BackupModule):
         return self._run_bash("list", payload_args)
 
     @action(privileged=True)
-    def extract(
-        self, args: Sequence[str], *, image: str | None = None,
-        destination: str | None = None) -> ModuleResult:
+    def extract(self, args: Sequence[str], *, image: str | None = None, destination: str | None = None) -> ModuleResult:
 
         payload_args = self._two_arguments(
             "extract", args, image, destination,

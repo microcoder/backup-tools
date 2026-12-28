@@ -28,12 +28,7 @@ from .errors import (
 )
 from .log import log_error, log_info, log_warn
 from .modules import ModuleRegistry
-from .preflight import (
-    BackupLock,
-    check_mount_and_space,
-    cleanup_path,
-    make_staging_dir,
-)
+from .preflight import BackupLock, check_mount_and_space, cleanup_path, make_staging_dir
 from .privileges import Privileges
 from .runner import invoke_module, now_context, print_create_summary
 
@@ -96,9 +91,7 @@ def core_usage(registry: ModuleRegistry | None = None) -> str:
         lines.append("Installed modules:")
         for module_id in sorted(registry.modules):
             module = registry.modules[module_id]
-            lines.append(
-                f"  {module.id:<10} {module.version:<8} {module.description}"
-            )
+            lines.append(f"  {module.id:<10} {module.version:<8} {module.description}")
         lines.append('  Use "backup-tools <module> --help" for module commands.')
     lines.extend(
         [
@@ -213,13 +206,7 @@ def _optional_config(explicit_config: str | None) -> Config | None:
 
 def _help_context() -> ModuleContext:
 
-    return ModuleContext(
-        config_path=Path("-"),
-        config_dir=Path.cwd(),
-        backup_dir="",
-        month="",
-        datetime="",
-    )
+    return ModuleContext(config_path=Path("-"), config_dir=Path.cwd(), backup_dir="", month="", datetime="")
 
 
 def _module_help(module_cls: type[BackupModule], action: str | None = None) -> str:
@@ -282,25 +269,19 @@ def _parse_action_options(
                 )
             if opt.flag:
                 if has_value:
-                    raise ModuleUsageError(
-                        f"Option --{name} does not take a value"
-                    )
+                    raise ModuleUsageError(f"Option --{name} does not take a value")
                 values[opt.param] = True
             else:
                 if not has_value:
                     if index + 1 >= len(tokens):
-                        raise ModuleUsageError(
-                            f"Option --{name} requires a value"
-                        )
+                        raise ModuleUsageError(f"Option --{name} requires a value")
                     index += 1
                     value = tokens[index]
                 if opt.value_type is int:
                     try:
                         converted: object = int(value, 10)
                     except ValueError as exc:
-                        raise ModuleUsageError(
-                            f"Invalid integer value for --{name}: {value!r}"
-                        ) from exc
+                        raise ModuleUsageError(f"Invalid integer value for --{name}: {value!r}") from exc
                 elif opt.value_type is Path:
                     converted = Path(value)
                 else:
@@ -313,9 +294,7 @@ def _parse_action_options(
 
     for opt in options:
         if opt.required and opt.param not in values:
-            raise ModuleUsageError(
-                f"Missing required option for {module_id} {action}: --{opt.name}"
-            )
+            raise ModuleUsageError(f"Missing required option for {module_id} {action}: --{opt.name}")
     return args, values
 
 
@@ -326,16 +305,13 @@ def _parse_create_args(args: list[str]) -> bool:
         if arg == "--full":
             full = True
             continue
-        raise UsageError(
-            f"Unknown argument for create: {arg} "
-            "(use 'backup-tools create --help')"
-        )
+        raise UsageError(f"Unknown argument for create: {arg} (use 'backup-tools create --help')")
     return full
 
 
 def _run_single_module_action(
-    module_cls: type[BackupModule], action: str, args: list[str],
-    options: dict[str, object], config: Config, *, dry_run: bool, non_interactive: bool) -> int:
+    module_cls: type[BackupModule], action: str, args: list[str], options: dict[str, object], config: Config,
+    *, dry_run: bool, non_interactive: bool) -> int:
 
     started = time.monotonic()
     datetime_str, month = now_context()
@@ -354,9 +330,7 @@ def _run_single_module_action(
             try:
                 os.makedirs(config.general.backup_dir, exist_ok=True)
             except OSError as exc:
-                raise PreflightError(
-                    f"Cannot create BACKUP_DIR: {config.general.backup_dir}"
-                ) from exc
+                raise PreflightError(f"Cannot create BACKUP_DIR: {config.general.backup_dir}") from exc
             staging_dir = make_staging_dir(config.general.backup_dir)
 
         if not dry_run and action in module_cls.privileged_actions:
@@ -380,9 +354,7 @@ def _run_single_module_action(
         )
         outcome = invoke_module(module_cls, action, args, options, context)
         if action == "create":
-            print_create_summary(
-                [(module_cls.id, outcome.result)], time.monotonic() - started
-            )
+            print_create_summary([(module_cls.id, outcome.result)], time.monotonic() - started)
         return outcome.exit_code
     finally:
         if staging_dir is not None:
@@ -400,19 +372,14 @@ def _resolve_enabled_modules(config: Config, registry: ModuleRegistry) -> list[t
         try:
             module_cls = registry.get(module_id)
         except BackupToolsError as exc:
-            raise ConfigError(
-                f"Module '{module_id}' from [general].modules is unavailable: {exc}"
-            ) from exc
+            raise ConfigError(f"Module '{module_id}' from [general].modules is unavailable: {exc}") from exc
         if "create" not in module_cls.actions:
-            raise ConfigError(
-                f"Module '{module_id}' from [general].modules has no 'create' action"
-            )
+            raise ConfigError(f"Module '{module_id}' from [general].modules has no 'create' action")
         result.append(module_cls)
     return result
 
 
-def _cmd_create(
-    config: Config, *, full_requested: bool, dry_run: bool, non_interactive: bool) -> int:
+def _cmd_create(config: Config, *, full_requested: bool, dry_run: bool, non_interactive: bool) -> int:
 
     registry = load_registry()
     modules = _resolve_enabled_modules(config, registry)
@@ -497,9 +464,7 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
             raise UsageError("backup-tools modules info requires MODULE")
         module_id = args[1]
         if module_id in errors:
-            raise ModuleLoadError(
-                f"Module '{module_id}' is invalid: {errors[module_id]}"
-            )
+            raise ModuleLoadError(f"Module '{module_id}' is invalid: {errors[module_id]}")
         module_cls = registry.get(module_id)
         config: Config | None = None
         try:
@@ -522,10 +487,7 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
             print(f"Enabled: {'yes' if enabled else 'no'}")
         return 0
     if args:
-        raise UsageError(
-            f"Unknown argument for modules: {args[0]} "
-            "(use 'backup-tools modules --help')"
-        )
+        raise UsageError(f"Unknown argument for modules: {args[0]} (use 'backup-tools modules --help')")
 
     config: Config | None = None
     try:
@@ -540,10 +502,7 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
             status = "[installed]"
         else:
             status = "[enabled]" if module_id in enabled else "[disabled]"
-        print(
-            f"  {module_cls.id:<10} {module_cls.version:<8} "
-            f"{module_cls.description}  {status}"
-        )
+        print(f"  {module_cls.id:<10} {module_cls.version:<8} {module_cls.description}  {status}")
     if registry.errors:
         print("Invalid modules:")
         for source, message in registry.errors:
@@ -551,8 +510,7 @@ def _cmd_modules(args: list[str], explicit_config: str | None) -> int:
     return 0
 
 
-def _cmd_check(
-    args: list[str], config: Config, *, dry_run: bool, non_interactive: bool) -> int:
+def _cmd_check(args: list[str], config: Config, *, dry_run: bool, non_interactive: bool) -> int:
 
     if len(args) > 1:
         raise UsageError("backup-tools check accepts at most one MODULE")
@@ -566,9 +524,7 @@ def _cmd_check(
     errors = registry.errors_by_name()
     for module_id in module_ids:
         if module_id in errors:
-            raise ModuleLoadError(
-                f"Module '{module_id}' is invalid: {errors[module_id]}"
-            )
+            raise ModuleLoadError(f"Module '{module_id}' is invalid: {errors[module_id]}")
         try:
             modules.append(registry.get(module_id))
         except BackupToolsError as exc:
@@ -580,18 +536,9 @@ def _cmd_check(
     for module_cls in modules:
         log_info(f"Checking module: {module_cls.id}")
         if "check" not in module_cls.actions:
-            log_error(
-                f"Module '{module_cls.id}' does not provide a 'check' action"
-            )
+            log_error(f"Module '{module_cls.id}' does not provide a 'check' action")
             results.append(
-                (
-                    module_cls.id,
-                    ModuleResult(
-                        ok=False,
-                        summary="check action is not implemented",
-                        exit_code=1,
-                    ),
-                )
+                (module_cls.id, ModuleResult(ok=False, summary="check action is not implemented", exit_code=1))
             )
             continue
         context = ModuleContext(
@@ -710,13 +657,7 @@ def _parse_leading(argv: list[str]) -> tuple[str | None, bool, bool, str, list[s
         raise UsageError(f"Unknown option: {arg}")
     if index >= len(argv):
         raise UsageError("No command specified (use --help)")
-    return (
-        explicit_config,
-        dry_run,
-        non_interactive,
-        argv[index],
-        argv[index + 1 :],
-    )
+    return (explicit_config, dry_run, non_interactive, argv[index], argv[index + 1 :])
 
 
 def _main(argv: list[str]) -> int:
@@ -741,23 +682,13 @@ def _main(argv: list[str]) -> int:
         if _has_help_flag(rest):
             return _print_usage(check_help())
         config = _require_config(explicit_config)
-        return _cmd_check(
-            rest,
-            config,
-            dry_run=dry_run,
-            non_interactive=non_interactive,
-        )
+        return _cmd_check(rest, config, dry_run=dry_run, non_interactive=non_interactive)
     if command == "create":
         if _has_help_flag(rest):
             return _print_usage(create_help())
         full = _parse_create_args(rest)
         config = _require_config(explicit_config)
-        return _cmd_create(
-            config,
-            full_requested=full,
-            dry_run=dry_run,
-            non_interactive=non_interactive,
-        )
+        return _cmd_create(config, full_requested=full, dry_run=dry_run, non_interactive=non_interactive)
 
     errors = registry.errors_by_name()
     if command in errors:
@@ -769,9 +700,7 @@ def _main(argv: list[str]) -> int:
         return _print_usage(_module_help(module_cls))
     if rest[0] == "help":
         if len(rest) > 2:
-            raise UsageError(
-                f"backup-tools help {module_cls.id} accepts at most one ACTION"
-            )
+            raise UsageError(f"backup-tools help {module_cls.id} accepts at most one ACTION")
         action = rest[1] if len(rest) == 2 else None
         if action == "check" and action in module_cls.actions:
             _reject_direct_check(module_cls)
@@ -792,9 +721,7 @@ def _main(argv: list[str]) -> int:
         _reject_direct_check(module_cls)
     if _has_help_flag(action_args):
         return _print_usage(_module_help(module_cls, action))
-    args, options = _parse_action_options(
-        module_cls, module_cls.id, action, action_args
-    )
+    args, options = _parse_action_options(module_cls, module_cls.id, action, action_args)
     config = _require_config(explicit_config)
     return _run_single_module_action(
         module_cls,

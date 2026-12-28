@@ -95,9 +95,7 @@ class Privileges:
             self.ready = True
             return
         if shutil.which("sudo") is None:
-            raise PreflightError(
-                "Command 'sudo' is not installed. Please install package: sudo pacman -S sudo"
-            )
+            raise PreflightError("Command 'sudo' is not installed. Please install package: sudo pacman -S sudo")
         if _sudo_works():
             self.ready = True
             self.used_sudo = True
