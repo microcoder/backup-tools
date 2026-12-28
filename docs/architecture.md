@@ -351,6 +351,17 @@ let `ModuleInterrupted` propagate. A returned `ModuleResult` with exit code
 `129`, `130`, or `143` is treated as a signal result too; if no warning was
 logged yet, `invoke_module()` logs it once.
 
+Signal delivery uses normal POSIX semantics: the terminal driver sends `SIGINT`
+for `Ctrl+C` (or `SIGTERM`/`SIGHUP` from another source) to processes, not to
+Python callbacks. The CLI process is in the terminal's foreground process
+group, so Python's runtime receives the signal and invokes the handler
+installed by `_SignalGuard`; that handler logs the warning once and raises
+`ModuleInterrupted(signum)` like an ordinary Python exception. The kernel does
+not forward signals from a child Bash process to its parent Python process.
+For a subprocess module, the wrapper starts the payload in a separate process
+group and explicitly forwards the signal to that group, then waits for payload
+cleanup before letting `ModuleInterrupted` propagate.
+
 #### Python modules
 
 A Python action must let `ModuleInterrupted` propagate out of the action and
@@ -367,10 +378,29 @@ def create(self, args: Sequence[str]) -> ModuleResult:
     return ModuleResult(ok=True)
 ```
 
-Do not catch `ModuleInterrupted` without re-raising it, do not log an
-interruption warning, and avoid a broad `except Exception` around interruptible
-work: `ModuleInterrupted` derives from `BackupToolsError`/`Exception`, so such
-a handler would swallow the signal.
+Cleanup normally belongs in `finally` or a context manager. If a module needs
+to run extra code only when interrupted (for example, to record diagnostics),
+it may catch `ModuleInterrupted`, do that work, and re-raise the same exception:
+
+```python
+@action(lock=True)
+def create(self, args: Sequence[str]) -> ModuleResult:
+    try:
+        return do_work()
+    except ModuleInterrupted as exc:
+        record_interrupted(exc.signum)
+        raise
+    finally:
+        release_resource()
+```
+
+Always re-raise with a bare `raise` (or re-raise the same `ModuleInterrupted`)
+so the core still produces exit code `128 + signum`. Do not log an interruption
+warning yourself, and do not swallow the exception or return a normal
+`ModuleResult` from the handler: the CLI would lose the signal result. Avoid a
+broad `except Exception` around interruptible work because `ModuleInterrupted`
+derives from `BackupToolsError`/`Exception`; if general error handling is
+needed, put `except ModuleInterrupted: raise` before `except Exception:`.
 
 #### External subprocess / Bash modules
 

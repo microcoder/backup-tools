@@ -363,6 +363,17 @@ summary="interrupted", exit_code=128 + signum)` без повторного ло
 прерывания; если предупреждение ещё не выводилось, `invoke_module()` логирует
 его один раз.
 
+Доставка сигналов использует обычную POSIX-семантику: драйвер терминала
+посылает `SIGINT` при `Ctrl+C` (или `SIGTERM`/`SIGHUP` из другого источника)
+процессам, а не Python-колбэкам. Процесс CLI находится в группе процессов
+переднего плана терминала, поэтому сигнал получает runtime Python и вызывает
+обработчик, установленный `_SignalGuard`; тот один раз пишет предупреждение и
+выбрасывает `ModuleInterrupted(signum)` как обычное исключение Python. Ядро ОС
+не пересылает сигналы от дочернего процесса Bash родительскому процессу
+Python. Для subprocess-модуля обёртка запускает payload в отдельной группе
+процессов и сама пересылает сигнал этой группе, а затем ждёт завершения
+очистки payload, прежде чем пропустить `ModuleInterrupted` наружу.
+
 #### Python-модули
 
 Действие Python-модуля должно пропускать `ModuleInterrupted` наружу, а очистку
@@ -379,10 +390,31 @@ def create(self, args: Sequence[str]) -> ModuleResult:
     return ModuleResult(ok=True)
 ```
 
-Не перехватывайте `ModuleInterrupted` без повторного выбрасывания, не
-логируйте предупреждение о прерывании и избегайте широкого
-`except Exception` вокруг прерываемой работы: `ModuleInterrupted` наследуется
-от `BackupToolsError`/`Exception`, поэтому такой обработчик поглотит сигнал.
+Обычно очистка выполняется в `finally` или контекстном менеджере. Если модулю
+нужно выполнить дополнительный код только при прерывании (например, записать
+диагностику), он может перехватить `ModuleInterrupted`, выполнить это действие
+и повторно выбросить то же исключение:
+
+```python
+@action(lock=True)
+def create(self, args: Sequence[str]) -> ModuleResult:
+    try:
+        return do_work()
+    except ModuleInterrupted as exc:
+        record_interrupted(exc.signum)
+        raise
+    finally:
+        release_resource()
+```
+
+Всегда пробрасывайте исключение через bare `raise` (или повторно выбрасывайте
+тот же `ModuleInterrupted`), чтобы ядро всё равно сформировало код выхода
+`128 + signum`. Не логируйте предупреждение о прерывании сами, не поглощайте
+исключение и не возвращайте обычный `ModuleResult` из обработчика: CLI потеряет
+сигнальный результат. Избегайте широкого `except Exception` вокруг прерываемой
+работы, потому что `ModuleInterrupted` наследуется от
+`BackupToolsError`/`Exception`; если общая обработка ошибок нужна, поставьте
+`except ModuleInterrupted: raise` перед `except Exception:`.
 
 #### Внешние subprocess/Bash-модули
 
