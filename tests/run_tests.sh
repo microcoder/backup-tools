@@ -7128,7 +7128,7 @@ EOF
         grep -aqE 'Building SquashFS filesystem:.*\[[#-]+\] [0-9]+%' "$out"
     assert_true "terminal: interactive repack shows LUKS2 write progress bar" \
         grep -aqE 'Writing SquashFS into LUKS2 container:.*\[[#-]+\] [0-9]+%' "$out"
-    assert_true "terminal: repack progress bars span the terminal width" \
+    assert_true "terminal: repack progress bars span the terminal width with a right margin" \
         python3 - "$out" 120 <<'PY'
 import re
 import sys
@@ -7148,10 +7148,11 @@ for line in re.split(r"[\r\n]", plain):
         bars.append(match.group(1))
 if not bars:
     raise SystemExit("no progress bars found")
-if max(len(bar) for bar in bars) != width:
-    raise SystemExit(f"expected a {width}-column bar, got {max(len(bar) for bar in bars)}")
-if any(len(bar) > width for bar in bars):
-    raise SystemExit("progress bar exceeds terminal width")
+expected = width - 3
+if max(len(bar) for bar in bars) != expected:
+    raise SystemExit(f"expected a {expected}-column bar, got {max(len(bar) for bar in bars)}")
+if any(len(bar) > expected for bar in bars):
+    raise SystemExit("progress bar exceeds the terminal width margin")
 PY
     assert_contains "$mksq_pty_log" "-percentage" \
         "terminal: interactive repack requests mksquashfs percentages"
@@ -7195,8 +7196,9 @@ PY
 
 test_progress_bar_terminal_width() {
     # Render at 100 columns, resize the PTY to 60, render again without
-    # restarting progress; each bar must match the current terminal width.
-    assert_true "progress bars stretch to terminal width and track resizes" \
+    # restarting progress; each bar leaves a 3-column right margin and tracks
+    # terminal resizes.
+    assert_true "progress bars stretch to terminal width with a right margin and track resizes" \
         python3 - "$SRC_DIR/modules/files/lib/common.sh" <<'PY'
 import fcntl
 import os
@@ -7263,8 +7265,8 @@ bars = re.findall(r"Resize: \[([#-]+)\] 100%", plain)
 if len(bars) != 2:
     raise SystemExit(f"expected two rendered bars, got {len(bars)}")
 lengths = [len("Resize") + 9 + len(bar) for bar in bars]
-if lengths != [100, 60]:
-    raise SystemExit(f"expected bar widths [100, 60], got {lengths}")
+if lengths != [97, 57]:
+    raise SystemExit(f"expected bar widths [97, 57], got {lengths}")
 PY
 }
 

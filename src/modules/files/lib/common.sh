@@ -103,7 +103,7 @@ progress_bar_render() {
     (( percent > 100 )) && percent=100
 
     width="$(terminal_columns)"
-    bar_width=$((width - ${#label} - 9))
+    bar_width=$((width - ${#label} - 12))
     (( bar_width < 8 )) && bar_width=8
     filled=$((percent * bar_width / 100))
     printf -v fill_chars '%*s' "$filled" ''
