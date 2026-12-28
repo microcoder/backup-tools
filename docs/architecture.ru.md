@@ -344,7 +344,165 @@ API, строка версии, описание и непустой корре�
 сохраняются. Модули выполняются в процессе ядра. Ядро устанавливает и
 восстанавливает обработчики сигналов и выполняет очистку на границе вызова.
 
-### 3.6 Официальные модули
+### 3.6 Контракт прерывания
+
+`invoke_module()` оборачивает каждое действие в `_SignalGuard`, который
+устанавливает обработчики `SIGHUP`, `SIGINT` и `SIGTERM` и преобразует их в
+`ModuleInterrupted(signum)`. Результат прерывания всегда имеет код выхода
+`128 + signum` (`129`, `130` или `143`) и один раз логируется сообщением
+`Interrupted by SIG<NAME>; cleaning up...`. Ответственность за это
+предупреждение зависит от того, выполняется ли модуль на Python или через
+внешний payload.
+
+#### Python-модули
+
+Действие Python-модуля должно пропускать `ModuleInterrupted` наружу, а очистку
+выполнять в `finally` или через контекстный менеджер:
+
+```python
+@action(lock=True)
+def create(self, args: Sequence[str]) -> ModuleResult:
+    resource = acquire_resource()
+    try:
+        do_work()
+    finally:
+        release_resource(resource)
+    return ModuleResult(ok=True)
+```
+
+Не перехватывайте `ModuleInterrupted` без повторного выбрасывания, не
+логируйте собственное предупреждение о прерывании и избегайте широкого
+`except Exception` вокруг прерываемой работы: `ModuleInterrupted` наследуется
+от `BackupToolsError`/`Exception`, поэтому такой обработчик поглотит сигнал.
+После раскрутки стека `invoke_module()` один раз логирует предупреждение и
+возвращает `ModuleResult(ok=False, summary="interrupted",
+exit_code=128 + signum)`.
+
+#### Внешние subprocess/Bash-модули
+
+Модуль с внешним payload состоит из двух согласованных частей: процесса
+payload и Python-обёртки. Обёртка отвечает за пересылку сигнала, ожидание
+очистки payload и выбор слоя, который логирует предупреждение. Само ядро
+предоставляет только `ModuleInterrupted` и соглашение о кодах выхода; логика
+пересылки сигналов и подавления дубликата в subprocess-обёртке сейчас
+реализована в `FilesModule._run_bash()`, а не в общем помощнике ядра. Новые
+модули с внешним payload должны реализовать сторону обёртки аналогично.
+Контракт:
+
+1. Payload устанавливает cleanup-ловушки для `INT`, `TERM` и `HUP` при старте
+   (до начала длительной работы). Обработчик сигнала устанавливает
+   `trap '' INT TERM HUP`, при необходимости очищает временное состояние
+   терминала, один раз логирует `Interrupted by SIG<NAME>; cleaning up...` и
+   завершается с кодом `128 + signal`; ловушка `EXIT` выполняет очистку и
+   сохраняет этот код.
+2. Обёртка перехватывает `ModuleInterrupted` при ожидании payload, пересылает
+   `exc.signum`, если дочерний процесс ещё работает, и ждёт, игнорируя
+   повторные `ModuleInterrupted`. Если дочерний процесс завершился с кодом
+   `128 + exc.signum`, payload уже вывел предупреждение и выполнил очистку;
+   обёртка возвращает `ModuleResult(ok=False, summary="interrupted",
+   exit_code=child_rc)` без повторного исключения, чтобы ядро не залогировало
+   дубликат. Если код не совпал (например, у payload нет ловушек и он убит
+   стандартным действием сигнала), обёртка повторно выбрасывает
+   `ModuleInterrupted`, и ядро один раз логирует предупреждение.
+
+Встроенная реализация `files` — эталонный пример (её Bash-помощники находятся
+в `common.sh`):
+
+```bash
+handle_signal() {
+    local name="$1"
+    local rc="$2"
+    trap '' INT TERM HUP
+    clear_progress_line
+    log_warn "Interrupted by SIG${name}; cleaning up..."
+    exit "$rc"
+}
+
+cleanup_example() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    # remove temporary files, close mappers, etc.
+    exit "$rc"
+}
+
+install_cleanup_traps cleanup_example
+```
+
+`install_cleanup_traps` устанавливает cleanup-ловушку `EXIT` и обработчики
+`INT`/`TERM`/`HUP` (`130`/`143`/`129`). Соответствующая часть Python-обёртки
+(`FilesModule._run_bash()`) выглядит так:
+
+```python
+try:
+    returncode = proc.wait()
+except ModuleInterrupted as exc:
+    if proc.poll() is None:
+        try:
+            os.kill(proc.pid, exc.signum)
+        except OSError:
+            pass
+    while True:
+        try:
+            returncode = proc.wait()
+            break
+        except ModuleInterrupted:
+            continue
+    if returncode == 128 + exc.signum:
+        return ModuleResult(
+            ok=False,
+            summary="interrupted",
+            exit_code=returncode,
+        )
+    raise
+```
+
+`ModuleResult` с кодом выхода `129`, `130` или `143` считается сигнальным
+результатом даже без исключения: прямые действия возвращают этот код,
+оркестрированный `create` останавливается перед следующим модулем и печатает
+сводку, а `check` сохраняет сигнальный код. Очистка ядра (`finally`-блоки для
+staging, блокировки и состояния sudo) при этом всё равно выполняется.
+
+```mermaid
+sequenceDiagram
+    participant T as Терминал или сигнал
+    participant C as Ядро
+    participant W as Python-обёртка
+    participant P as Bash-payload
+
+    T->>C: SIGINT
+    T->>P: SIGINT (группа процессов терминала)
+    C->>W: ModuleInterrupted(SIGINT)
+    W->>P: переслать SIGINT, если ещё жив
+    P->>P: один раз WARN, выход 130
+    P->>P: очистка в EXIT-ловушке, сохранить 130
+    P-->>W: код возврата 130
+    alt код возврата == 128 + signum
+        W-->>C: ModuleResult(exit_code=130), без исключения
+        Note over C: второго WARN нет
+    else payload не обработал сигнал
+        W-->>C: повторно выбросить ModuleInterrupted(SIGINT)
+        Note over C: invoke_module один раз логирует WARN
+    end
+```
+
+Для сравнения, чистый Python-модуль полагается на предупреждение ядра после
+раскрутки очистки:
+
+```mermaid
+sequenceDiagram
+    participant S as Сигнал
+    participant C as Ядро / _SignalGuard
+    participant M as Python-модуль
+
+    S->>C: SIGINT/SIGTERM/SIGHUP
+    C->>M: выбросить ModuleInterrupted(signum)
+    M->>M: очистка в finally или контекстном менеджере
+    M-->>C: исключение выходит наружу
+    C->>C: один раз залогировать WARN
+    C-->>C: ModuleResult(exit_code=128+signum)
+```
+
+### 3.7 Официальные модули
 
 #### `files`
 

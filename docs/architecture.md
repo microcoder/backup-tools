@@ -334,7 +334,161 @@ module failures are converted to overall exit code `1`; signal exit codes are
 preserved. Modules execute in-process with the core. The core handles signal
 installation/restoration and cleanup at the invocation boundary.
 
-### 3.6 Official modules
+### 3.6 Interruption contract
+
+`invoke_module()` wraps every action in `_SignalGuard`, which installs handlers
+for `SIGHUP`, `SIGINT`, and `SIGTERM` and converts them into
+`ModuleInterrupted(signum)`. A signal result always uses exit code
+`128 + signum` (`129`, `130`, or `143`) and is logged once as
+`Interrupted by SIG<NAME>; cleaning up...`. The ownership of that warning
+depends on whether the module runs Python code or an external payload.
+
+#### Python modules
+
+A Python action must let `ModuleInterrupted` propagate out of the action and
+perform cleanup in `finally` or a context manager:
+
+```python
+@action(lock=True)
+def create(self, args: Sequence[str]) -> ModuleResult:
+    resource = acquire_resource()
+    try:
+        do_work()
+    finally:
+        release_resource(resource)
+    return ModuleResult(ok=True)
+```
+
+Do not catch `ModuleInterrupted` without re-raising it, do not log your own
+interruption warning, and avoid a broad `except Exception` around interruptible
+work: `ModuleInterrupted` derives from `BackupToolsError`/`Exception`, so such
+a handler would swallow the signal. After the action unwinds, `invoke_module()`
+logs the warning once and returns `ModuleResult(ok=False,
+summary="interrupted", exit_code=128 + signum)`.
+
+#### External subprocess / Bash modules
+
+An external-payload module has two cooperating parts: the payload process and
+its Python wrapper. The wrapper is responsible for forwarding the signal,
+waiting for payload cleanup, and choosing which layer logs the warning. The
+core itself supplies only `ModuleInterrupted` and the exit-code convention; the
+subprocess forwarding and deduplication logic is currently implemented in
+`FilesModule._run_bash()`, not as a generic core helper. New external-payload
+modules must implement the wrapper side in the same way. The contract is:
+
+1. The payload installs cleanup traps for `INT`, `TERM`, and `HUP` at startup
+   (before long work begins). The signal handler sets `trap '' INT TERM HUP`,
+   clears transient terminal state if needed, logs
+   `Interrupted by SIG<NAME>; cleaning up...` once, and exits with
+   `128 + signal`; the `EXIT` trap performs cleanup and preserves that status.
+2. The wrapper catches `ModuleInterrupted` around waiting for the payload,
+   forwards `exc.signum` if the child is still running, and waits while
+   ignoring repeated `ModuleInterrupted`. If the child exits with
+   `128 + exc.signum`, the payload already logged the warning and completed
+   cleanup; the wrapper returns `ModuleResult(ok=False,
+   summary="interrupted", exit_code=child_rc)` without re-raising, so the core
+   does not log a duplicate. If the exit code does not match (for example, the
+   payload has no traps and was killed by the default signal action), the
+   wrapper re-raises `ModuleInterrupted` and the core logs the warning once.
+
+The bundled `files` implementation is the reference example (its Bash helpers
+come from `common.sh`):
+
+```bash
+handle_signal() {
+    local name="$1"
+    local rc="$2"
+    trap '' INT TERM HUP
+    clear_progress_line
+    log_warn "Interrupted by SIG${name}; cleaning up..."
+    exit "$rc"
+}
+
+cleanup_example() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    # remove temporary files, close mappers, etc.
+    exit "$rc"
+}
+
+install_cleanup_traps cleanup_example
+```
+
+`install_cleanup_traps` installs the `EXIT` cleanup trap and the `INT`/`TERM`/
+`HUP` handlers (`130`/`143`/`129`). Its Python wrapper
+(`FilesModule._run_bash()`) implements the matching side:
+
+```python
+try:
+    returncode = proc.wait()
+except ModuleInterrupted as exc:
+    if proc.poll() is None:
+        try:
+            os.kill(proc.pid, exc.signum)
+        except OSError:
+            pass
+    while True:
+        try:
+            returncode = proc.wait()
+            break
+        except ModuleInterrupted:
+            continue
+    if returncode == 128 + exc.signum:
+        return ModuleResult(
+            ok=False,
+            summary="interrupted",
+            exit_code=returncode,
+        )
+    raise
+```
+
+A `ModuleResult` with exit code `129`, `130`, or `143` is treated as a signal
+result even without an exception: direct actions return that code, orchestrated
+`create` stops before the next module and prints the summary, and `check`
+preserves the signal code. Core cleanup (`finally` blocks for staging, lock,
+and sudo state) still runs.
+
+```mermaid
+sequenceDiagram
+    participant T as Terminal or signal
+    participant C as Core
+    participant W as Python wrapper
+    participant P as Bash payload
+
+    T->>C: SIGINT
+    T->>P: SIGINT (foreground process group)
+    C->>W: ModuleInterrupted(SIGINT)
+    W->>P: forward SIGINT if still running
+    P->>P: log WARN once, exit 130
+    P->>P: EXIT trap cleanup, keep 130
+    P-->>W: returncode 130
+    alt returncode == 128 + signum
+        W-->>C: ModuleResult(exit_code=130), no exception
+        Note over C: no second WARN
+    else payload did not handle signal
+        W-->>C: re-raise ModuleInterrupted(SIGINT)
+        Note over C: invoke_module logs WARN once
+    end
+```
+
+For comparison, a pure Python module relies on the core warning after its
+cleanup unwinds:
+
+```mermaid
+sequenceDiagram
+    participant S as Signal
+    participant C as Core / _SignalGuard
+    participant M as Python module
+
+    S->>C: SIGINT/SIGTERM/SIGHUP
+    C->>M: raise ModuleInterrupted(signum)
+    M->>M: finally or context-manager cleanup
+    M-->>C: exception propagates
+    C->>C: log WARN once
+    C-->>C: ModuleResult(exit_code=128+signum)
+```
+
+### 3.7 Official modules
 
 #### `files`
 
