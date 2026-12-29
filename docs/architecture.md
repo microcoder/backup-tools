@@ -757,7 +757,7 @@ against the configuration directory. The package ships a generic
   runs use `dd status=none`, `-no-progress`, and `status=none`, with no
   carriage returns in logs. Bars stretch to the current terminal width with a
   3-column right margin after the percentage, use non-ligature square glyphs
-  (`■` filled, `□` empty) that fit inside the brackets to stay aligned in
+  (`■` filled, `·` empty) that fit inside the brackets to stay aligned in
   terminals with programming ligatures, and re-read the size for every update;
   repack extraction does not use per-file `tar --verbose`/`--index-file`
   progress.
