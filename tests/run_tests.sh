@@ -788,6 +788,8 @@ proc = subprocess.Popen(
 os.close(slave)
 buf = bytearray()
 sent = not bool(input_text)
+sigint_after = os.environ.get("PTY_SIGINT_AFTER", "")
+sigint_sent = not bool(sigint_after)
 deadline = time.time() + 40
 while True:
     if time.time() > deadline:
@@ -805,6 +807,12 @@ while True:
         if not sent and b"Password for sudo:" in buf:
             os.write(master, (input_text + "\n").encode())
             sent = True
+        if not sigint_sent and sigint_after.encode() in buf:
+            try:
+                os.killpg(proc.pid, signal.SIGINT)
+            except OSError:
+                pass
+            sigint_sent = True
     elif proc.poll() is not None:
         break
 try:
@@ -7270,6 +7278,63 @@ if lengths != [97, 57]:
 PY
 }
 
+test_sigint_clears_progress_before_warn() {
+    local out rc mnow files_dir D
+    init_case t_sigint_progress_warn
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    printf 'sigint-progress-v1\n' > "$D/progress.txt"
+    printf '%s\n' "$D/progress.txt" > "$TEST_INCLUDE"
+    write_files_config none auto
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "SIGINT progress warning setup full backup succeeds"
+    sleep 1
+    printf 'sigint-progress-inc\n' > "$D/progress-inc.txt"
+    printf '%s\n%s\n' "$D/progress.txt" "$D/progress-inc.txt" > "$TEST_INCLUDE"
+    RUN_INPUT="$PASSWORD"
+    run_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "SIGINT progress warning setup incremental backup succeeds"
+
+    # Interrupt during extraction after the progress bar is visible.
+    cat > "$T/bin/dd" <<'EOF'
+#!/usr/bin/env bash
+exec sleep 30
+EOF
+    chmod +x "$T/bin/dd"
+    out="$T/sigint-out"
+    export PTY_SIGINT_AFTER="Extracting full: ["
+    rc="$(run_in_pty "$out" "" env NO_COLOR=1 "$CLI" files repack "$files_dir")"
+    unset PTY_SIGINT_AFTER
+    rm -f -- "$T/bin/dd"
+    assert_status 130 "$rc" "SIGINT during interactive repack extraction exits 130"
+    assert_true "SIGINT during interactive repack shows extraction progress before interrupt" \
+        grep -aqE 'Extracting full:.*\[[#-]+\] [0-9]+%' "$out"
+    assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
+        "SIGINT during interactive repack logs cleanup"
+    assert_eq 1 "$(grep -a -Fc 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
+        "SIGINT during interactive repack logs cleanup once"
+    assert_true "SIGINT warning starts on a fresh line after clearing progress" \
+        python3 - "$out" <<'PY'
+import re
+import sys
+
+raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+for part in re.split(r"[\r\n]", plain):
+    line = part.replace("\x1b[2K", "")
+    if re.search(r"Extracting full: \[[#-]+\] [0-9]+%", line) and "Interrupted by SIGINT" in line:
+        raise SystemExit("progress bar and WARN share a line")
+if "Interrupted by SIGINT; cleaning up" not in plain:
+    raise SystemExit("missing WARN")
+PY
+    assert_no_residue "$TEST_BACKUP_DIR" "SIGINT during interactive repack removes staging"
+}
+
 test_multi_module_orchestration() {
     local out rc id supports line1 line2 line3 line4 staging1 staging2
     local marker rc_sig
@@ -7977,6 +8042,7 @@ test_signals_create_and_incus
 test_privileges_and_sudo
 test_terminal_logging_and_progress
 test_progress_bar_terminal_width
+test_sigint_clears_progress_before_warn
 test_multi_module_orchestration
 test_preflight_core_errors
 test_metadata_preservation

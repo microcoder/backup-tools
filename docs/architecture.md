@@ -350,7 +350,6 @@ import time
 from backup_tools.api import ModuleInterrupted, ModuleResult
 
 def signal_handler(signum: int, _frame: object) -> None:
-    # The real core also logs the warning once here.
     raise ModuleInterrupted(signum)
 
 signal.signal(signal.SIGINT, signal_handler)
@@ -375,34 +374,35 @@ The `except` is at the core boundary, not inside the work loop: if a module
 catches `ModuleInterrupted` and continues, the CLI never receives the signal
 result. The module only cleans up in `finally` and lets the exception
 propagate. The real `_SignalGuard` registers the same kind of handler for
-`SIGHUP`, `SIGINT`, and `SIGTERM`, restores previous handlers, and suppresses
-duplicate warnings; see the full implementation below.
+`SIGHUP`, `SIGINT`, and `SIGTERM` and restores previous handlers; see the full
+implementation below.
 
 The core owns interruption logging. `invoke_module()` wraps every action in
 `_SignalGuard`, which installs handlers for `SIGHUP`, `SIGINT`, and `SIGTERM`.
-On a signal the guard logs `Interrupted by SIG<NAME>; cleaning up...` once
-(the guard's `warned` flag prevents repeats), then raises
-`ModuleInterrupted(signum)`. When the exception reaches the invocation
-boundary, `invoke_module()` converts it to `ModuleResult(ok=False,
-summary="interrupted", exit_code=128 + signum)` without logging again. If the
-warning cannot be written inside the signal handler, the handler still raises
-and `invoke_module()` retries it once while handling the exception.
+On a signal the handler only raises `ModuleInterrupted(signum)`; the warning
+`Interrupted by SIG<NAME>; cleaning up...` is logged once at the invocation
+boundary after the module has finished cleanup. Deferring the warning until
+after cleanup keeps transient terminal state such as a module progress line
+from sharing a line with the warning. When the exception reaches the
+invocation boundary, `invoke_module()` logs the warning once and converts it
+to `ModuleResult(ok=False, summary="interrupted", exit_code=128 + signum)`.
 
 Modules never emit the interruption warning themselves. They only clean up and
 let `ModuleInterrupted` propagate. A returned `ModuleResult` with exit code
-`129`, `130`, or `143` is treated as a signal result too; if no warning was
-logged yet, `invoke_module()` logs it once.
+`129`, `130`, or `143` is treated as a signal result too; `invoke_module()`
+logs the same warning once.
 
 Signal delivery uses normal POSIX semantics: the terminal driver sends `SIGINT`
 for `Ctrl+C` (or `SIGTERM`/`SIGHUP` from another source) to processes, not to
 Python callbacks. The CLI process is in the terminal's foreground process
 group, so Python's runtime receives the signal and invokes the handler
-installed by `_SignalGuard`; that handler logs the warning once and raises
-`ModuleInterrupted(signum)` like an ordinary Python exception. The kernel does
-not forward signals from a child Bash process to its parent Python process.
-For a subprocess module, the wrapper starts the payload in a separate process
-group and explicitly forwards the signal to that group, then waits for payload
-cleanup before letting `ModuleInterrupted` propagate.
+installed by `_SignalGuard`; that handler raises `ModuleInterrupted(signum)`
+like an ordinary Python exception. The kernel does not forward signals from a
+child Bash process to its parent Python process. For a subprocess module, the
+wrapper starts the payload in a separate process group and explicitly forwards
+the signal to that group, then waits for payload cleanup before letting
+`ModuleInterrupted` propagate. `invoke_module()` logs the warning only after
+that cleanup completes.
 
 #### Python modules
 
@@ -458,8 +458,8 @@ A subprocess payload and its Python wrapper have two simple responsibilities:
    `ModuleInterrupted` while waiting), and re-raises the original
    `ModuleInterrupted`. Signalling the group reaches helper processes such as
    `sudo` and `tar`, not just the shell. No exit-code comparison or result
-   fabrication is needed: the core already logged the warning and produces the
-   `128 + signal` result.
+   fabrication is needed: after the wrapper lets the exception propagate, the
+   core logs the warning and produces the `128 + signal` result.
 
 The bundled `files` implementation is the reference example (its Bash helpers
 come from `common.sh`):
@@ -518,7 +518,6 @@ sequenceDiagram
     participant P as Bash payload
 
     T->>C: SIGINT/SIGTERM/SIGHUP
-    C->>C: log WARN once
     C->>M: raise ModuleInterrupted(signum)
     alt Python module
         M->>M: finally / with cleanup
@@ -526,12 +525,13 @@ sequenceDiagram
         opt child still running
             M->>P: forward same signal
         end
-        P->>P: handler exits 128 + signal
+        P->>P: handler clears terminal state, exits 128 + signal
         P->>P: EXIT trap cleanup, keep status
         M->>P: wait for cleanup
     end
     M-->>C: ModuleInterrupted propagates
-    C-->>C: result exit_code 128 + signum, no second WARN
+    C->>C: log WARN once after cleanup
+    C-->>C: result exit_code 128 + signum
 ```
 
 Because the Bash payload runs in its own process group, terminal `Ctrl+C`
