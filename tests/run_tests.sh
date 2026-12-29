@@ -4436,9 +4436,9 @@ EOF
     assert_not_contains "$pty_out" "Extracting:" \
         "terminal: plain repack no longer shows per-file extraction progress"
     assert_true "terminal: plain repack shows full archive extraction progress bar" \
-        grep -aqE 'Extracting full:.*\[(█|░)+\] [0-9]+%' "$pty_out"
+        grep -aqE 'Extracting full:.*\[(■|□)+\] [0-9]+%' "$pty_out"
     assert_true "terminal: plain repack shows incremental archive extraction progress bar" \
-        grep -aqE 'Extracting inc:.*\[(█|░)+\] [0-9]+%' "$pty_out"
+        grep -aqE 'Extracting inc:.*\[(■|□)+\] [0-9]+%' "$pty_out"
     assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY plain repack leaves no residue"
     assert_file_exists "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.img' -print -quit)" \
         "terminal: PTY plain repack creates plain SquashFS image"
@@ -7123,9 +7123,9 @@ EOF
     assert_not_contains "$out" "Extracting:" \
         "terminal: interactive repack no longer shows per-file extraction progress"
     assert_true "terminal: interactive repack shows full archive extraction progress bar" \
-        grep -aqE 'Extracting full:.*\[(█|░)+\] [0-9]+%' "$out"
+        grep -aqE 'Extracting full:.*\[(■|□)+\] [0-9]+%' "$out"
     assert_true "terminal: interactive repack shows incremental archive extraction progress bar" \
-        grep -aqE 'Extracting inc:.*\[(█|░)+\] [0-9]+%' "$out"
+        grep -aqE 'Extracting inc:.*\[(■|□)+\] [0-9]+%' "$out"
     assert_contains "$out" "Building SquashFS filesystem for: backup_files_" \
         "terminal: interactive repack logs SquashFS build stage"
     assert_contains "$out" "Creating LUKS2 container for: ${files_dir}/backup_files_" \
@@ -7133,9 +7133,9 @@ EOF
     assert_contains "$out" "Writing SquashFS into LUKS2 container..." \
         "terminal: interactive repack logs LUKS2 write stage"
     assert_true "terminal: interactive repack shows SquashFS progress bar" \
-        grep -aqE 'Building SquashFS filesystem:.*\[(█|░)+\] [0-9]+%' "$out"
+        grep -aqE 'Building SquashFS filesystem:.*\[(■|□)+\] [0-9]+%' "$out"
     assert_true "terminal: interactive repack shows LUKS2 write progress bar" \
-        grep -aqE 'Writing SquashFS into LUKS2 container:.*\[(█|░)+\] [0-9]+%' "$out"
+        grep -aqE 'Writing SquashFS into LUKS2 container:.*\[(■|□)+\] [0-9]+%' "$out"
     assert_true "terminal: repack progress bars span the terminal width with a right margin" \
         python3 - "$out" 120 <<'PY'
 import re
@@ -7149,7 +7149,7 @@ for line in re.split(r"[\r\n]", plain):
     line = line.replace("\x1b[2K", "")
     match = re.search(
         r"((?:Extracting (?:full|inc)|Building SquashFS filesystem|"
-        r"Writing SquashFS into LUKS2 container): \[[█░]+\] [0-9]+%)",
+        r"Writing SquashFS into LUKS2 container): \[[■□]+\] [0-9]+%)",
         line,
     )
     if match:
@@ -7277,7 +7277,7 @@ except subprocess.TimeoutExpired:
 os.close(master)
 os.close(slave)
 plain = re.sub(r"\x1b\[[0-9;]*m", "", buf.decode("utf-8", "replace"))
-matches = list(re.finditer(r"Resize: \[([█░]+)\] ([0-9]+)%", plain))
+matches = list(re.finditer(r"Resize: \[([■□]+)\] ([0-9]+)%", plain))
 expected = [
     (width, percent)
     for width, percents in ((100, before), (60, after))
@@ -7297,7 +7297,7 @@ for match, (width, percent) in zip(matches, expected):
     percent_text = f"{percent}%"
     bar_width = width - len("Resize") - len(percent_text) - 8
     filled = percent * bar_width // 100
-    expected_bar = "█" * filled + "░" * (bar_width - filled)
+    expected_bar = "■" * filled + "□" * (bar_width - filled)
     if bar != expected_bar:
         raise SystemExit(
             f"{percent}% at width {width}: expected bar {expected_bar!r}, got {bar!r}"
@@ -7340,7 +7340,7 @@ EOF
     rm -f -- "$T/bin/dd"
     assert_status 130 "$rc" "SIGINT during interactive repack extraction exits 130"
     assert_true "SIGINT during interactive repack shows extraction progress before interrupt" \
-        grep -aqE 'Extracting full:.*\[(█|░)+\] [0-9]+%' "$out"
+        grep -aqE 'Extracting full:.*\[(■|□)+\] [0-9]+%' "$out"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT during interactive repack logs cleanup"
     assert_eq 1 "$(grep -a -Fc 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
@@ -7354,7 +7354,7 @@ raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
 plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
 for part in re.split(r"[\r\n]", plain):
     line = part.replace("\x1b[2K", "")
-    if re.search(r"Extracting full: \[[█░]+\] [0-9]+%", line) and "Interrupted by SIGINT" in line:
+    if re.search(r"Extracting full: \[[■□]+\] [0-9]+%", line) and "Interrupted by SIGINT" in line:
         raise SystemExit("progress bar and WARN share a line")
 if "Interrupted by SIGINT; cleaning up" not in plain:
     raise SystemExit("missing WARN")

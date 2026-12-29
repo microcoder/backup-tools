@@ -726,18 +726,18 @@ Repack logs identify the stages as `Extracting full: <archive> -> <directory>`,
 <target image>`, `Creating LUKS2 container for: <target image>`, and
 `Writing SquashFS into LUKS2 container...`. On an interactive terminal archive
 extraction, SquashFS build, and LUKS2 write also show bars such as
-`Extracting full: [████░░░░░░] 42%`, `Extracting inc: [████░░░░░░] 42%`,
-`Building SquashFS filesystem: [████░░░░░░] 42%`, and
-`Writing SquashFS into LUKS2 container: [████░░░░░░] 42%`. Extraction progress
+`Extracting full: [■■■■□□□□□□] 42%`, `Extracting inc: [■■■■□□□□□□] 42%`,
+`Building SquashFS filesystem: [■■■■□□□□□□] 42%`, and
+`Writing SquashFS into LUKS2 container: [■■■■□□□□□□] 42%`. Extraction progress
 is based on bytes read from the compressed archive (`dd status=progress` before
 `gpg`/`zstd`); per-file `tar --verbose`/`--index-file` extraction progress is
 not used. Progress bars stretch across the terminal width, leaving a
 3-column right margin after the percentage, and are recomputed from the
-current terminal size on every update. Bars use non-ligature block glyphs (`█`
-filled, `░` empty) so terminal fonts with programming ligatures do not distort
-their alignment. Progress bars are disabled by
-`--non-interactive`, `BACKUP_PROGRESS=0`, or redirected output, and never add
-carriage returns to logs.
+current terminal size on every update. Bars use non-ligature square glyphs (`■`
+filled, `□` empty) that fit inside the brackets, so terminal fonts with
+programming ligatures do not distort their alignment. Progress bars are
+disabled by `--non-interactive`, `BACKUP_PROGRESS=0`, or redirected output,
+and never add carriage returns to logs.
 
 If any step before publication fails, temporary files, published partial
 files, LUKS mappings, and the staging directory are cleaned up; the source

@@ -108,12 +108,12 @@ progress_bar_render() {
     bar_width=$((width - ${#label} - ${#percent_text} - 8))
     (( bar_width < 8 )) && bar_width=8
     filled=$((percent * bar_width / 100))
-    # Block glyphs avoid programming-font ligatures (for example JetBrains Mono
-    # "##" and "--") that break cell alignment in some terminals.
+    # Square glyphs avoid programming-font ligatures (for example JetBrains Mono
+    # "##" and "--") that break cell alignment, and fit inside the brackets.
     printf -v fill_chars '%*s' "$filled" ''
-    fill_chars="${fill_chars// /█}"
+    fill_chars="${fill_chars// /■}"
     printf -v empty_chars '%*s' "$((bar_width - filled))" ''
-    empty_chars="${empty_chars// /░}"
+    empty_chars="${empty_chars// /□}"
 
     use_color=0
     [[ -z "${NO_COLOR:-}" ]] && use_color=1
