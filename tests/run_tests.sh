@@ -8090,8 +8090,6 @@ PY
             '--config=PATH' \
             '--key=value' \
             'backup.toml' \
-            'module.py' \
-            'BACKUP_TOOLS_MODULES_DIR' \
             'gpg_home' \
             'encryption = "gpg"' \
             'encryption = "none"' \
@@ -8111,11 +8109,30 @@ PY
         done
     done
 
+    for doc in "$REPO_DIR/README.md" "$REPO_DIR/README.ru.md"; do
+        label="${doc#"$REPO_DIR"/}"
+        for pattern in 'module.py' 'BACKUP_TOOLS_MODULES_DIR'; do
+            assert_contains "$doc" "$pattern" "$label documents developer pattern $pattern"
+        done
+    done
+
+    for doc in "$HELP_EN" "$HELP_RU"; do
+        label="${doc#"$REPO_DIR"/}"
+        for forbidden in 'BackupModule' 'ModuleResult' 'ModuleContext' \
+            'BACKUP_TOOLS_MODULES_DIR' 'module.py' 'Module contract' \
+            'Кратко о контракте модуля'; do
+            assert_not_contains "$doc" "$forbidden" \
+                "$label omits developer detail: $forbidden"
+        done
+    done
+
     for doc in "$REPO_DIR/docs/architecture.md" "$REPO_DIR/docs/architecture.ru.md"; do
         label="${doc#"$REPO_DIR"/}"
         assert_file_exists "$doc" "$label exists"
         for pattern in 'DirectoryModuleProvider' 'BuiltinModuleProvider' \
-            'module.py' 'BACKUP_TOOLS_MODULES_DIR'; do
+            'module.py' 'BACKUP_TOOLS_MODULES_DIR' 'squashfs-luks-key-v1' \
+            'aes-xts-plain64' 'backup-image-' 'luksUUID' 'test-passphrase' \
+            'mksquashfs -noappend'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \

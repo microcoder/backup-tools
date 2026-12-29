@@ -298,7 +298,8 @@ duplicate module IDs. Provider and validation errors are collected by source
 label and reported by `modules`, `modules info`, `check`, or the CLI instead of
 silently ignoring broken modules. The `ModuleProvider` interface is the
 extension point for alternative module sources; the current implementations
-are `DirectoryModuleProvider` and its `BuiltinModuleProvider` wrapper.
+are `DirectoryModuleProvider` and its `BuiltinModuleProvider` wrapper. Package
+entry points for future split distribution are deferred.
 
 ### 3.4 Invocation modes and orchestration
 
@@ -719,6 +720,15 @@ against the configuration directory. The package ships a generic
 
 ## 5. Privileges, lock, staging, and service mode
 
+### Preflight checks
+
+Before `create`, the core verifies that `backup_dir` is not on the root
+filesystem (using `findmnt` from `util-linux`), that available free space is at
+least `min_free_mb`, and that the nearest existing ancestor of `backup_dir` is
+a writable directory. `BACKUP_SKIP_MOUNT_CHECK=1` disables the mount point
+check (for tests or unusual setups); `min_free_mb = 0` disables the free-space
+check.
+
 ### Privileges
 
 - In manual mode, the core prepares sudo once per invocation that has a
@@ -752,8 +762,9 @@ against the configuration directory. The package ships a generic
   Direct module actions create staging for `create`/`repack` only; `verify`
   creates no staging and does not write to backup directories. Orchestrated
   `create` creates lock and staging once for the whole run.
-- `repack` and `create` use staging and atomic publication patterns in the
-  Bash payload to avoid leaving partial final artifacts.
+- `repack` and `create` use staging and `.part` temporary files for atomic
+  publication patterns in the Bash payload to avoid leaving partial final
+  artifacts.
 
 ### Logs and progress
 
@@ -814,10 +825,10 @@ BACKUP_DIR/
 ```
 
 `files` chains are monthly: `.snar` tracks incremental state, `manifest.txt`
-starts with `# encryption` and `# verified` metadata rows, and lists archive
-or image rows with filename, creation time, size, and SHA-256. After successful
-repacking, source tar archives and `.snar` are deleted; on failure the existing
-chain and manifest remain intact. If a `files create` manifest update or
+has `# encryption` and `# verified` metadata rows after its comment header, and
+lists archive or image rows with filename, creation time, size, and SHA-256.
+After successful repacking, source tar archives and `.snar` are deleted; on
+failure the existing chain and manifest remain intact. If a `files create` manifest update or
 snapshot publication fails after the archive or snapshot was published, the
 new archive is removed and the previous `.snar` and `manifest.txt` are restored
 (or removed for a new chain). Incus backups are stored separately under
@@ -836,6 +847,77 @@ The encryption mode is fixed for a monthly chain/image; switching requires a
 new chain (`--full`) or a new month. Plain mode provides no encryption or
 integrity protection beyond the filesystem/disk holding `BACKUP_DIR`.
 
+### Manifest format and validation
+
+`manifest.txt` starts with the comment header
+`# type<TAB>filename<TAB>created<TAB>size_bytes<TAB>sha256`, followed by
+metadata rows `# encryption <gpg|none>` and `# verified <true|false>`, then
+data rows. Tar-chain rows are `full` or `inc`; repacked-image rows are `image`,
+plus `key` and `header` in `gpg` mode. Each data row stores filename, creation
+timestamp, size in bytes, and SHA-256. Comments are allowed only before data
+entries; comments after entries are rejected. Archive and manifest files are
+created with mode `0600`.
+
+`repack` and `verify` share the same parser and validator. It validates:
+
+- presence and order of `# encryption` and `# verified` metadata;
+- row order, row types, field count and names, timestamps, duplicate
+  filenames, and filename/encryption-mode consistency;
+- exactly one initial `full` archive for tar chains;
+- required sidecar rows/names for repacked images (`image`, `key`, `header` in
+  `gpg` mode; only `image` in `none` mode);
+- for `repack`, rejection of missing/invalid metadata, mismatched encryption
+  modes, and already-repacked manifests.
+
+Missing manifests and structural manifest errors exit `2`.
+
+### Repacking pipeline
+
+`files repack` does not search by wildcard. It reads `manifest.txt` (shared
+validation above), rejects missing/invalid metadata, mismatched encryption
+modes, and already-repacked manifests, and checks the recorded size and SHA-256
+of every `full`/`inc` archive.
+
+Pipeline:
+
+1. Extracts the full archive and all increments in manifest order into a
+   temporary workspace inside `BACKUP_DIR` (the live filesystem is not
+   modified). On an interactive terminal each compressed archive is streamed
+   through `dd status=progress` before `gpg`/`zstd` to show a byte-based
+   extraction bar; non-interactive runs use `dd status=none` and emit no
+   progress.
+2. Builds and verifies SquashFS with
+   `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs`
+   plus `-quiet -percentage` in an interactive terminal or `-no-progress`
+   otherwise.
+3. In `gpg` mode: creates a LUKS2 container (`aes-xts-plain64`, 512-bit key,
+   argon2id) with one random 256-bit key and one keyslot, copies SquashFS into
+   it (`dd status=progress` in an interactive terminal, `status=none`
+   otherwise), backs up the LUKS2 header (`*.luks-header`, mode `0600`), and
+   encrypts the key bundle (`*.luks-key.gpg`, mode `0600`) for all recipients.
+4. Writes the key bundle with fields `format=squashfs-luks-key-v1`, `created`,
+   `image`, `image_size`, `image_sha256`, `luks_uuid`, `key_hex`.
+5. Verifies the new image according to `verify` (see below).
+6. Publishes image/key/header via temporary `.part` files and atomically
+   replaces `manifest.txt`.
+7. Deletes the source tar archives and `.snar` files only after successful
+   verification and manifest commit.
+
+If any step before publication fails, temporary files, published partial
+files, LUKS mappings, and the staging directory are cleaned up; the source
+archives and `manifest.txt` stay intact. Deleting extracted files and the
+intermediate SquashFS immediately after use reduces peak disk usage, but free
+space must still cover the sum of source archives, extracted tree, SquashFS,
+and (in `gpg` mode) the LUKS2 image at overlapping stages. After successful
+repacking, `.snar` is removed, so the month's incremental chain does not
+continue; a later `files create` in the same month starts a new full chain and
+replaces `manifest.txt`.
+
+Plain mode (`encryption = "none"`) produces a single
+`backup_files_<date-time>_full.squashfs.img` without LUKS2, key bundle, or
+header; verification uses SquashFS checks (`unsquashfs -s`, `-ll`) and SHA-256
+in the manifest.
+
 ### `verify` policies
 
 - `auto` (default): in `gpg` mode, verify when a private recipient key is
@@ -847,33 +929,92 @@ integrity protection beyond the filesystem/disk holding `BACKUP_DIR`.
   `gpg` mode, `repack` still requires a private recipient key because it must
   decrypt the source tar archives.
 
+### Explicit verification checks
+
 The explicit `backup-tools files verify [DIRECTORY]` action is independent of
-these policies. It is read-only, takes no lock or staging, ignores
+the post-creation policies. It is read-only, takes no lock or staging, ignores
 `verify = "never"`, and derives plain/encrypted mode and expected artifacts
-from `manifest.txt` rather than the configured `encryption`. It validates
-manifest structure (missing manifests and structural errors exit `2`) and each
-listed file's presence, size, and SHA-256; tar streams are checked with
-`zstd --test` and, in `gpg` mode, GPG decryption. Plain images use
-`unsquashfs -s`/`-ll`; `gpg` images validate the key bundle, reuse the image
-size/SHA-256 computed for the manifest check, report manifest and bundle
-mismatch diagnostics without double-counting a field mismatch, validate the
-LUKS2 UUID and header backup, open read-only, and verify SquashFS. Plain
-mode never invokes `gpg` or `cryptsetup`. Overly open permissions and
-temporary leftovers are
-warnings. In `gpg` mode a usable private key is a preflight requirement;
-integrity/decryption failures exit `1`, while `--dry-run` reports the plan
-without sudo, GPG, or `cryptsetup` calls.
+from `manifest.txt` rather than configured `encryption`. It validates the
+manifest structure above (missing manifests and structural errors exit `2`)
+before checking each row: the file exists, is readable, has the recorded size,
+and matches the recorded SHA-256.
+
+- Tar chains: `gpg` mode decrypts with GnuPG and runs `zstd --test`; `none`
+  mode runs `zstd --test` only.
+- Plain repacked image: `unsquashfs -s` and `unsquashfs -ll`.
+- `gpg` repacked image: decrypts and validates the key bundle (all seven
+  fields `format`, `created`, `image`, `image_size`, `image_sha256`,
+  `luks_uuid`, `key_hex`; image-name, size/SHA-256, UUID, and key formats);
+  reuses the image size/SHA-256 computed for the manifest check and reports
+  manifest and bundle mismatch diagnostics without double-counting one field
+  mismatch; compares the embedded or backup LUKS2 UUID strictly; checks the
+  header backup with `luksUUID` and `cryptsetup open --test-passphrase`; opens
+  the image read-only with the embedded header or the backup header if the
+  embedded one is damaged; validates SquashFS with `unsquashfs -s` and `-ll`.
+  LUKS mappers close on success, failure, or interruption.
+
+`verify` is strict, not a salvage tool: size/SHA-256 mismatches, invalid or
+unusable key bundles/header backups, decryption or SquashFS failures, and
+failed read-only LUKS2 opens are errors (exit `1`). A damaged embedded header
+fails verification even when the header backup can still open the image.
+Warnings: overly open permissions (expected `0700` for `DIRECTORY`, `0600` for
+manifest/files), temporary leftovers (`*.part`, `.tmp-*`, `.manifest.*` in
+`DIRECTORY` or `BACKUP_DIR`), `# verified` not `true`, and mode mismatch with
+configuration.
+
+Plain mode never invokes `gpg` or `cryptsetup`. In `gpg` mode a usable private
+key is a preflight requirement. `--dry-run` reports the plan without sudo, GPG,
+or `cryptsetup`, creates no lock/staging/LUKS mapping or files, and exits `0`;
+target/config/usage/missing-manifest/structural errors exit `2`; actual
+verification/integrity/decryption failures exit `1`.
+
+### Image operations
+
+Images are identified by filename suffix:
+
+- `*.squashfs.luks.img` — encrypted LUKS2 image; requires matching
+  `*.luks-key.gpg` (and `.luks-header` for recovery) next to it. Key and
+  header share the image timestamp but omit `_full`:
+  `backup_files_<ts>.luks-key.gpg`, `backup_files_<ts>.luks-header`.
+- `*.squashfs.img` — plain SquashFS image; no GPG or LUKS2.
 
 `gpg_home` selects an optional `GNUPGHOME` directory for verification,
 decryption, repacking, and image access. Public keys are sufficient to create
 archives; a private key of at least one recipient is needed for verification
-by decryption, repacking, and encrypted image operations. `mount`, `list`, and
-`extract` of an encrypted LUKS image require the matching private key and
-`cryptsetup`; plain images require neither GPG keys nor LUKS2 tools. `mount`
-and `list` skip the full-image size/SHA-256 check so they open without hashing
-the whole image; they rely on LUKS2 open and SquashFS mount/list errors, and
-`files verify` remains the full integrity check. `extract` keeps the pre-open
-image check and read-only salvage warnings.
+by decryption, repacking, and encrypted image operations.
+
+For `gpg` images, `mount`, `list`, and `extract`:
+
+1. Read and validate `*.luks-key.gpg`: all seven fields, `format`, image name,
+   size/SHA format, UUID format, and key format.
+2. `mount` and `list` skip full-image size/SHA-256 verification so they open
+   quickly; problems are reported by LUKS2 open, mount, or SquashFS list
+   errors. `backup-tools files verify` remains the full integrity check.
+   `extract` verifies image size and SHA-256 against the bundle, logs the start
+   of the check, and on mismatch logs warnings and continues in read-only
+   salvage mode.
+3. Check the embedded LUKS2 header/UUID. UUID mismatch logs a warning and
+   continues salvage; if the embedded header cannot be read and `.luks-header`
+   exists, use the header backup.
+4. Open LUKS2 read-only via `cryptsetup open --readonly` (mapper
+   `backup-image-...` for mount or a unique `backup-image-<pid>-...` for
+   list/extract) and mount with `ro,nosuid,nodev`, list with
+   `unsquashfs -ll`, or extract with `unsquashfs`.
+
+The image is never modified. Mapper cleanup runs on success, failure, or
+interruption. `umount MOUNTPOINT` unmounts the filesystem and then closes the
+mapper derived from the mount point path (`backup-image-<hash>`); if the
+filesystem was unmounted manually, `files umount` still closes a leftover
+mapper if present.
+
+Plain `*.squashfs.img` operations work without GPG/cryptsetup; mount uses
+`mount -t squashfs -o ro,nosuid,nodev`. Extraction with `unsquashfs` preserves
+owners, permissions, xattrs, hardlinks, symlinks, FIFOs, and sparse file sizes;
+SquashFS does not support POSIX ACLs, so ACLs from tar are not preserved by
+repacking.
+
+Image actions' `--dry-run` behavior is described under the `files` module
+above.
 
 ## 7. Packaging and source layout
 

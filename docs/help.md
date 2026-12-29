@@ -4,38 +4,30 @@
 
 ## Purpose and components
 
-`backup-tools` 0.10 is a modular backup tool. A Python 3.11+ standard-library
-core implements the CLI, configuration, module registry, locking, staging,
-privileges, and orchestration. Functionality lives in modules that implement
-the Python plugin API (`BackupModule`); a module may be written in Python or
-invoke external processes or scripts written in any language.
+`backup-tools` 0.10 is a modular backup tool for Linux systems and Incus
+environments. It provides:
 
-The project includes:
-
-- `backup-tools` — the public launcher and Python core;
-- the `files` module (Python wrapper around the Bash implementation) —
-  file-level system backups, monthly tar chains,
+- `files` — file-level system backups, monthly incremental tar chains,
   optional GPG encryption, SquashFS/LUKS2 repacking, verification of existing
   archives and images, and image operations;
-- the `incus` module (Python) — backup of Incus instances, profiles, networks,
-  and databases without `jq` (unencrypted in v1);
+- `incus` — backup of Incus instances, profiles, networks, and databases
+  without `jq` (unencrypted in v1);
 - one TOML configuration file, `backup.toml`;
 - systemd units `backup-tools.service` and `backup-tools.timer` for unattended
   runs;
-- `docs/help.md` and `docs/help.ru.md` — this documentation in English and
-  Russian.
+- full help in English and Russian (`docs/help.md`, `docs/help.ru.md`).
+
+Commands are grouped by module: `backup-tools files ...` manages file backups,
+`backup-tools incus ...` manages Incus backups, and `backup-tools create` runs
+all modules enabled in the configuration.
 
 ### Installed package
 
-The `backup-tools` package installs a single public command,
-`/usr/bin/backup-tools` (a symlink to the launcher in
-`/usr/lib/backup-tools/`).
+The package installs the public command `/usr/bin/backup-tools`.
 
 | Purpose | Path |
 |---|---|
 | Command | `/usr/bin/backup-tools` |
-| Launcher and core | `/usr/lib/backup-tools/backup-tools`, `/usr/lib/backup-tools/backup_tools/` |
-| Modules | `/usr/lib/backup-tools/modules/files/`, `/usr/lib/backup-tools/modules/incus/` (each with `module.py`) |
 | Configuration | `/etc/backup-tools/backup.toml` |
 | Systemd units (not enabled by default) | `/usr/lib/systemd/system/backup-tools.service`, `/usr/lib/systemd/system/backup-tools.timer` |
 | Full help (EN) | `/usr/share/doc/backup-tools/help.md` |
@@ -56,35 +48,8 @@ less /usr/share/doc/backup-tools/help.md
 less /usr/share/doc/backup-tools/help.ru.md
 ```
 
-### Running from source
-
-The source layout is:
-
-```
-src/backup-tools             Python launcher
-src/backup.toml              example/source-tree configuration
-src/backup_tools/            Python core package
-src/modules/files/           files module (module.py + Bash payload)
-src/modules/incus/           incus module (module.py)
-docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
-tests/run_tests.sh           integration test suite
-packaging/arch/PKGBUILD      Arch Linux package recipe
-packaging/systemd/           service and timer units
-```
-
-Run from `src/`:
-
-```bash
-cd /path/to/backup-tools/src
-./backup-tools --version
-./backup-tools --dry-run files create
-./backup-tools help files create
-```
-
-The source tree `src/backup.toml` is used automatically when running from
-`src/`. Use `--config=PATH` or `BACKUP_CONFIG=/path/to/backup.toml` to select
-another file. The examples below use the installed command name; when running
-from source, change to `src/` and use `./backup-tools`.
+The examples below use the installed `backup-tools` command; when running from
+a source checkout, use `./backup-tools` from `src/` as described in README.
 
 ## Requirements and access
 
@@ -92,11 +57,9 @@ from source, change to `src/` and use `./backup-tools`.
 
 Required packages: `python` (3.11 or newer), `bash`, `coreutils`,
 `util-linux`, `tar`, `zstd`, `gnupg`, `sudo`, `gawk`, `findutils`,
-`squashfs-tools`, and `cryptsetup`. `findmnt` from `util-linux` is used for
-the mount point check.
+`squashfs-tools`, and `cryptsetup`.
 
-Optional: `incus` for the `incus` module. `jq` is not required — the `incus`
-module parses JSON with Python's standard library.
+Optional: `incus` for the `incus` module. `jq` is not required.
 
 `files` in `encryption = "none"` mode does not use GPG or `cryptsetup` for
 archives, repacking, or image operations, though `cryptsetup` remains a
@@ -105,19 +68,19 @@ package dependency for the default `gpg` mode. `files` in `gpg` mode uses
 
 ### The backup target
 
-Before `create`, the core checks that `backup_dir` is not on the root
+Before `create`, `backup-tools` checks that `backup_dir` is not on the root
 filesystem (the backup disk should be mounted) and that there is enough free
 space according to `min_free_mb`. It also checks that the nearest existing
 ancestor of `backup_dir` is a directory and is writable.
 
-For tests or unusual setups, the mount point check can be disabled with
+For unusual setups, the mount point check can be disabled with
 `BACKUP_SKIP_MOUNT_CHECK=1`. The free-space check is skipped when
 `min_free_mb = 0`.
 
-A shared lock, `BACKUP_DIR/.backup.lock`, prevents concurrent `create` and
-`repack` operations across all modules. `backup-tools check`, `backup-tools
-files verify`, and `backup-tools files mount/umount/list/extract` do not take
-the lock and may run while backups or repacking are in progress.
+A shared lock prevents concurrent `create` and `repack` operations across all
+modules. `backup-tools check`, `backup-tools files verify`, and
+`backup-tools files mount/umount/list/extract` do not take the lock and may run
+while backups or repacking are in progress.
 
 ## Encryption, GPG keys, and verification
 
@@ -192,13 +155,12 @@ the post-creation `verify` policy: it always runs, including when
 rather than the configured `encryption` value (see
 [Verifying existing backups](#verifying-existing-backups)).
 
-`backup-tools check files` runs the module's `check` action and verifies
-dependencies, include/exclude lists, configured recipients, and the keyring.
-Dependency checks cover the commands actually used by the module, and
-recipients use the same whitespace normalization and duplicate handling as
-`create` and `repack`. With `verify = "never"` in `gpg` mode it passes without
-a private key and warns that verification and encrypted image access are
-unavailable. With `verify = "always"` a missing private key is an error.
+`backup-tools check files` verifies the required dependencies,
+include/exclude lists, configured recipients, and the keyring. It applies the
+same recipient normalization and duplicate handling as `create` and `repack`.
+With `verify = "never"` in `gpg` mode it passes without a private key and warns
+that verification and encrypted image access are unavailable. With
+`verify = "always"` a missing private key is an error.
 
 ### Private-key keyring
 
@@ -229,38 +191,32 @@ gpg --import recovery-public.asc
 
 ### Manual mode
 
-For privileged module actions (`files create`, `repack`, `verify`, `mount`,
-`umount`, `list`, `extract`), the core obtains sudo credentials once before
-invoking the module in normal (non-dry-run) mode. It first tries passwordless
-`sudo`; otherwise it prompts once for the sudo password and validates it. A
-background refresher keeps the sudo timestamp fresh while the module runs.
-Modules call non-interactive sudo (`sudo --non-interactive`) and never prompt
-for a password themselves. The password prompt appears before module-level
-argument/path validation. With `--dry-run`, the core skips sudo preparation and
-asks for no password for all module actions, including `files create`; the
-`files` payload also does not require `sudo` on `PATH` in that mode.
+For privileged `files` actions (`create`, `repack`, `verify`, `mount`, `umount`,
+`list`, `extract`), `backup-tools` obtains sudo credentials once before starting
+the action in normal (non-dry-run) mode. It first tries passwordless `sudo`;
+otherwise it prompts once for the sudo password and validates it, keeping the
+sudo timestamp fresh while the action runs. The password is never requested
+again during the action, and the prompt appears before argument/path validation.
+With `--dry-run`, no password is requested for any action, including
+`files create`. Running as root requires no sudo.
 
-If the whole tool runs as root, sudo is not required. Progress lines are shown
-only when stderr is a TTY and interactive mode is active. `NO_COLOR=1`
-disables ANSI colors.
+Progress lines are shown only when stderr is a TTY and interactive mode is
+active. `NO_COLOR=1` disables ANSI colors.
 
 ### Non-interactive mode
 
 `backup-tools --non-interactive COMMAND` (a global option placed before the
 command) never prompts for a password and disables progress lines. If
-sudo credentials are not cached and passwordless sudo is unavailable, the core
-fails before running modules with exit 2 and the message `sudo requires a
-password, but non-interactive mode is enabled`. Dry-run never requests sudo.
+sudo credentials are not cached and passwordless sudo is unavailable,
+`backup-tools` fails before starting the action with exit 2 and the message
+`sudo requires a password, but non-interactive mode is enabled`. Dry-run never
+requests sudo.
 
 ### Automatic service mode
 
-The package provides a systemd unit and timer, disabled by default. The
-service runs as root:
-
-```ini
-ExecStart=/usr/bin/backup-tools --non-interactive create
-Environment=NO_COLOR=1
-```
+The package provides a systemd unit and timer, disabled by default. The service
+runs as root and executes `backup-tools --non-interactive create` with
+`NO_COLOR=1`.
 
 Enable the timer manually:
 
@@ -293,9 +249,8 @@ in step 4.
 Relative paths in `[general]` and in module sections resolve against the
 directory containing the active configuration file. Unknown top-level keys,
 `[general]` keys, invalid types, reserved module names, duplicate module IDs,
-and invalid `on_error` values are rejected before any module runs. Module
-configuration sections are passed to the module, which also rejects unknown
-keys.
+and invalid `on_error` values are rejected before any action runs. Unknown keys
+in module sections are also rejected.
 
 Example `backup.toml`:
 
@@ -371,23 +326,22 @@ backup-tools [GLOBAL OPTIONS] COMMAND [ARGS...]
 
 Global options (before the command): `--config=PATH`, `--dry-run`,
 `--non-interactive`, `-h/--help`, `-v/--version`. Action options follow the
-action name and are derived from the action method signature. Value options
-accept `--key=value` (preferred) or `--key value`; boolean flags take no
-value.
+action name. Value options accept `--key=value` (preferred) or `--key value`;
+boolean flags take no value.
 
-Core commands (built into the core, not modules):
+Commands:
 
 | Command | Action |
 |---|---|
 | `backup-tools create [--full]` | Run enabled modules from `[general].modules` in order |
 | `backup-tools modules [info MODULE]` | List installed modules or show metadata and enabled state for one module |
-| `backup-tools check [MODULE]` | Run the module's `check` action for enabled modules or one module |
-| `backup-tools help [MODULE [ACTION]]` | Show core, module, or action help |
-| `backup-tools version`, `--version`, `-v` | Show the core version (`0.10.0`) |
+| `backup-tools check [MODULE]` | Check enabled modules or one module |
+| `backup-tools help [MODULE [ACTION]]` | Show help for commands, modules, or actions |
+| `backup-tools version`, `--version`, `-v` | Show the version (`0.10.0`) |
 
-Module `check` actions are invoked only through the core command
-`backup-tools check [MODULE]`: direct module invocation and help for `check`
-are rejected, and module help/`modules info` omit it from listed actions.
+`check` is available only through `backup-tools check [MODULE]`: direct
+`backup-tools <module> check` calls and module help for `check` are rejected,
+and module help/`modules info` omit `check` from listed actions.
 
 Module commands:
 
@@ -414,31 +368,26 @@ backup-tools --dry-run incus create
 
 `backup-tools help MODULE ACTION`, `backup-tools MODULE help ACTION`, and
 `backup-tools MODULE ACTION --help` show help for that action only; module
-help lists all actions, and core help lists core commands.
+help lists all actions, and general help lists commands.
 
 `--dry-run` is a global option and must precede the module/command; `--full`
-is an action option of `create`. A dry run skips the shared lock, staging
-directory, and sudo preparation, and module actions report planned work without
-modifying backup files. `create --dry-run` does not require `sudo`; GPG-mode
-`repack` dry-runs do not require a private key, and image dry-runs do not
-require the key bundle or a private key.
+is an action option of `create`. A dry run does not create a lock, request
+sudo, or change backup files; actions report planned work. `create --dry-run`
+does not require `sudo`; GPG-mode `repack` dry-runs do not require a private
+key, and image dry-runs do not require the key bundle or a private key.
 
 `backup-tools create` runs the modules listed in `[general].modules` in
-configured order while holding the shared lock and one shared staging
-directory. `--full` is passed only to modules whose `create` action declares a
-`full` option (`files`); if no enabled module supports it, the command exits 2
-before running anything. If `incus` is installed but not enabled, run it
-explicitly with `backup-tools incus create`.
+configured order while holding the shared lock. `--full` is supported by
+`files`; if no enabled module supports it, the command exits 2 before running
+anything. If `incus` is installed but not enabled, run it explicitly with
+`backup-tools incus create`.
 
-`backup-tools <module> create` runs only that module. Global options are
-passed in the immutable `ModuleContext`; action options are parsed from the
-action signature and passed as keyword arguments. For single-module actions,
-the module's exit code is propagated directly (`1` for execution failure, `2`
-for usage/config/precondition errors). For orchestrated `backup-tools create`,
-any module failure (including a module precondition/usage/config error) results
-in overall exit 1, and `on_error` controls whether later modules still run.
-Signal interrupts during a module stop the run and propagate `129` (`SIGHUP`),
-`130` (`SIGINT`), or `143` (`SIGTERM`).
+`backup-tools <module> create` runs only that module. Single-module actions
+propagate the module's exit code directly (`1` for execution failure, `2` for
+usage/config/precondition errors). In `backup-tools create`, any module failure
+makes the overall exit code 1, and `on_error` controls whether later modules
+still run. Signal interrupts stop the run and return `129` (`SIGHUP`), `130`
+(`SIGINT`), or `143` (`SIGTERM`).
 
 Create runs finish with a `Backup summary` whose elapsed time uses compact
 hour/minute/second components (`42s`, `2m 21s`, `1h 0m 5s`; fractional seconds
@@ -460,103 +409,15 @@ Exit codes:
 
 - `0` — success;
 - `1` — one or more module failures during execution, or any module failure in
-  orchestrated `backup-tools create`;
+  `backup-tools create`;
 - `2` — configuration/argument/precondition/lock/module-load error before
-  module execution, or a direct module action raising `ModuleUsageError`,
-  `ModuleConfigError`, or `ModulePreconditionError`;
+  actions start;
 - `backup-tools check` exits 0 when all checks pass; if any check fails it
   exits 2 when a failed check returned 2, otherwise with the first failure
   code; signal exit codes take precedence.
 
 `backup-tools help MODULE BADACTION` and `backup-tools MODULE help BADACTION`
-validate the action in the core and exit 2 for unknown actions.
-
-### Module contract summary
-
-#### Module layout and discovery
-
-Every module is a directory with one standardized entry file named
-`module.py`:
-
-```text
-modules/
-  files/
-    module.py
-    bin/files
-    lib/*.sh
-  incus/
-    module.py
-```
-
-The core scans immediate subdirectories of the modules root dynamically and
-loads each `module.py`; it does not keep a list of module names or filenames.
-The bundled root is `src/modules/` in the source tree and
-`/usr/lib/backup-tools/modules/` in the installed package. The module ID is
-read from the class metadata `id`, not from the directory or file name; the
-directory name is only used as a source label in diagnostics. A directory
-without `module.py`, a broken import, a missing `BackupModule` subclass,
-invalid metadata, or a duplicate module ID is reported as an invalid module.
-
-For local development, set `BACKUP_TOOLS_MODULES_DIR` to a directory using the
-same `<module-dir>/module.py` layout; it replaces the bundled modules root and
-`backup-tools modules` lists the discovered modules.
-
-Modules use the Python plugin API from `backup_tools.api`. A module is a
-`BackupModule` subclass with class metadata `id`, `version`, `api_version = 1`,
-and `description`. Only methods decorated with `@action` and defined directly
-in the module class are actions; the default action name is the method name
-with `_` replaced by `-` (an explicit name is possible with
-`@action("name")`). `@action(privileged=True, lock=True)` sets per-action
-policy, and `actions`, `privileged_actions`, and `lock_actions` are computed
-automatically. Module IDs match `[a-z][a-z0-9-]*`; `create`, `modules`,
-`check`, `help`, and `version` are reserved.
-
-An action method has the shape `(self, args, *, option: type = default)`.
-`args` receives positional arguments; keyword-only parameters are action
-options of type `bool`, `str`, `int`, or `pathlib.Path` (optional `T | None`
-is allowed). A missing default makes the option required, and `**kwargs` is
-forbidden. The core parses CLI options from this signature; unknown, missing,
-or invalid options exit 2. For example:
-
-```python
-class ExampleModule(BackupModule):
-    id = "example"
-    version = "0.10.0"
-    description = "Example module"
-
-    @action()
-    def check(self, args: Sequence[str]) -> ModuleResult:
-        return ModuleResult(ok=True, summary="ok")
-
-    @action(privileged=True, lock=True)
-    def create(self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
-        if args:
-            raise ModuleUsageError("create takes no positional arguments")
-        return ModuleResult(ok=True, summary="created")
-```
-
-The core creates a fresh module instance for every invocation with an
-immutable `ModuleContext` (`config_path`, `config_dir`, `backup_dir`, `month`,
-`datetime`, `dry_run`, `non_interactive`, `orchestrated`, `privileged`,
-`lock_held`, `staging_dir`, and read-only `module_config`) and calls the
-concrete base method `run(action, args, **options)`. The action returns a
-`ModuleResult` with `ok`, `skipped`, `summary`, `artifacts`, and `exit_code`.
-The optional `help(action=None)` method customizes generated help.
-
-The registry loads modules dynamically from `<module-dir>/module.py` entries
-as described above; package entry points for future split distribution are
-deferred. The core does not read TOML manifests or exchange request/response
-JSON with modules; a module decides internally whether to use Python or spawn
-an external process (for example, the `files` wrapper invokes its Bash
-payload).
-
-Errors use typed exceptions: `ModuleUsageError`, `ModuleConfigError`, and
-`ModulePreconditionError` map to exit 2 in single-module calls,
-`ModulePreconditionError` maps to exit 1 in orchestrated `create`,
-`ModuleError` maps to exit 1, and `ModuleInterrupted(signum)` maps to
-`128 + signum`. The core catches expected exceptions without a traceback; an
-unexpected module exception is reported clearly with exit 1 (set
-`BACKUP_TOOLS_DEBUG=1` for the traceback).
+exit 2 for unknown actions.
 
 ## Creating backups
 
@@ -571,8 +432,8 @@ backup-tools incus create
 backup-tools --dry-run incus create      # incus module directly
 ```
 
-Dry-run performs no writes, creates no lock or staging directory, does not
-request sudo, and sets `context.dry_run = True` for modules.
+Dry-run performs no writes, creates no lock, does not request sudo, and reports
+planned actions without changing backup files.
 
 ### files backup
 
@@ -584,16 +445,13 @@ Subsequent runs create incremental archives
 snapshot and manifest chain) while keeping existing archives. The `files`
 directory is `BACKUP_DIR/YYYY.MM/files/`.
 
-`check_device = false` (default) adds `--no-check-device` to GNU tar:
-directories are matched by path and inode without checking `st_dev`, avoiding
-false full subtree dumps when a reboot changes a device number (for example,
-Btrfs subvolumes can get different anonymous `st_dev` values). Set
-`check_device = true` to restore GNU tar's `--check-device`. Incremental runs
-also enable `--warning=rename-directory` and `--warning=new-directory` so
-renamed and new directories appear in the log as non-fatal warnings; full runs
-explicitly disable them with `--warning=no-rename-directory` and
-`--warning=no-new-directory` because GNU tar's `--verbose` progress output
-would otherwise report every directory as new.
+`check_device = false` (default) matches directories by path and inode without
+checking `st_dev`, avoiding false full subtree dumps when a reboot changes a
+device number (for example, Btrfs subvolumes can get different anonymous
+`st_dev` values). Set `check_device = true` to make GNU tar check device
+numbers as usual. Incremental runs report renamed and new directories as
+non-fatal warnings; full runs suppress those directory warnings so tar's
+verbose progress output does not report every directory as new.
 
 Limitation of incremental tar: it relies on paths, inodes, and timestamps, not
 file contents. For example, if a directory is deleted and recreated (or a path
@@ -608,11 +466,11 @@ Contents are read via GNU tar with sudo, preserving ownership, permissions,
 xattrs, POSIX ACLs, sparse files, hardlinks, symlinks, and FIFOs. Tar warnings
 for changed/disappearing files cause a warning but do not fail the backup; real
 tar failure, zstd failure, or GPG failure removes the partial archive and
-leaves the snapshot and manifest unchanged. Archive publication is atomic via
-a `.part` file; the manifest is replaced atomically. If publication or manifest
-update fails after the archive or snapshot has been published, the new archive
-is removed and the previous snapshot and manifest are restored (or removed for
-a new chain), leaving a consistent previous state.
+leaves the snapshot and manifest unchanged. Archive and manifest updates are
+published atomically. If publication or manifest update fails after the archive
+or snapshot has been published, the new archive is removed and the previous
+snapshot and manifest are restored (or removed for a new chain), leaving a
+consistent previous state.
 
 Manifest layout before repacking:
 
@@ -641,16 +499,16 @@ or a new month.
 Incus backups are stored in `BACKUP_DIR/YYYY.MM/incus/` without encryption,
 GPG, sudo, or `jq`:
 
-- `containers/<name>_<date-time>.tar.gz` — `incus export <name> ... --instance-only`;
-- `profiles_<date-time>.tar.zst` — JSON profiles fetched via the Incus API;
-- `networks_<date-time>.tar.zst` — JSON networks;
+- `containers/<name>_<date-time>.tar.gz` — instance exports;
+- `profiles_<date-time>.tar.zst` — JSON profile definitions;
+- `networks_<date-time>.tar.zst` — JSON network definitions;
 - `database_<date-time>.tar.zst` — SQL dumps `database/global.sql` and
   `database/local.sql`.
 
-The module processes instances, profiles, networks, and databases, records
-partial failures, and exits 1 if any item failed; successful archives are kept.
-If `incus` is missing and the module runs in orchestrated `backup-tools
-create`, it logs a warning, reports skipped, and exits 0. Running
+A backup processes instances, profiles, networks, and databases; partial
+failures are recorded and the command exits 1 if any item failed, while
+successful archives are kept. If `incus` is missing in `backup-tools create`,
+it logs a warning, reports the Incus backup as skipped, and exits 0. Running
 `backup-tools incus create` directly when `incus` is missing is an error
 (exit 1). `--dry-run` reports whether incus is installed and where archives
 would be written without creating files.
@@ -679,24 +537,18 @@ backup-tools --dry-run files repack
 backup-tools --dry-run files repack /mnt/backup/2026.01/files
 ```
 
-`files repack` does not search by wildcard. It reads `manifest.txt`, rejects
-manifests missing or with invalid `# encryption`/`# verified` metadata,
-mismatched encryption modes, and already-repacked manifests, and checks the
-recorded size and SHA-256 of every `full`/`inc` archive. Manifest validation is
-shared with `files verify`: it validates metadata order,
-row order/types/fields/filenames, timestamps, duplicate filenames, one initial
-`full` archive, filename/mode consistency, and rejects comments after entries.
-The first row must be `full` and there must be exactly one full archive.
+`files repack` does not search by wildcard. It reads `manifest.txt`, validates
+its structure and metadata, rejects mismatched encryption modes and
+already-repacked manifests, and checks the recorded size and SHA-256 of every
+`full`/`inc` archive. The first entry must be `full`, and there must be exactly
+one full archive.
 
 `backup-tools --dry-run files repack [DIRECTORY]` validates arguments,
 configuration, the target directory and its placement under `BACKUP_DIR`, and
-manifest structure (including metadata, row order/types/fields/filenames,
-timestamps, duplicates, mismatched encryption metadata, and already-repacked
-manifests). It prints the target directory, manifest composition, encryption
-mode, and planned image, then exits `0` without creating a lock, staging
-directory, or files. It does not check archive
-existence, size, or SHA-256, does not require a private GPG key, and invokes
-neither `sudo`, `gpg`, `cryptsetup`, `tar`, `mksquashfs`, nor `unsquashfs`.
+manifest structure. It prints the target directory, manifest composition,
+encryption mode, and planned image, then exits `0` without creating a lock or
+files. It does not check archive existence, size, or SHA-256, does not require
+a private GPG key or sudo, and does not decrypt or modify backup data.
 Argument, configuration, target-directory, missing-manifest, and structural
 manifest errors exit `2`.
 
@@ -707,60 +559,43 @@ Requirements:
   archives, even with `verify = "never"`); `gpg`, `cryptsetup`;
 - in both modes: `mksquashfs`, `unsquashfs`, `sudo` (when not root), tar,
   zstd, and access to device-mapper for `gpg` mode;
-- the shared lock `BACKUP_DIR/.backup.lock`.
+- the shared backup lock.
 
 Repacking:
 
-1. Extracts the full archive and all increments in manifest order into a
-   temporary directory inside `BACKUP_DIR` (the live filesystem is not
-   modified). On an interactive terminal each compressed archive is streamed
-   through `dd status=progress` before `gpg`/`zstd` to show a byte-based
-   extraction bar; non-interactive runs use `dd status=none` and emit no
-   progress.
-2. Builds and verifies SquashFS with
-   `mksquashfs -noappend -comp xz -b 1M -Xdict-size 100% -Xbcj x86 -xattrs`
-   plus `-quiet -percentage` in an interactive terminal or `-no-progress`
-   otherwise.
-3. In `gpg` mode: creates a LUKS2 container (`aes-xts-plain64`, 512-bit key,
-   argon2id) with one random 256-bit key and one keyslot, copies SquashFS into
-   it (`dd status=progress` in an interactive terminal, `status=none`
-   otherwise), backs up the LUKS2 header (`*.luks-header`, mode `0600`), and
-   encrypts the key bundle (`*.luks-key.gpg`, mode `0600`) for all recipients.
-4. Writes the key bundle with fields `format=squashfs-luks-key-v1`, `created`,
-   `image`, `image_size`, `image_sha256`, `luks_uuid`, `key_hex`.
-5. Verifies the new image according to `verify` (see above).
-6. Publishes image/key/header via temporary `.part` files and atomically
-   replaces `manifest.txt`.
-7. Deletes the source tar archives and `.snar` files only after successful
-   verification and manifest commit.
+- extracts the full archive and all increments in manifest order into a
+  temporary workspace inside `BACKUP_DIR`; the live filesystem is not modified;
+- builds and verifies a SquashFS filesystem;
+- in `gpg` mode, wraps the SquashFS in a LUKS2 container, creates the header
+  backup, encrypts the key bundle for all recipients, and verifies the new
+  image according to `verify` (see above);
+- publishes the image, key bundle, and header backup atomically and atomically
+  replaces `manifest.txt`;
+- deletes the source tar archives and `.snar` files only after successful
+  verification and manifest commit.
 
 Repack logs identify the stages as `Extracting full: <archive> -> <directory>`,
 `Extracting inc: <archive> -> <directory>`, `Building SquashFS filesystem for:
 <target image>`, `Creating LUKS2 container for: <target image>`, and
-`Writing SquashFS into LUKS2 container...`. On an interactive terminal archive
-extraction, SquashFS build, and LUKS2 write also show bars such as
-`Extracting full: [■■■■······] 42%`, `Extracting inc: [■■■■······] 42%`,
+`Writing SquashFS into LUKS2 container...`. On an interactive terminal, archive
+extraction, SquashFS build, and writing into LUKS2 also show progress bars such
+as `Extracting full: [■■■■······] 42%`, `Extracting inc: [■■■■······] 42%`,
 `Building SquashFS filesystem: [■■■■······] 42%`, and
-`Writing SquashFS into LUKS2 container: [■■■■······] 42%`. Extraction progress
-is based on bytes read from the compressed archive (`dd status=progress` before
-`gpg`/`zstd`); per-file `tar --verbose`/`--index-file` extraction progress is
-not used. Progress bars stretch across the terminal width, leaving a
-3-column right margin after the percentage, and are recomputed from the
-current terminal size on every update. Bars use non-ligature glyphs (`■`
-filled, `·` empty) that fit inside the brackets, so terminal fonts with
-programming ligatures do not distort their alignment. Progress bars are
-disabled by `--non-interactive`, `BACKUP_PROGRESS=0`, or redirected output,
-and never add carriage returns to logs.
+`Writing SquashFS into LUKS2 container: [■■■■······] 42%`. Bars fill the
+terminal width with a 3-column right margin after the percentage and use
+non-ligature glyphs (`■` filled, `·` empty) that fit inside the brackets.
+Progress bars are disabled by `--non-interactive`, `BACKUP_PROGRESS=0`, or
+redirected output, and never add carriage returns to logs.
 
-If any step before publication fails, temporary files, published partial
-files, LUKS mappings, and the staging directory are cleaned up; the source
-archives and `manifest.txt` stay intact. Deleting extracted files and the
-intermediate SquashFS immediately after use reduces peak disk usage, but free
-space must still cover the sum of source archives, extracted tree, SquashFS,
-and (in `gpg` mode) the LUKS2 image at overlapping stages. After successful
-repacking, `.snar` is removed, so the month's incremental chain does not
-continue; a later `files create` in the same month starts a new full chain and
-replaces `manifest.txt`.
+If any step before publication fails, temporary files, partially published
+files, LUKS mappings, and the workspace are cleaned up; the source archives and
+`manifest.txt` stay intact. Deleting extracted files and the intermediate
+SquashFS immediately after use reduces peak disk usage, but free space must
+still cover the sum of source archives, extracted tree, SquashFS, and (in `gpg`
+mode) the LUKS2 image at overlapping stages. After successful repacking, `.snar`
+is removed, so the month's incremental chain does not continue; a later
+`files create` in the same month starts a new full chain and replaces
+`manifest.txt`.
 
 **Losing `*.luks-key.gpg` means losing the LUKS2 image**: a `.luks-header`
 backup does not replace the key. Keep the image, key bundle, header backup, and
@@ -768,8 +603,8 @@ manifest together and replicate them to separate storage.
 
 Plain mode (`encryption = "none"`) produces a single
 `backup_files_<date-time>_full.squashfs.img` without LUKS2, key bundle, or
-header; verification uses SquashFS checks (`unsquashfs -s`, `-ll`) and SHA-256
-in the manifest.
+header; verification uses SquashFS integrity checks and the SHA-256 recorded in
+the manifest.
 
 Manifest after repacking (`gpg` mode):
 
@@ -790,23 +625,19 @@ In `none` mode the manifest contains only the `image` row for
 `backup-tools files verify [DIRECTORY]` checks an existing monthly `files`
 directory without modifying it. `DIRECTORY` defaults to the current month's
 `BACKUP_DIR/YYYY.MM/files`, must exist and be readable, and must be inside
-`BACKUP_DIR`. It is a privileged module action (the core obtains sudo once when
-not root, unless `--dry-run`), takes no shared lock, creates no staging
-directory, and writes nothing to the backup directory. In `gpg` mode a usable
-private key for decrypting the encrypted data must be available in the
-configured keyring (`gpg_home` or the default keyring), and `gpg` and
-`cryptsetup` are used. Plain mode never invokes `gpg` or `cryptsetup`.
+`BACKUP_DIR`. It is a privileged action: `backup-tools` asks for sudo once when
+not root unless `--dry-run` is used; it takes no shared lock and writes nothing
+to the backup directory. In `gpg` mode a usable private key for decrypting the
+encrypted data must be available in the configured keyring (`gpg_home` or the
+default keyring), and `gpg`/`cryptsetup` are used. Plain mode never invokes
+`gpg` or `cryptsetup`.
 
 The encryption mode and expected files come from `manifest.txt`, not from the
 configured `encryption` value. `verify = "never"` in `[modules.files]` only
 disables post-creation verification and does not skip this explicit command. If
 the manifest mode differs from configured `encryption`, verification warns and
-follows the manifest. The command validates the manifest header and metadata
-(`# encryption`, `# verified`), metadata order, row order/types/fields/filenames,
-timestamps, duplicate filenames, one initial `full` archive for tar chains, and
-sidecar names for repacked images (`image`, `key`, `header` in `gpg` mode; one
-`image` in `none` mode). Missing manifests and structural manifest errors exit
-`2`.
+follows the manifest. The manifest is validated before any data is checked;
+missing manifests and structural manifest errors exit `2`.
 
 ```bash
 backup-tools files verify --help
@@ -823,20 +654,14 @@ backup-tools --dry-run files verify /mnt/backup/2026.01/files
 For every manifest row, `verify` checks that the file exists, is readable, has
 the recorded size, and matches the recorded SHA-256.
 
-- Tar chains: in `gpg` mode the archive stream is decrypted with GnuPG and
-  checked with `zstd --test`; in `none` mode only `zstd --test` runs.
-- Plain repacked image: `unsquashfs -s` and `unsquashfs -ll` validate the
-  SquashFS image.
-- `gpg` repacked image: the key bundle is decrypted and validated (all seven
-  fields, `format`, `created`, image name, size/SHA-256/UUID/key formats);
-  the image size/SHA-256 computed for the manifest check is reused for bundle
-  integrity checking, and both manifest and bundle diagnostics are reported
-  without counting one field mismatch twice; the embedded or backup LUKS2 UUID
-  is compared strictly; the header backup is checked with `luksUUID` and
-  `cryptsetup open --test-passphrase`; the image is opened read-only using the
-  embedded header or, if damaged, the header backup, and validated with
-  `unsquashfs -s` and `-ll`. LUKS mappers are closed on success, failure, or
-  interruption.
+- Tar chains: encrypted archive streams are decrypted and checked for zstd
+  integrity; plain archives are checked with zstd only.
+- Plain repacked image: SquashFS header and listing checks validate the image.
+- `gpg` repacked image: the key bundle is decrypted and validated, the LUKS2
+  UUID and header backup are checked, the image is opened read-only using the
+  embedded header or the backup header if the embedded one is damaged, and
+  SquashFS checks validate the contents. LUKS2 mappings are closed on success,
+  failure, or interruption.
 
 `verify` is strict rather than a salvage tool: size/SHA-256 mismatches, invalid
 or unusable key bundles/header backups, decryption or SquashFS failures, and
@@ -850,10 +675,10 @@ configuration.
 
 `--dry-run` (a global option before `files`) validates the target and manifest
 structure, prints the planned checks, exits `0`, does not request sudo, does not
-require a private GPG key, and invokes neither GPG nor `cryptsetup`. It creates
-no lock, staging, or LUKS mapper. Target, configuration, usage, missing-manifest,
-and structural manifest problems exit `2`; actual verification, integrity, or
-decryption failures exit `1`.
+require a private GPG key, and does not invoke GPG or `cryptsetup`. It creates
+no lock, LUKS2 mapping, or files. Target, configuration, usage,
+missing-manifest, and structural manifest problems exit `2`; actual
+verification, integrity, or decryption failures exit `1`.
 
 ## Working with a SquashFS image
 
@@ -866,11 +691,10 @@ Images are identified by filename suffix:
 - `*.squashfs.img` — plain SquashFS image; no GPG or LUKS2.
 
 These commands do not take the shared lock. `mount`, `list`, `extract`, and
-`umount` are privileged module actions for `files` in both encryption modes,
-so the core asks for sudo once before module validation (even for plain
-images). For `gpg` images, the LUKS key bundle must be decryptable with a
-private recipient key in the configured keyring (`gpg_home` or default GPG
-keyring).
+`umount` are privileged `files` actions in both encryption modes, so
+`backup-tools` asks for sudo once before validating arguments (even for plain
+images). For `gpg` images, the key bundle must be decryptable with a private
+recipient key in the configured keyring (`gpg_home` or default GPG keyring).
 
 ```bash
 IMG=backup_files_2026.01.31-120000_full.squashfs.luks.img
@@ -901,36 +725,27 @@ backup-tools --dry-run files extract "$IMG" /mnt/restore
 image path/existence and suffix, and for `mount`/`extract` the destination (or
 mount point) rules, then prints the image mode and planned action. It exits
 `0` without requiring the key bundle or a private GPG key and without invoking
-`sudo`, `mount`, `umount`, `cryptsetup`, `gpg`, or `unsquashfs`, creating mount
-points or destinations, or changing files. `umount --dry-run` works without a
-mounted image. Usage and configuration errors exit `2`; existing image-path and
+`sudo`, mounting, LUKS2, GPG, or SquashFS tools, creating mount points or
+destinations, or changing files. `umount --dry-run` works without a mounted
+image. Usage and configuration errors exit `2`; existing image-path and
 destination validation errors (missing/unreadable image, unknown suffix,
 non-empty destination, refusing `/`) exit `1`.
 
-For `gpg` images, `mount/list/extract`:
-
-1. Read and validate `*.luks-key.gpg` (all seven fields, `format`, image name,
-   size/sha format, UUID format, key format).
-2. `mount` and `list` skip the full-image size/SHA-256 verification so they
-   open quickly; problems are reported by LUKS2 open, mount, or SquashFS list
-   errors. Run `backup-tools files verify` when full integrity verification is
-   needed. `extract` still verifies image size and SHA-256 against the bundle,
-   logging the start of this check; if size or SHA-256 differs, it logs
-   warnings and continues in read-only salvage mode.
-3. Check the embedded LUKS2 header/UUID. UUID mismatch logs a warning and
-   continues salvage; if the embedded header cannot be read and the
-   `.luks-header` backup exists, use the header backup.
-4. Open LUKS2 read-only via `cryptsetup open --readonly` (mapper
-   `backup-image-...` for mount or a unique `backup-image-<pid>-...` for
-   list/extract) and mount with `ro,nosuid,nodev` / list with
-   `unsquashfs -ll` / extract with `unsquashfs`.
+For `gpg` images, `mount`, `list`, and `extract` read and validate the key
+bundle before opening the image. `mount` and `list` skip the full-image
+size/SHA-256 check so they open quickly; problems are reported by LUKS2 open,
+mount, or SquashFS list errors. Run `backup-tools files verify` when full
+integrity verification is needed. `extract` checks image size and SHA-256
+against the key bundle; on a mismatch it logs warnings and continues in
+read-only salvage mode. A LUKS2 UUID mismatch also logs a warning and continues
+salvage; if the embedded header cannot be read and `.luks-header` exists, the
+header backup is used.
 
 The image is never modified. For a damaged image, copy it first (`cp -a` /
-`ddrescue`) before further recovery attempts. Mapper cleanup runs on
-success, failure, or interruption. `umount MOUNTPOINT` unmounts the filesystem,
-then closes the mapper derived from the mount point path (`backup-image-<hash>`).
-If the filesystem was unmounted manually, `files umount` still closes a
-leftover mapper if present.
+`ddrescue`) before further recovery attempts. LUKS2 mappings are cleaned up on
+success, failure, or interruption. `umount MOUNTPOINT` unmounts the filesystem
+and closes its LUKS2 mapping. If the filesystem was unmounted manually,
+`files umount` still closes a leftover mapping if present.
 
 For plain `*.squashfs.img`, `list`, `mount`, `extract`, and `umount` work
 without GPG/cryptsetup; mount uses `mount -t squashfs -o ro,nosuid,nodev`.
@@ -1090,15 +905,14 @@ backup-tools files verify /mnt/backup/2026.01/files
 backup-tools --dry-run files verify /mnt/backup/2026.01/files
 ```
 
-`backup-tools check` runs each module's `check` action and prints a summary; it
-exits 0 if all checks pass, 2 if any failed check returned 2, otherwise with
-the first failure code (signal exit codes take precedence). Module `check`
-actions are not available as direct module CLI actions; use
-`backup-tools check MODULE`, which checks one module even if it is not enabled.
-The `files` module's `check` action verifies required commands, include/exclude
+`backup-tools check` checks enabled modules and prints a summary; it exits 0
+if all checks pass, 2 if any failed check returned 2, otherwise with the first
+failure code (signal exit codes take precedence). Direct
+`backup-tools <module> check` calls and module help for `check` are rejected;
+use `backup-tools check MODULE`, which checks one module even if it is not
+enabled. `backup-tools check files` verifies required commands, include/exclude
 lists, encryption settings, recipient keys, and the optional `gpg_home`
-directory. The `incus` module's `check` action verifies `incus`, `tar`, and
-`zstd`.
+directory. `backup-tools check incus` verifies `incus`, `tar`, and `zstd`.
 
 `backup-tools files verify` validates existing backup data against
 `manifest.txt` (see [Verifying existing backups](#verifying-existing-backups));
