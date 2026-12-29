@@ -1762,7 +1762,7 @@ EOF
     RUN_INPUT="$PASSWORD" run_create "$out" --full
     rc=$?
     assert_status 0 "$rc" "orchestrated probe create succeeds"
-    assert_contains "$out" "probe: OK (probe created)" "create summary shows module result"
+    assert_contains "$out" "probe: OK - probe created" "create summary shows module result"
     assert_contains "$PROBE_LOG" '"args": []' "create action receives no positional arguments"
     assert_contains "$PROBE_LOG" '"full": true' "orchestrated create forwards --full"
     assert_contains "$PROBE_LOG" '"dry_run": false' "real run has dry_run false"
@@ -1972,6 +1972,8 @@ EOF
     PYTHONPATH="$SRC_DIR" python3 - <<'PY'
 from __future__ import annotations
 
+import contextlib
+import io
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -1988,7 +1990,8 @@ from backup_tools.api import (
     action,
     action_options,
 )
-from backup_tools.runner import invoke_module
+from backup_tools.formatting import format_bytes, format_duration, format_size
+from backup_tools.runner import invoke_module, print_create_summary
 
 
 class Base(BackupModule):
@@ -2267,6 +2270,38 @@ class Interrupted(BackupModule):
 
 out = invoke_module(Interrupted, "check", [], {}, ctx)
 assert out.exit_code == 130 and out.result.exit_code == 130
+
+assert format_bytes(0) == "0 bytes"
+assert format_bytes(512) == "512 bytes"
+assert format_bytes(1024) == "1.00 KiB"
+assert format_bytes(1536) == "1.50 KiB"
+assert format_bytes(47638024) == "45.4 MiB"
+assert format_bytes(141 * 1024 ** 2) == "141 MiB"
+assert format_bytes(6422195277) == "5.98 GiB"
+assert format_bytes(-5) == "0 bytes"
+assert format_size(512) == "512 bytes"
+assert format_size(47638024) == "45.4 MiB (47638024 bytes)"
+assert format_size(6422195277) == "5.98 GiB (6422195277 bytes)"
+assert format_duration(0) == "0s"
+assert format_duration(42.9) == "42s"
+assert format_duration(141) == "2m 21s"
+assert format_duration(602) == "10m 2s"
+assert format_duration(3605) == "1h 0m 5s"
+assert format_duration(-3) == "0s"
+
+summary_buffer = io.StringIO()
+with contextlib.redirect_stdout(summary_buffer):
+    print_create_summary(
+        [
+            ("files", ModuleResult(ok=True, summary="1 file, 45.4 MiB (47638024 bytes)")),
+            ("backup", ModuleResult(ok=True, skipped=True, summary="not installed")),
+        ],
+        141,
+    )
+summary_text = summary_buffer.getvalue()
+assert "Backup summary (2m 21s):" in summary_text
+assert "  files: OK - 1 file, 45.4 MiB (47638024 bytes)" in summary_text
+assert "  backup: SKIPPED (not installed)" in summary_text
 print("python-api-unit-ok")
 PY
     if [[ $? -eq 0 ]]; then
@@ -2410,6 +2445,7 @@ EOF
 
 test_files_create_gpg() {
     local out rc mnow files_dir D snar snar_sha_before manifest restore old_full new_full old_inc
+    local archive_size expected_summary
     local fulls incs f
     init_case t_files_gpg
     out="$T/out"
@@ -2460,6 +2496,17 @@ EOF
     assert_eq 0 "${#incs[@]}" "no incremental archive on first run"
     old_full="${fulls[0]:-}"
     assert_file_exists "$old_full" "full gpg archive file exists"
+    archive_size="$(stat -c '%s' -- "$old_full")"
+    expected_summary="$(PYTHONPATH="$SRC_DIR" python3 - "$archive_size" <<'PY'
+import sys
+from backup_tools.formatting import format_size
+print(format_size(int(sys.argv[1])))
+PY
+)"
+    assert_contains "$out" "files: OK - 1 file, $expected_summary" \
+        "create summary reports files archive size in human-readable form"
+    assert_not_contains "$out" "Backup summary: files archive created" \
+        "files create does not duplicate archive summary line"
     if [[ "$(basename -- "$old_full")" =~ ^backup_files_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}_full\.tar\.zst\.gpg$ ]]; then
         pass "full archive name has files naming and timestamp"
     else
@@ -6379,6 +6426,7 @@ EOF
 test_incus_success_and_cli() {
     local out rc mnow incus_dir f json sql
     local profiles_archive networks_archive database_archive
+    local incus_total_size expected_incus_summary
     init_case t_incus_success
     out="$T/out"
     mnow="$(date +%Y.%m)"
@@ -6402,7 +6450,7 @@ EOF
     assert_status 0 "$rc" "incus-only orchestrated backup succeeds"
     assert_file_missing "$incus_dir/help.md" "help.md is not copied to incus backup directory"
     assert_contains "$out" "Incus backup completed successfully" "incus backup logs success"
-    assert_contains "$out" "incus: OK (" "summary reports incus success"
+    assert_contains "$out" "incus: OK - " "summary reports incus success"
     assert_not_contains "$out" "files:" "incus-only backup does not run the files module"
     assert_not_contains "$out" "Using GPG key" "incus backup does not use GPG"
     assert_not_contains "$out" "Password for sudo" "incus-only backup does not ask for sudo password"
@@ -6424,6 +6472,15 @@ EOF
     profiles_archive="${profiles[0]:-}"
     networks_archive="${networks[0]:-}"
     database_archive="${databases[0]:-}"
+    incus_total_size="$(find "$incus_dir" -type f -printf '%s\n' | awk '{ sum += $1 } END { print sum + 0 }')"
+    expected_incus_summary="$(PYTHONPATH="$SRC_DIR" python3 - "$incus_total_size" <<'PY'
+import sys
+from backup_tools.formatting import format_size
+print(format_size(int(sys.argv[1])))
+PY
+)"
+    assert_contains "$out" "incus: OK - 5 files, $expected_incus_summary" \
+        "summary reports incus file count and size without paths"
 
     for f in "${containers[@]}"; do
         if [[ "$(basename -- "$f")" =~ ^ct-(one|two)_[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6}\.tar\.gz$ ]]; then
@@ -7305,6 +7362,38 @@ for match, (width, percent) in zip(matches, expected):
 PY
 }
 
+test_summary_formatting() {
+    assert_true "files summary size formatter matches Python formatting rules" \
+        python3 - "$SRC_DIR/modules/files/lib/common.sh" "$SRC_DIR" <<'PY'
+import subprocess
+import sys
+
+common_sh, src_dir = sys.argv[1:3]
+sys.path.insert(0, src_dir)
+from backup_tools.formatting import format_size
+
+values = [0, 512, 1024, 1536, 47638024, 104857600, 6422195277, 141 * 1024 ** 2]
+script = (
+    'export BACKUP_TOOLS_MODULE_DIR=test; source "$1"; shift; '
+    'for value in "$@"; do format_size "$value"; printf "\\n"; done'
+)
+proc = subprocess.run(
+    ["bash", "-c", script, "bash", common_sh, *[str(value) for value in values]],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    check=False,
+)
+if proc.returncode != 0:
+    raise SystemExit(f"bash formatter failed: {proc.stderr}")
+actual = proc.stdout.splitlines()
+expected = [format_size(value) for value in values]
+if actual != expected:
+    raise SystemExit(f"formatter mismatch: actual={actual!r} expected={expected!r}")
+PY
+}
+
 test_sigint_clears_progress_before_warn() {
     local out rc mnow files_dir D
     init_case t_sigint_progress_warn
@@ -7484,8 +7573,8 @@ EOF
     fi
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "orchestration: lock released after run"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: succeeded run leaves no residue"
-    assert_contains "$out" "alpha: OK (alpha ok)" "orchestration: summary reports alpha success"
-    assert_contains "$out" "beta: OK (beta ok)" "orchestration: summary reports beta success"
+    assert_contains "$out" "alpha: OK - alpha ok" "orchestration: summary reports alpha success"
+    assert_contains "$out" "beta: OK - beta ok" "orchestration: summary reports beta success"
     local alpha_summary_line beta_summary_line
     alpha_summary_line="$(grep -n 'alpha: OK' "$out" | head -1 | cut -d: -f1)"
     beta_summary_line="$(grep -n 'beta: OK' "$out" | head -1 | cut -d: -f1)"
@@ -7536,7 +7625,7 @@ EOF
     assert_status 1 "$rc" "orchestration: on_error=continue module failure exits 1"
     assert_eq 2 "$(wc -l < "$PROBE_ORDER")" "orchestration: continue runs module after failure"
     assert_contains "$out" "alpha: FAILED" "orchestration: continue summary reports failed module"
-    assert_contains "$out" "beta: OK (beta ok)" "orchestration: continue summary reports later success"
+    assert_contains "$out" "beta: OK - beta ok" "orchestration: continue summary reports later success"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "orchestration: failed continue run releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: failed continue run cleans staging"
 
@@ -8069,6 +8158,7 @@ test_signals_create_and_incus
 test_privileges_and_sudo
 test_terminal_logging_and_progress
 test_progress_bar_terminal_width
+test_summary_formatting
 test_sigint_clears_progress_before_warn
 test_multi_module_orchestration
 test_preflight_core_errors

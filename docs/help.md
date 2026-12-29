@@ -442,6 +442,22 @@ in overall exit 1, and `on_error` controls whether later modules still run.
 Signal interrupts during a module stop the run and propagate `129` (`SIGHUP`),
 `130` (`SIGINT`), or `143` (`SIGTERM`).
 
+Create runs finish with a `Backup summary` whose elapsed time uses compact
+hour/minute/second components (`42s`, `2m 21s`, `1h 0m 5s`; fractional seconds
+are truncated). Successful module lines have the form `module: OK - details`.
+Artifact names and paths remain in the per-archive module logs; the `files`
+and `incus` summaries report only aggregate counts and sizes. Sizes at or above
+1024 bytes use binary units (`KiB`, `MiB`, `GiB`) with exact bytes in
+parentheses and adaptive precision: two decimals below 10, one decimal from 10
+to 99, and no decimals from 100; smaller values are shown as plain `bytes`.
+For example:
+
+```text
+Backup summary (10m 2s):
+  files: OK - 1 file, 45.4 MiB (47638024 bytes)
+  incus: OK - 6 files, 5.98 GiB (6422195277 bytes)
+```
+
 Exit codes:
 
 - `0` — success;

@@ -87,6 +87,18 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
   method declares a `full` Boolean option. In `backup-tools create`, `--full`
   is forwarded only to modules that support it and is rejected if none does.
 
+Create runs end with `Backup summary (<duration>):`; `format_duration()`
+renders elapsed time as seconds, minutes, or hours (`42s`, `2m 21s`,
+`1h 0m 5s`). Each module result is one line: successful results use
+`module: OK - summary`, skipped results use `module: SKIPPED (reason)`, and
+failures use `module: FAILED (exit N) - summary`. The bundled `files` and
+`incus` modules format success summaries with `format_bytes()`/`format_size()`
+using binary `KiB`/`MiB`/`GiB` units at or above 1024 bytes, adaptive
+precision, and exact bytes in parentheses (plain `bytes` below 1024); their
+summaries contain aggregate counts and sizes because artifact paths are already
+logged per archive. The Bash `files` payload implements the same `format_size`
+helper in `common.sh`.
+
 ### Exit codes and signals
 
 - `0` — success;
@@ -120,6 +132,7 @@ The core package `src/backup_tools/` owns:
 - centralized sudo handling and password input (`privileges.py`);
 - in-process action invocation, signal translation, and orchestration
   (`runner.py`);
+- summary and duration formatting (`formatting.py`);
 - logging and error types (`log.py`, `errors.py`).
 
 Core modules do not contain backup-specific logic. The core does not know
@@ -550,8 +563,8 @@ validates its `[modules.files]` section and invokes the Bash entry point
 `src/modules/files/bin/files` with a private environment and response-file
 protocol. The Bash payload sources helpers from `src/modules/files/lib/`:
 
-- `common.sh` — shared helpers, configuration, logging, GPG/tar/zstd utilities,
-  and the shared manifest parser/writer;
+- `common.sh` — shared helpers, configuration, logging, formatting,
+  GPG/tar/zstd utilities, and the shared manifest parser/writer;
 - `check.sh` — dependency, list, GPG, and keyring checks;
 - `create.sh` — full/incremental monthly tar/zstd/GPG archives and manifest;
 - `repack.sh` — validation and SquashFS/LUKS2 repacking;

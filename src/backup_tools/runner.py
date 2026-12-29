@@ -13,6 +13,7 @@ from typing import Any
 
 from .api import BackupModule, ModuleContext, ModuleResult
 from .errors import ModuleConfigError, ModuleError, ModuleInterrupted, ModulePreconditionError, ModuleUsageError
+from .formatting import format_duration
 from .log import log_error, log_info, log_warn
 
 
@@ -125,13 +126,13 @@ def invoke_module(
 
 def print_create_summary(results: Sequence[tuple[str, ModuleResult]], elapsed: float) -> None:
 
-    log_info(f"Backup summary ({elapsed:.0f}s):")
+    log_info(f"Backup summary ({format_duration(elapsed)}):")
     for module_id, result in results:
         if result.ok and result.skipped:
             detail = f" ({result.summary})" if result.summary else ""
             log_info(f"  {module_id}: SKIPPED{detail}")
         elif result.ok:
-            detail = f" ({result.summary})" if result.summary else ""
+            detail = f" - {result.summary}" if result.summary else ""
             log_info(f"  {module_id}: OK{detail}")
         else:
             code = result.exit_code or 1

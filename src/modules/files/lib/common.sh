@@ -70,6 +70,50 @@ die_preflight() {
     exit 2
 }
 
+# Format an integer byte count as bytes or KiB/MiB/GiB with adaptive precision,
+# matching backup_tools.formatting.format_bytes() and format_size().
+format_bytes() {
+    local bytes="${1:-0}"
+    [[ "$bytes" =~ ^[0-9]+$ ]] || bytes=0
+    if ((bytes < 1024)); then
+        printf '%d bytes' "$bytes"
+        return 0
+    fi
+
+    local unit scale rounded
+    if ((bytes < 1048576)); then
+        unit="KiB"
+        scale=1024
+    elif ((bytes < 1073741824)); then
+        unit="MiB"
+        scale=1048576
+    else
+        unit="GiB"
+        scale=1073741824
+    fi
+
+    if ((bytes < scale * 10)); then
+        rounded=$(((bytes * 100 + scale / 2) / scale))
+        printf '%d.%02d %s' "$((rounded / 100))" "$((rounded % 100))" "$unit"
+    elif ((bytes < scale * 100)); then
+        rounded=$(((bytes * 10 + scale / 2) / scale))
+        printf '%d.%d %s' "$((rounded / 10))" "$((rounded % 10))" "$unit"
+    else
+        rounded=$(((bytes + scale / 2) / scale))
+        printf '%d %s' "$rounded" "$unit"
+    fi
+}
+
+format_size() {
+    local bytes="${1:-0}"
+    [[ "$bytes" =~ ^[0-9]+$ ]] || bytes=0
+    if ((bytes < 1024)); then
+        printf '%d bytes' "$bytes"
+        return 0
+    fi
+    printf '%s (%d bytes)' "$(format_bytes "$bytes")" "$bytes"
+}
+
 progress_enabled() {
     [[ "${BACKUP_PROGRESS:-1}" != "0" && "${BACKUP_TOOLS_NON_INTERACTIVE:-0}" != "1" && -t "$LOG_STDERR_FD" ]]
 }

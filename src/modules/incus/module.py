@@ -26,6 +26,7 @@ from backup_tools.api import (
     ModuleUsageError,
     action,
 )
+from backup_tools.formatting import format_size
 from backup_tools.log import log_error, log_info, log_warn
 
 ALLOWED_CONFIG_KEYS = {"zstd_level", "threads"}
@@ -598,7 +599,8 @@ class IncusModule(BackupModule):
             backup.cleanup()
 
         if return_code == 0:
-            summary = f"{backup.files_created} file(s), {backup.bytes_created} bytes -> {incus_dir}"
+            file_label = "file" if backup.files_created == 1 else "files"
+            summary = f"{backup.files_created} {file_label}, {format_size(backup.bytes_created)}"
             return ModuleResult(ok=True, summary=summary, artifacts=backup.artifacts)
         summary = f"{backup.failures} error(s); {backup.files_created} file(s) created"
         return ModuleResult(ok=False, summary=summary, artifacts=backup.artifacts, exit_code=1)

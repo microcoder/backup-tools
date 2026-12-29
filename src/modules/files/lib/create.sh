@@ -556,7 +556,6 @@ cmd_create() {
         log_error "Files backup failed"
         return 1
     fi
-    log_info "Backup summary: files archive created (${FILES_ARCHIVE_BYTES} bytes) -> ${FILES_ARCHIVE_PATH}"
-    write_response 1 0 "$(basename -- "$FILES_ARCHIVE_PATH") (${FILES_ARCHIVE_BYTES} bytes)" "$FILES_ARCHIVE_PATH"
+    write_response 1 0 "1 file, $(format_size "$FILES_ARCHIVE_BYTES")" "$FILES_ARCHIVE_PATH"
     return 0
 }

@@ -36,6 +36,8 @@ key bundle, or as a plain SquashFS image.
   `check` action invoked by `backup-tools check`, and a systemd service/timer
   for unattended operation.
 - Core asks for sudo once per privileged run; modules never prompt.
+- Create runs end with a compact `Backup summary` showing elapsed time and
+  human-readable binary archive sizes (`KiB`/`MiB`/`GiB`).
 
 ## Requirements
 
