@@ -2,7 +2,8 @@
 
 This document defines the coding conventions for `backup-tools`. It applies to
 all source files, tests, and embedded Python snippets. See
-[AGENTS.md](../AGENTS.md) for repository workflow and verification commands.
+[AGENTS.md](../AGENTS.md) for repository workflow, documentation
+synchronization, and verification commands.
 
 ## Python baseline
 
@@ -174,12 +175,6 @@ result = subprocess.run(
   [PEP 257](https://peps.python.org/pep-0257/). Use concise English docstrings.
 - Write source comments and docstrings in English. Explain *why*, not *what*,
   and keep comments up to date.
-- Keep user-facing documentation synchronized: `README.md` / `README.ru.md`,
-  `docs/help.md` / `docs/help.ru.md`, `docs/architecture.md` /
-  `docs/architecture.ru.md`, and this file's linked summaries.
-- `AGENTS.md` is an English, current-state quick-start for AI agents. It should
-  link to detailed docs rather than duplicate them, and it must not become a
-  changelog.
 
 ## Errors, subprocesses, and resources
 
@@ -199,7 +194,6 @@ result = subprocess.run(
   - do not include secrets in argv or logs.
 - Use `pathlib.Path` for filesystem paths in Python. Use `with` for file
   handles and clean up temporary files/directories reliably.
-- Never log or commit secrets, tokens, private keys, or personal configuration.
 
 ## Bash and shell scripts
 
@@ -216,11 +210,8 @@ result = subprocess.run(
 - Keep scripts free of ShellCheck errors, and run `bash -n` on changed scripts.
 - Prefer Python for new logic outside the existing Bash `files` payload.
 
-## Workflow and commits
+## Commit messages
 
 - Use plain English imperative commit messages, for example `Add ...` or
   `Fix ...`. Do not use prefixes such as `feat:` / `fix:` (Conventional
   Commits) unless the project explicitly adopts them.
-- After every local commit, remind the user to push from the host machine.
-- Update tests and documentation with code changes. Run the verification
-  commands listed in [AGENTS.md](../AGENTS.md) before committing.
