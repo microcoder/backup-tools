@@ -61,10 +61,8 @@ Core commands:
 - `help [MODULE [ACTION]]` — show core, module, or action help;
 - `version` — show the core version.
 
-`doctor` is a hidden deprecated alias for `check` that emits a warning to
-stderr. Reserved command/module names are `create`, `modules`, `check`,
-`doctor`, `help`, and `version`. Module identifiers and action names match
-`[a-z][a-z0-9-]*`.
+Reserved command/module names are `create`, `modules`, `check`, `help`, and
+`version`. Module identifiers and action names match `[a-z][a-z0-9-]*`.
 
 ### Module invocation
 
@@ -108,7 +106,7 @@ helper in `common.sh`.
   module work starts; direct module calls also propagate
   `ModuleUsageError`, `ModuleConfigError`, and `ModulePreconditionError` as
   `2`;
-- `check` (and the deprecated `doctor` alias) returns `0` when all checks pass;
+- `check` returns `0` when all checks pass;
   if any check fails it returns `2` when a check returned `2`, otherwise the
   first failure code;
 - signals map to `128 + signal`: `SIGHUP` → `129`, `SIGINT` → `130`,
@@ -320,8 +318,7 @@ There are three main modes:
    non-signal module failure makes the overall command exit `1`.
 3. **`check`** — loads configuration, resolves enabled modules or the named
    module, and invokes the `check` action without sudo or lock. Missing
-   `check` actions are reported as failures. `doctor` is a hidden deprecated
-   alias for `check` that emits a warning to stderr. The module `check` action
+   `check` actions are reported as failures. The module `check` action
    remains part of the plugin API and is invoked only through this core
    command; direct CLI invocation and module CLI help for `check` are
    rejected, and `modules info` omits it from listed direct actions. `modules`

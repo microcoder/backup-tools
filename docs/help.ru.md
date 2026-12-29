@@ -387,11 +387,10 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 | `backup-tools help [MODULE [ACTION]]` | Справка по ядру, модулю или действию |
 | `backup-tools version`, `--version`, `-v` | Версия ядра (`0.10.0`) |
 
-`backup-tools doctor` — скрытый устаревший алиас `backup-tools check`; он
-выводит предупреждение в stderr. Действия `check` модулей вызываются только
-через команду ядра `backup-tools check [MODULE]`: прямой вызов и справка по
-`check` как действию модуля отклоняются, а справка модулей и `modules info` не
-показывают `check` среди перечисленных действий.
+Действия `check` модулей вызываются только через команду ядра
+`backup-tools check [MODULE]`: прямой вызов и справка по `check` как действию
+модуля отклоняются, а справка модулей и `modules info` не показывают `check`
+среди перечисленных действий.
 
 Команды модулей:
 
@@ -513,9 +512,8 @@ modules/
 метода с заменой `_` на `-` (можно задать явно: `@action("name")`).
 `@action(privileged=True, lock=True)` задаёт политику действия, а `actions`,
 `privileged_actions` и `lock_actions` вычисляются автоматически. Идентификатор
-модуля соответствует `[a-z][a-z0-9-]*`; `create`, `modules`, `check`, `doctor`,
-`help` и `version` зарезервированы (`doctor` остаётся зарезервированным, пока
-существует устаревший алиас).
+модуля соответствует `[a-z][a-z0-9-]*`; `create`, `modules`, `check`, `help` и
+`version` зарезервированы.
 
 Метод действия имеет вид `(self, args, *, option: type = default)`. `args`
 получает позиционные аргументы; keyword-only параметры — опции действия типов
@@ -1121,8 +1119,7 @@ backup-tools --dry-run files verify /mnt/backup/2026.01/files
 включён. Действие `check` модуля `files` проверяет необходимые команды, списки
 include/exclude, настройки шифрования, ключи получателей и необязательный
 каталог `gpg_home`. Действие `check` модуля `incus` проверяет `incus`, `tar` и
-`zstd`. `backup-tools doctor` — скрытый устаревший алиас `backup-tools check`,
-выводящий предупреждение в stderr.
+`zstd`.
 
 `backup-tools files verify` проверяет существующие данные резервных копий по
 `manifest.txt` (см.

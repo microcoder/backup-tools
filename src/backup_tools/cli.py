@@ -167,11 +167,6 @@ def _print_usage(text: str) -> int:
     return 0
 
 
-def _warn_doctor_deprecated() -> None:
-
-    log_warn("Command 'doctor' is deprecated; use 'check' instead")
-
-
 def _direct_actions(module_cls: type[BackupModule]) -> tuple[str, ...]:
 
     return tuple(name for name in module_cls.actions if name != "check")
@@ -596,9 +591,7 @@ def _cmd_help(args: list[str], registry: ModuleRegistry) -> int:
         return _print_usage(create_help())
     if target == "modules":
         return _print_usage(modules_help())
-    if target in ("check", "doctor"):
-        if target == "doctor":
-            _warn_doctor_deprecated()
+    if target == "check":
         return _print_usage(check_help())
     if target == "version":
         print(f"backup-tools {__version__}")
@@ -676,9 +669,7 @@ def _main(argv: list[str]) -> int:
         return _cmd_help(rest, registry)
     if command == "modules":
         return _cmd_modules(rest, explicit_config)
-    if command in ("check", "doctor"):
-        if command == "doctor":
-            _warn_doctor_deprecated()
+    if command == "check":
         if _has_help_flag(rest):
             return _print_usage(check_help())
         config = _require_config(explicit_config)

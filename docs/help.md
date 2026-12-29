@@ -385,11 +385,9 @@ Core commands (built into the core, not modules):
 | `backup-tools help [MODULE [ACTION]]` | Show core, module, or action help |
 | `backup-tools version`, `--version`, `-v` | Show the core version (`0.10.0`) |
 
-`backup-tools doctor` is a hidden deprecated alias for `backup-tools check`; it
-prints a warning to stderr. Module `check` actions are invoked only through
-the core command `backup-tools check [MODULE]`: direct module invocation and
-help for `check` are rejected, and module help/`modules info` omit it from
-listed actions.
+Module `check` actions are invoked only through the core command
+`backup-tools check [MODULE]`: direct module invocation and help for `check`
+are rejected, and module help/`modules info` omit it from listed actions.
 
 Module commands:
 
@@ -511,8 +509,7 @@ with `_` replaced by `-` (an explicit name is possible with
 `@action("name")`). `@action(privileged=True, lock=True)` sets per-action
 policy, and `actions`, `privileged_actions`, and `lock_actions` are computed
 automatically. Module IDs match `[a-z][a-z0-9-]*`; `create`, `modules`,
-`check`, `doctor`, `help`, and `version` are reserved (`doctor` remains
-reserved while the deprecated alias exists).
+`check`, `help`, and `version` are reserved.
 
 An action method has the shape `(self, args, *, option: type = default)`.
 `args` receives positional arguments; keyword-only parameters are action
@@ -1101,8 +1098,7 @@ actions are not available as direct module CLI actions; use
 The `files` module's `check` action verifies required commands, include/exclude
 lists, encryption settings, recipient keys, and the optional `gpg_home`
 directory. The `incus` module's `check` action verifies `incus`, `tar`, and
-`zstd`. `backup-tools doctor` is a hidden deprecated alias for
-`backup-tools check` and prints a warning to stderr.
+`zstd`.
 
 `backup-tools files verify` validates existing backup data against
 `manifest.txt` (see [Verifying existing backups](#verifying-existing-backups));

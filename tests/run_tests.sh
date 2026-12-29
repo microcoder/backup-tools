@@ -1090,7 +1090,7 @@ test_core_cli_help_config() {
     assert_contains "$out" "--non-interactive" "core help documents global non-interactive"
     assert_contains "$out" "modules [info MODULE]" "core help documents modules"
     assert_contains "$out" "check [MODULE]" "core help documents check"
-    assert_not_contains "$out" "doctor" "core help hides deprecated doctor alias"
+    assert_not_contains "$out" "doctor" "core help has no removed doctor alias"
     assert_contains "$out" "/etc/backup-tools/backup.toml" \
         "core help documents installed config path"
     assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
@@ -1152,21 +1152,16 @@ test_core_cli_help_config() {
     assert_status 0 "$rc" "check --help exits 0"
     assert_true "check --help matches help check" cmp -s "$T/check-help" "$out"
 
-    "$CLI" help doctor >"$out" 2>"$T/doctor-err"
+    "$CLI" help doctor >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "help doctor exits 0"
-    assert_contains "$out" "Usage: backup-tools check [MODULE]" "help doctor shows check usage"
-    assert_not_contains "$out" "Usage: backup-tools doctor" "help doctor hides doctor usage"
-    assert_contains "$T/doctor-err" "Command 'doctor' is deprecated; use 'check' instead" \
-        "help doctor warns on stderr"
+    assert_status 2 "$rc" "help doctor is rejected"
+    assert_contains "$out" "Unknown command: doctor" "help doctor reports unknown command"
 
-    "$CLI" doctor --help >"$out" 2>"$T/doctor-err"
+    "$CLI" doctor --help >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "doctor --help exits 0"
-    assert_contains "$out" "Usage: backup-tools check [MODULE]" "doctor --help shows check usage"
-    assert_not_contains "$out" "Usage: backup-tools doctor" "doctor --help hides doctor usage"
-    assert_contains "$T/doctor-err" "Command 'doctor' is deprecated; use 'check' instead" \
-        "doctor --help warns on stderr"
+    assert_status 2 "$rc" "doctor --help is rejected"
+    assert_contains "$out" "Unknown command: doctor" "doctor --help reports unknown command"
+    assert_not_contains "$out" "deprecated" "doctor command no longer emits deprecation warning"
 
     "$CLI" help files >"$out" 2>&1
     rc=$?
@@ -1428,16 +1423,12 @@ test_core_cli_help_config() {
     assert_contains "$out" "Files module check passed" "check shows files check output"
     assert_contains "$out" "Check summary:" "check prints summary heading"
 
-    # doctor remains a hidden deprecated alias for check
-    RUN_INPUT=""
-    printf '%s\n' "$RUN_INPUT" | "$CLI" doctor files >"$out" 2>"$T/doctor-err"
+    # The removed doctor alias is rejected instead of running check.
+    "$CLI" doctor files >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "doctor files alias succeeds"
-    assert_contains "$out" "files: OK" "doctor alias reports files OK"
-    assert_contains "$out" "Check summary:" "doctor alias uses check summary"
-    assert_not_contains "$out" "deprecated" "doctor alias warning is not on stdout"
-    assert_contains "$T/doctor-err" "Command 'doctor' is deprecated; use 'check' instead" \
-        "doctor alias warns on stderr"
+    assert_status 2 "$rc" "doctor command is rejected"
+    assert_contains "$out" "Unknown command: doctor" "doctor command reports unknown command"
+    assert_not_contains "$out" "Check summary:" "doctor command does not run check"
 
     "$CLI" check files extra >"$out" 2>&1
     rc=$?
@@ -1495,7 +1486,7 @@ test_core_cli_help_config() {
     assert_status 2 "$rc" "duplicate module exits 2"
     assert_contains "$out" "Duplicate module" "duplicate module error is reported"
     local reserved_name
-    for reserved_name in check doctor; do
+    for reserved_name in create modules check help version; do
         printf '%s\n' '[general]' 'backup_dir = "/tmp/x"' \
             "modules = [\"$reserved_name\"]" > "$conf"
         RUN_INPUT=""
@@ -1863,7 +1854,7 @@ PY
 from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class Reserved(BackupModule):
-    id = "doctor"
+    id = "help"
     version = "0.10.0"
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
@@ -1873,6 +1864,16 @@ from collections.abc import Sequence
 from backup_tools.api import BackupModule, ModuleResult, action
 class ReservedCheck(BackupModule):
     id = "check"
+    version = "0.10.0"
+    @action()
+    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
+PY
+    mkdir -p "$badroot/doctor_ok"
+    cat > "$badroot/doctor_ok/module.py" <<'PY'
+from collections.abc import Sequence
+from backup_tools.api import BackupModule, ModuleResult, action
+class DoctorModule(BackupModule):
+    id = "doctor"
     version = "0.10.0"
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
@@ -1921,6 +1922,9 @@ PY
     assert_contains "$out" "unsupported module API version 2" "bad API version is reported"
     assert_contains "$out" "reserved" "reserved module id is reported"
     assert_contains "$out" "module id 'check' is reserved" "reserved check module id is reported"
+    assert_not_contains "$out" "module id 'doctor' is reserved" \
+        "removed doctor alias no longer reserves module id"
+    assert_contains "$out" $'\n  doctor ' "doctor module id is accepted"
     assert_contains "$out" "at least one @action" "module without actions is reported"
     assert_contains "$out" "must not accept **kwargs" "**kwargs in action is reported"
     assert_contains "$out" "duplicate module id" "duplicate module id is reported"

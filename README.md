@@ -197,9 +197,8 @@ reuses an inode while files keep old mtimes can be missed in either mode, and
 changes. See [docs/help.md](docs/help.md#files-backup).
 
 Unknown sections or keys are rejected. `create`, `modules`, `check`, `help`,
-and `version` are core commands, not ordinary modules; `create`, `modules`,
-`check`, `doctor`, `help`, and `version` are reserved names. `doctor` is a
-hidden deprecated alias for `check` and prints a warning.
+and `version` are core commands, not ordinary modules, and are reserved module
+names.
 
 ## Usage
 
@@ -279,8 +278,7 @@ declares a `full` option (`files`) and is rejected if no enabled module
 supports it. If `incus` is installed but not enabled, it can be run explicitly
 with `backup-tools incus create`. Module `check` actions are invoked only
 through the core command `backup-tools check [MODULE]`; direct module CLI calls
-such as `files check` are rejected. `backup-tools doctor` remains a hidden
-deprecated alias for `backup-tools check` and prints a warning to stderr.
+such as `files check` are rejected.
 
 Exit codes:
 
