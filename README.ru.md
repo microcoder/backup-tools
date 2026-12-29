@@ -110,7 +110,7 @@ src/backup.toml              конфигурация для запуска из
 src/backup_tools/            Python-ядро
 src/modules/files/           модуль files (module.py + Bash payload)
 src/modules/incus/           модуль incus (module.py)
-docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
+docs/                        help (EN/RU), developer guide (EN/RU), coding-style.md
 tests/run_tests.sh           набор интеграционных тестов
 packaging/arch/              PKGBUILD для Arch Linux
 packaging/systemd/           backup-tools.service, backup-tools.timer
@@ -142,8 +142,7 @@ cd src
 файла. Для локальной разработки укажите `BACKUP_TOOLS_MODULES_DIR` на корень с
 такой же раскладкой `<каталог-модуля>/module.py` и запустите
 `./backup-tools modules`. Подробности API и алгоритма обнаружения см. в
-[docs/help.ru.md](docs/help.ru.md) и
-[docs/architecture.ru.md](docs/architecture.ru.md).
+[docs/developer-guide.ru.md](docs/developer-guide.ru.md).
 
 ## Конфигурация
 
@@ -407,8 +406,8 @@ journalctl -u backup-tools.service
 
 - [English help](docs/help.md)
 - [Русская справка](docs/help.ru.md)
-- [Architecture (English)](docs/architecture.md)
-- [Архитектура (русский)](docs/architecture.ru.md)
+- [Developer guide (English)](docs/developer-guide.md)
+- [Руководство разработчика (русский)](docs/developer-guide.ru.md)
 - [Стиль кода (English)](docs/coding-style.md)
 
 Та же справка устанавливается в `/usr/share/doc/backup-tools/`.

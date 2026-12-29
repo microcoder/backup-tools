@@ -8126,7 +8126,10 @@ PY
         done
     done
 
-    for doc in "$REPO_DIR/docs/architecture.md" "$REPO_DIR/docs/architecture.ru.md"; do
+    assert_file_missing "$DOCS_DIR/architecture.md" "old architecture doc renamed"
+    assert_file_missing "$DOCS_DIR/architecture.ru.md" "old architecture doc renamed (RU)"
+
+    for doc in "$REPO_DIR/docs/developer-guide.md" "$REPO_DIR/docs/developer-guide.ru.md"; do
         label="${doc#"$REPO_DIR"/}"
         assert_file_exists "$doc" "$label exists"
         for pattern in 'DirectoryModuleProvider' 'BuiltinModuleProvider' \

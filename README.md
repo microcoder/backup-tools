@@ -106,7 +106,7 @@ src/backup.toml              source-tree configuration
 src/backup_tools/            Python core package
 src/modules/files/           files module (module.py + Bash payload)
 src/modules/incus/           incus module (module.py)
-docs/                        help (EN/RU), architecture (EN/RU), coding-style.md
+docs/                        help (EN/RU), developer guide (EN/RU), coding-style.md
 tests/run_tests.sh           integration test suite
 packaging/arch/              Arch PKGBUILD
 packaging/systemd/           backup-tools.service, backup-tools.timer
@@ -137,9 +137,8 @@ bundled modules root dynamically; it keeps no list of module names or filenames.
 The module ID comes from `BackupModule.id`, not from the directory or file name.
 For local development, set `BACKUP_TOOLS_MODULES_DIR` to a root with the same
 `<module-dir>/module.py` layout and run `./backup-tools modules`. See
-[docs/help.md](docs/help.md#module-layout-and-discovery) and
-[docs/architecture.md](docs/architecture.md#33-registry-and-module-loading) for
-the API contract and discovery algorithm.
+[docs/developer-guide.md](docs/developer-guide.md#33-registry-and-module-loading)
+for the API contract and discovery algorithm.
 
 ## Configuration
 
@@ -393,8 +392,8 @@ Automatic `NOPASSWD` sudoers configuration is never performed.
 
 - [English help](docs/help.md)
 - [Русская справка](docs/help.ru.md)
-- [Architecture (English)](docs/architecture.md)
-- [Архитектура (русский)](docs/architecture.ru.md)
+- [Developer guide (English)](docs/developer-guide.md)
+- [Руководство разработчика (русский)](docs/developer-guide.ru.md)
 - [Coding style (English)](docs/coding-style.md)
 
 The same help files are installed under `/usr/share/doc/backup-tools/`.

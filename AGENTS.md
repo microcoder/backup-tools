@@ -7,15 +7,17 @@ detailed documentation instead of duplicating it.
 
 Read the relevant documentation before changing behavior:
 
-- [README.md](README.md) / [README.ru.md](README.ru.md) — overview,
-  installation, configuration, CLI usage, and tests.
-- [docs/architecture.md](docs/architecture.md) /
-  [docs/architecture.ru.md](docs/architecture.ru.md) — architecture,
-  core/plugin API, configuration, privileges, encryption, packaging, testing.
-- [docs/help.md](docs/help.md) / [docs/help.ru.md](docs/help.ru.md) — CLI,
-  operational behavior, and recovery documentation.
-- [docs/coding-style.md](docs/coding-style.md) — coding conventions, PEP
-  references, formatting rules, and commit-message style.
+- [README.md](README.md) / [README.ru.md](README.ru.md) — project landing page:
+  overview, installation, configuration, CLI usage, and tests.
+- [docs/help.md](docs/help.md) / [docs/help.ru.md](docs/help.ru.md) —
+  user-facing help: CLI, configuration, operational behavior, warnings, and
+  recovery documentation.
+- [docs/developer-guide.md](docs/developer-guide.md) /
+  [docs/developer-guide.ru.md](docs/developer-guide.ru.md) — developer
+  reference: architecture, core/plugin API, internals, configuration,
+  privileges, encryption, packaging, and testing.
+- [docs/coding-style.md](docs/coding-style.md) — code and commit-message
+  conventions, PEP references, and formatting rules.
 
 ## Repository map
 
@@ -27,7 +29,7 @@ Read the relevant documentation before changing behavior:
 | `src/modules/incus/` | `incus` module implemented in Python. |
 | `src/backup.toml` | Generic source-tree config; no personal paths or lists. |
 | `tests/run_tests.sh` | Integration and Python API test suite (Bash). |
-| `docs/` | Human docs: architecture and help (EN/RU), coding style (EN). |
+| `docs/` | Human docs: user help (EN/RU), developer guide (EN/RU), coding style (EN). |
 | `packaging/arch/PKGBUILD` | Arch package recipe. |
 | `packaging/systemd/` | systemd service and timer units. |
 | `.github/workflows/ci.yml` | CI workflow. |
@@ -89,7 +91,8 @@ cd packaging/arch
 makepkg -f
 ```
 
-Release checksum and CI asset publishing details: see README and architecture.
+Release checksum and CI asset publishing details: see README and developer
+guide.
 
 ## Working rules
 
@@ -103,6 +106,34 @@ Release checksum and CI asset publishing details: see README and architecture.
   request—including documentation and style-only changes. Reference the
   implementing commit(s) and documentation in the issue and close it as
   completed when done.
+
+### Documentation boundaries
+
+- `docs/help.md` / `docs/help.ru.md` are the complete user-facing help:
+  purpose, installation, configuration, CLI, workflows, limitations,
+  observable behavior, output, exit codes, warnings, and recovery procedures.
+  Keep developer-only material out of them: core/plugin APIs, module
+  contracts, class/function/field names, source layout, internal pipelines,
+  helper commands, internal formats, and implementation rationale. Include
+  only technical details users need to run, diagnose, or recover backups.
+- `docs/developer-guide.md` / `docs/developer-guide.ru.md` are the developer
+  reference: architecture, public module API, registries/lifecycle/errors,
+  internal data formats and validation, implementation pipelines, internal
+  commands/options, packaging, CI, and testing. User-visible behavior may be
+  included when needed to explain an implementation detail.
+- `docs/coding-style.md` contains code and commit-message conventions only;
+  agent workflow, git rules, and verification commands stay in `AGENTS.md`.
+- `README.md` / `README.ru.md` are the project landing page: overview,
+  installation, configuration/usage summary, documentation links, and brief
+  local-development pointers. Do not expand them into copies of the full help
+  or developer guide.
+- Put each fact in the document for its primary audience and cross-link
+  instead of duplicating prose. When both audiences need a behavior, keep the
+  user-visible contract in `help*.md` and the implementation details in
+  `developer-guide*.md`.
+- Keep English and Russian counterparts aligned within each documentation type.
+- When documentation boundaries or required doc patterns change, update the
+  documentation assertions in `tests/run_tests.sh`.
 
 ### Git and environment
 
@@ -120,7 +151,7 @@ Release checksum and CI asset publishing details: see README and architecture.
   Review `git status` and the staged diff before committing.
 - Keep docs synchronized with behavior: update affected files among
   `README.md`/`README.ru.md`, `docs/help.md`/`docs/help.ru.md`,
-  `docs/architecture.md`/`docs/architecture.ru.md`, and
+  `docs/developer-guide.md`/`docs/developer-guide.ru.md`, and
   `docs/coding-style.md`. Keep this file concise and current-state only; update
   its links/workflow when they change.
 
@@ -134,6 +165,6 @@ Release checksum and CI asset publishing details: see README and architecture.
   `src/backup_tools/__init__.py`, both module classes, `packaging/arch/PKGBUILD`
   (including the tag archive SHA-256 after the tag exists),
   `tests/run_tests.sh` (`PROJECT_VERSION` and test fixtures), README/help docs,
-  and architecture references.
+  and developer-guide references.
 - Keep both CLI option forms working (`--key=value` preferred in help/docs,
   `--key value` accepted) and exercise both in tests when relevant.

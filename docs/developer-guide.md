@@ -1,11 +1,11 @@
-# backup-tools 0.10 architecture
+# backup-tools 0.10 developer guide
 
-**English** | [Русский](architecture.ru.md)
+**English** | [Русский](developer-guide.ru.md)
 
-This document describes the current architecture of `backup-tools` 0.10. For
-CLI usage, encryption workflows, and recovery procedures see
-[help.md](help.md). For coding conventions see
-[coding-style.md](coding-style.md).
+This developer guide describes the architecture, module API, internals,
+packaging, and testing of `backup-tools` 0.10. For CLI usage, encryption
+workflows, and recovery procedures see [help.md](help.md). For coding
+conventions see [coding-style.md](coding-style.md).
 
 ## 1. Overview
 
@@ -1027,7 +1027,7 @@ src/backup_tools/            Python core package (backup_tools)
 src/modules/files/           module.py (FilesModule) + Bash payload
                              (bin/files, lib/*.sh)
 src/modules/incus/           module.py (IncusModule, Python)
-docs/                        help, architecture, coding style
+docs/                        help, developer guide, coding style
 tests/run_tests.sh           integration and Python API test suite
 packaging/arch/PKGBUILD      Arch package recipe
 packaging/systemd/           backup-tools.service, backup-tools.timer
