@@ -96,29 +96,33 @@ clear_progress_line() {
 
 progress_bar_render() {
     local label="$1" percent="$2"
-    local width bar_width filled empty fill_chars empty_chars use_color
+    local width bar_width filled empty fill_chars empty_chars percent_text use_color
     progress_enabled || return 0
     [[ "$percent" =~ ^[0-9]+$ ]] || percent=0
     (( percent < 0 )) && percent=0
     (( percent > 100 )) && percent=100
 
     width="$(terminal_columns)"
-    bar_width=$((width - ${#label} - 12))
+    printf -v percent_text '%d%%' "$percent"
+    # ": [" + "] " + percentage + 3-column right margin = 8 + ${#percent_text}.
+    bar_width=$((width - ${#label} - ${#percent_text} - 8))
     (( bar_width < 8 )) && bar_width=8
     filled=$((percent * bar_width / 100))
+    # Block glyphs avoid programming-font ligatures (for example JetBrains Mono
+    # "##" and "--") that break cell alignment in some terminals.
     printf -v fill_chars '%*s' "$filled" ''
-    fill_chars="${fill_chars// /#}"
+    fill_chars="${fill_chars// /█}"
     printf -v empty_chars '%*s' "$((bar_width - filled))" ''
-    empty_chars="${empty_chars// /-}"
+    empty_chars="${empty_chars// /░}"
 
     use_color=0
     [[ -z "${NO_COLOR:-}" ]] && use_color=1
     if ((use_color)); then
-        printf '\r\033[2K\033[36m%s:\033[0m [%s%s] %d%%' \
-            "$label" "$fill_chars" "$empty_chars" "$percent" >&"$LOG_STDERR_FD"
+        printf '\r\033[2K\033[36m%s:\033[0m [%s%s] %s' \
+            "$label" "$fill_chars" "$empty_chars" "$percent_text" >&"$LOG_STDERR_FD"
     else
-        printf '\r\033[2K%s: [%s%s] %d%%' \
-            "$label" "$fill_chars" "$empty_chars" "$percent" >&"$LOG_STDERR_FD"
+        printf '\r\033[2K%s: [%s%s] %s' \
+            "$label" "$fill_chars" "$empty_chars" "$percent_text" >&"$LOG_STDERR_FD"
     fi
 }
 

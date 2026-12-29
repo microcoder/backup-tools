@@ -4436,9 +4436,9 @@ EOF
     assert_not_contains "$pty_out" "Extracting:" \
         "terminal: plain repack no longer shows per-file extraction progress"
     assert_true "terminal: plain repack shows full archive extraction progress bar" \
-        grep -aqE 'Extracting full:.*\[[#-]+\] [0-9]+%' "$pty_out"
+        grep -aqE 'Extracting full:.*\[(█|░)+\] [0-9]+%' "$pty_out"
     assert_true "terminal: plain repack shows incremental archive extraction progress bar" \
-        grep -aqE 'Extracting inc:.*\[[#-]+\] [0-9]+%' "$pty_out"
+        grep -aqE 'Extracting inc:.*\[(█|░)+\] [0-9]+%' "$pty_out"
     assert_no_residue "$TEST_BACKUP_DIR" "terminal: PTY plain repack leaves no residue"
     assert_file_exists "$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.squashfs.img' -print -quit)" \
         "terminal: PTY plain repack creates plain SquashFS image"
@@ -7123,9 +7123,9 @@ EOF
     assert_not_contains "$out" "Extracting:" \
         "terminal: interactive repack no longer shows per-file extraction progress"
     assert_true "terminal: interactive repack shows full archive extraction progress bar" \
-        grep -aqE 'Extracting full:.*\[[#-]+\] [0-9]+%' "$out"
+        grep -aqE 'Extracting full:.*\[(█|░)+\] [0-9]+%' "$out"
     assert_true "terminal: interactive repack shows incremental archive extraction progress bar" \
-        grep -aqE 'Extracting inc:.*\[[#-]+\] [0-9]+%' "$out"
+        grep -aqE 'Extracting inc:.*\[(█|░)+\] [0-9]+%' "$out"
     assert_contains "$out" "Building SquashFS filesystem for: backup_files_" \
         "terminal: interactive repack logs SquashFS build stage"
     assert_contains "$out" "Creating LUKS2 container for: ${files_dir}/backup_files_" \
@@ -7133,9 +7133,9 @@ EOF
     assert_contains "$out" "Writing SquashFS into LUKS2 container..." \
         "terminal: interactive repack logs LUKS2 write stage"
     assert_true "terminal: interactive repack shows SquashFS progress bar" \
-        grep -aqE 'Building SquashFS filesystem:.*\[[#-]+\] [0-9]+%' "$out"
+        grep -aqE 'Building SquashFS filesystem:.*\[(█|░)+\] [0-9]+%' "$out"
     assert_true "terminal: interactive repack shows LUKS2 write progress bar" \
-        grep -aqE 'Writing SquashFS into LUKS2 container:.*\[[#-]+\] [0-9]+%' "$out"
+        grep -aqE 'Writing SquashFS into LUKS2 container:.*\[(█|░)+\] [0-9]+%' "$out"
     assert_true "terminal: repack progress bars span the terminal width with a right margin" \
         python3 - "$out" 120 <<'PY'
 import re
@@ -7149,7 +7149,7 @@ for line in re.split(r"[\r\n]", plain):
     line = line.replace("\x1b[2K", "")
     match = re.search(
         r"((?:Extracting (?:full|inc)|Building SquashFS filesystem|"
-        r"Writing SquashFS into LUKS2 container): \[[#-]+\] [0-9]+%)",
+        r"Writing SquashFS into LUKS2 container): \[[█░]+\] [0-9]+%)",
         line,
     )
     if match:
@@ -7203,10 +7203,10 @@ PY
 }
 
 test_progress_bar_terminal_width() {
-    # Render at 100 columns, resize the PTY to 60, render again without
-    # restarting progress; each bar leaves a 3-column right margin and tracks
-    # terminal resizes.
-    assert_true "progress bars stretch to terminal width with a right margin and track resizes" \
+    # Render one-, two-, and three-digit percentages at 100 columns, resize the
+    # PTY to 60, render again without restarting progress; each bar fills the
+    # remaining width with a 3-column right margin and tracks terminal resizes.
+    assert_true "progress bars align to terminal width and right margin for all percentages" \
         python3 - "$SRC_DIR/modules/files/lib/common.sh" <<'PY'
 import fcntl
 import os
@@ -7220,16 +7220,24 @@ import termios
 import time
 
 common_sh = sys.argv[1]
+before = [0, 5, 9, 14, 99, 100]
+after = [5, 14, 100]
+
+def render_cmds(percents):
+    return "".join(
+        f'progress_bar_render "Resize" {percent}; printf "\\n" >&"$LOG_STDERR_FD"; '
+        for percent in percents
+    )
+
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
 script = (
     'export BACKUP_TOOLS_MODULE_DIR=test NO_COLOR=1; '
     'source "$1"; '
-    'progress_bar_render "Resize" 100; '
-    'printf "ready\\n" >&"$LOG_STDERR_FD"; '
+    + render_cmds(before)
+    + 'printf "ready\\n" >&"$LOG_STDERR_FD"; '
     'read -r _; '
-    'progress_bar_render "Resize" 100; '
-    'printf "\\n" >&"$LOG_STDERR_FD"'
+    + render_cmds(after)
 )
 proc = subprocess.Popen(
     ["bash", "-c", script, "bash", common_sh],
@@ -7269,12 +7277,31 @@ except subprocess.TimeoutExpired:
 os.close(master)
 os.close(slave)
 plain = re.sub(r"\x1b\[[0-9;]*m", "", buf.decode("utf-8", "replace"))
-bars = re.findall(r"Resize: \[([#-]+)\] 100%", plain)
-if len(bars) != 2:
-    raise SystemExit(f"expected two rendered bars, got {len(bars)}")
-lengths = [len("Resize") + 9 + len(bar) for bar in bars]
-if lengths != [97, 57]:
-    raise SystemExit(f"expected bar widths [97, 57], got {lengths}")
+matches = list(re.finditer(r"Resize: \[([█░]+)\] ([0-9]+)%", plain))
+expected = [
+    (width, percent)
+    for width, percents in ((100, before), (60, after))
+    for percent in percents
+]
+if len(matches) != len(expected):
+    raise SystemExit(f"expected {len(expected)} rendered bars, got {len(matches)}")
+for match, (width, percent) in zip(matches, expected):
+    if int(match.group(2)) != percent:
+        raise SystemExit(f"expected {percent}%, got {match.group(2)}%")
+    line = match.group(0)
+    if len(line) != width - 3:
+        raise SystemExit(
+            f"{percent}% at width {width}: expected {width - 3} visible columns, got {len(line)}"
+        )
+    bar = match.group(1)
+    percent_text = f"{percent}%"
+    bar_width = width - len("Resize") - len(percent_text) - 8
+    filled = percent * bar_width // 100
+    expected_bar = "█" * filled + "░" * (bar_width - filled)
+    if bar != expected_bar:
+        raise SystemExit(
+            f"{percent}% at width {width}: expected bar {expected_bar!r}, got {bar!r}"
+        )
 PY
 }
 
@@ -7313,7 +7340,7 @@ EOF
     rm -f -- "$T/bin/dd"
     assert_status 130 "$rc" "SIGINT during interactive repack extraction exits 130"
     assert_true "SIGINT during interactive repack shows extraction progress before interrupt" \
-        grep -aqE 'Extracting full:.*\[[#-]+\] [0-9]+%' "$out"
+        grep -aqE 'Extracting full:.*\[(█|░)+\] [0-9]+%' "$out"
     assert_contains "$out" "Interrupted by SIGINT; cleaning up" \
         "SIGINT during interactive repack logs cleanup"
     assert_eq 1 "$(grep -a -Fc 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
@@ -7327,7 +7354,7 @@ raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
 plain = re.sub(r"\x1b\[[0-9;]*m", "", raw)
 for part in re.split(r"[\r\n]", plain):
     line = part.replace("\x1b[2K", "")
-    if re.search(r"Extracting full: \[[#-]+\] [0-9]+%", line) and "Interrupted by SIGINT" in line:
+    if re.search(r"Extracting full: \[[█░]+\] [0-9]+%", line) and "Interrupted by SIGINT" in line:
         raise SystemExit("progress bar and WARN share a line")
 if "Interrupted by SIGINT; cleaning up" not in plain:
     raise SystemExit("missing WARN")
