@@ -266,6 +266,24 @@ def _parse_action_options(
                 if has_value:
                     raise ModuleUsageError(f"Option --{name} does not take a value")
                 values[opt.param] = True
+            elif opt.tri_state:
+                if has_value:
+                    raw_value = value
+                elif index + 1 < len(tokens) and not tokens[index + 1].startswith("-"):
+                    index += 1
+                    raw_value = tokens[index]
+                else:
+                    raw_value = "true"
+                if raw_value == "true":
+                    converted = True
+                elif raw_value == "false":
+                    converted = False
+                else:
+                    raise ModuleUsageError(
+                        f"Invalid boolean value for --{name}: {raw_value!r} "
+                        "(expected 'true' or 'false')"
+                    )
+                values[opt.param] = converted
             else:
                 if not has_value:
                     if index + 1 >= len(tokens):
@@ -274,7 +292,7 @@ def _parse_action_options(
                     value = tokens[index]
                 if opt.value_type is int:
                     try:
-                        converted: object = int(value, 10)
+                        converted = int(value, 10)
                     except ValueError as exc:
                         raise ModuleUsageError(f"Invalid integer value for --{name}: {value!r}") from exc
                 elif opt.value_type is Path:

@@ -39,6 +39,12 @@ exclude_list = "/etc/backup-tools/exclude_list.txt"
 # st_dev changes, but both modes still trust inode/mtime and can miss a
 # recreated directory that reuses an inode while files keep old mtimes.
 check_device = false
+# true passes --one-file-system to GNU tar: tar does not cross into other
+# filesystems (for example a separate /home or the disk holding backup_dir)
+# unless those paths are included as separate entries. Direct
+# "files create --one-file-system[=true|false]" overrides this setting for one
+# run.
+one_file_system = false
 # "gpg" encrypts tar archives and the LUKS2 image key bundle with GPG.
 # "none" creates plain .tar.zst archives and plain SquashFS images.
 encryption = "gpg"

@@ -60,11 +60,12 @@ class ActionOption:
     value_type: type[Any]
     default: Any = inspect.Parameter.empty
     required: bool = False
+    tri_state: bool = False
 
     @property
     def flag(self) -> bool:
 
-        return self.value_type is bool
+        return self.value_type is bool and not self.tri_state
 
 
 @dataclass(frozen=True)
@@ -160,7 +161,7 @@ def action(name: str | Callable[..., Any] | None = None, *, privileged: bool = F
     return decorator
 
 
-def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> type[Any]:
+def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> tuple[type[Any], bool]:
 
     try:
         hints: dict[str, Any] = get_type_hints(func)
@@ -178,16 +179,19 @@ def _resolve_option_type(func: Callable[..., Any], param: inspect.Parameter) -> 
             "pathlib.Path": Path,
         }.get(annotation.strip())
         annotation = resolved if resolved is not None else annotation
+    nullable = False
     if get_origin(annotation) in (Union, types.UnionType):
-        args = [arg for arg in get_args(annotation) if arg is not type(None)]
-        if len(args) == 1 and len(get_args(annotation)) == 2:
+        raw_args = get_args(annotation)
+        args = [arg for arg in raw_args if arg is not type(None)]
+        if len(args) == 1 and len(raw_args) == 2:
             annotation = args[0]
+            nullable = True
     if annotation not in _SUPPORTED_OPTION_TYPES:
         raise TypeError(
             f"Unsupported type annotation for action option {param.name!r}: "
             f"{annotation!r} (supported: bool, str, int, pathlib.Path)"
         )
-    return annotation
+    return annotation, nullable and annotation is bool
 
 
 def _inspect_action_method(
@@ -212,7 +216,7 @@ def _inspect_action_method(
             positional.append(param)
             continue
         # Keyword-only parameter: an action option.
-        value_type = _resolve_option_type(func, param)
+        value_type, tri_state = _resolve_option_type(func, param)
         required = param.default is inspect.Parameter.empty
         default = param.default
         if not required and default is not None:
@@ -231,6 +235,7 @@ def _inspect_action_method(
                 value_type=value_type,
                 default=default,
                 required=required,
+                tri_state=tri_state,
             )
         )
 
@@ -333,6 +338,14 @@ class BackupModule:
                     if opt.flag:
                         suffix = "" if not opt.required else " (required)"
                         lines.append(f"  --{opt.name}{suffix}")
+                    elif opt.tri_state:
+                        if opt.required:
+                            suffix = " (required)"
+                        elif opt.default is not None:
+                            suffix = f" (default: {'true' if opt.default else 'false'})"
+                        else:
+                            suffix = ""
+                        lines.append(f"  --{opt.name}[=BOOL]{suffix}")
                     else:
                         label = {bool: "BOOL", str: "VALUE", int: "INTEGER", Path: "PATH"}.get(opt.value_type, "VALUE")
                         suffix = " (required)" if opt.required else f" (default: {opt.default})" if opt.default is not None else ""
@@ -348,7 +361,14 @@ class BackupModule:
         width = max([len(name) for name in visible_actions] + [10])
         for name in visible_actions:
             opts = type(self)._action_options.get(name, ())
-            opt_names = "".join(f" [--{opt.name}]" if opt.flag else f" [--{opt.name}=VALUE]" for opt in opts)
+            opt_names = ""
+            for opt in opts:
+                if opt.flag:
+                    opt_names += f" [--{opt.name}]"
+                elif opt.tri_state:
+                    opt_names += f" [--{opt.name}[=BOOL]]"
+                else:
+                    opt_names += f" [--{opt.name}=VALUE]"
             lines.append(f"  {name:<{width}} {self.id} action{opt_names}")
         lines.append("")
         lines.append(f'Use "backup-tools {self.id} ACTION --help" for action help.')

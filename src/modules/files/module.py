@@ -34,6 +34,7 @@ ALLOWED_CONFIG_KEYS = {
     "include_list",
     "exclude_list",
     "check_device",
+    "one_file_system",
     "zstd_level",
     "threads",
     "gpg_recipients",
@@ -69,11 +70,12 @@ def validate_files_config(section: Mapping[str, Any]) -> dict[str, Any]:
             f"(got '{_display(verify)}')"
         )
 
-    if "check_device" in config and not isinstance(config["check_device"], bool):
-        raise ModuleConfigError(
-            "Setting 'modules.files.check_device' must be a boolean "
-            f"(got '{_display(config['check_device'])}')"
-        )
+    for key in ("check_device", "one_file_system"):
+        if key in config and not isinstance(config[key], bool):
+            raise ModuleConfigError(
+                f"Setting 'modules.files.{key}' must be a boolean "
+                f"(got '{_display(config[key])}')"
+            )
 
     for key in ("include_list", "exclude_list"):
         if key in config and not isinstance(config[key], str):
@@ -121,7 +123,9 @@ class FilesModule(BackupModule):
         super().__init__(context)
         self._files_config = validate_files_config(context.module_config)
 
-    def _payload_env(self, response_path: Path, *, full: bool) -> dict[str, str]:
+    def _payload_env(
+        self, response_path: Path, *, full: bool, overrides: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
 
         env = os.environ.copy()
         for key in list(env):
@@ -143,6 +147,9 @@ class FilesModule(BackupModule):
         env["BACKUP_TOOLS_RESPONSE"] = str(response_path)
         for key, value in self._files_config.items():
             env[f"BACKUP_TOOLS_MODULE_CFG_{key.upper()}"] = _flatten_config_value(value)
+        if overrides:
+            for key, value in overrides.items():
+                env[f"BACKUP_TOOLS_MODULE_CFG_{key.upper()}"] = value
         return env
 
     @staticmethod
@@ -162,13 +169,16 @@ class FilesModule(BackupModule):
             raise ModuleError("Invalid response from files module: expected a JSON object")
         return data
 
-    def _run_bash(self, action: str, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+    def _run_bash(
+        self, action: str, args: Sequence[str], *, full: bool = False,
+        overrides: Mapping[str, str] | None = None,
+    ) -> ModuleResult:
 
         fd, response_name = tempfile.mkstemp(prefix="backup-tools-files-response-")
         os.close(fd)
         response_path = Path(response_name)
         try:
-            env = self._payload_env(response_path, full=full)
+            env = self._payload_env(response_path, full=full, overrides=overrides)
             command = ["bash", str(BIN_FILE), action, *args]
             try:
                 # Keep the payload and its children in one group for signals.
@@ -268,14 +278,21 @@ class FilesModule(BackupModule):
         return self._run_bash("check", [])
 
     @action(privileged=True, lock=True)
-    def create(self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
+    def create(
+        self, args: Sequence[str], *, full: bool = False, one_file_system: bool | None = None,
+    ) -> ModuleResult:
 
         if args:
             raise ModuleUsageError(
                 "files create does not accept positional arguments "
                 "(use 'backup-tools files create --help')"
             )
-        return self._run_bash("create", [], full=full)
+        overrides: dict[str, str] = {}
+        if one_file_system is not None:
+            if not isinstance(one_file_system, bool):
+                raise ModuleUsageError("Option --one-file-system must be true or false")
+            overrides["one_file_system"] = _display(one_file_system)
+        return self._run_bash("create", [], full=full, overrides=overrides)
 
     @action(privileged=True, lock=True)
     def repack(self, args: Sequence[str]) -> ModuleResult:

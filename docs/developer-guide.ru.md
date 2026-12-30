@@ -85,11 +85,20 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
   keyword-only параметрам action-метода. Неизвестные опции, отсутствие
   обязательной опции или её значения, некорректное целое значение — ошибки
   аргументов.
-- Булевы опции — флаги без значения. Опции со значением принимают
-  `--key=value` (предпочтительно в справке и документации) и `--key value`.
+- Обычные булевы опции (`bool = False`) — флаги без значения. Опции со
+  значением принимают `--key=value` (предпочтительно в справке и документации)
+  и `--key value`.
+- Keyword-only параметр с аннотацией `bool | None` объявляет булеву опцию со
+  значением (`tri_state=True`). Она принимает `--option` без значения
+  (означает `true`), `--option=true|false` и `--option true|false`. Если
+  следующий токен начинается с `-` или аргументы закончились, форма без
+  значения даёт `true`; любой другой следующий токен считается значением и
+  обязан быть ровно `true` или `false` (иначе exit 2). Без опции значение
+  равно `None`, а при повторе используется последнее значение. Генерируемая
+  справка показывает такие опции как `--option[=BOOL]`.
 - Позиционные аргументы собираются в `args`; `--` завершает разбор опций.
 - `--full` поддерживается действием `create`, только если метод `create`
-  объявляет булеву опцию `full`. В `backup-tools create` опция `--full`
+  объявляет булев флаг `full`. В `backup-tools create` опция `--full`
   передаётся только модулям, которые её поддерживают, и отклоняется, если её
   не поддерживает ни один включённый модуль.
 
@@ -139,7 +148,7 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 - `ActionSpec` — неизменяемая политика действия (`name`, `privileged`,
   `lock`);
 - `ActionOption` — метаданные keyword-only опции (`name`, `param`,
-  `value_type`, `default`, `required`, `flag`);
+  `value_type`, `default`, `required`, `flag`, `tri_state`);
 - `ModuleContext` — неизменяемый контекст одного вызова;
 - `ModuleResult` — результат действия;
 - `BackupModule` — базовый класс модуля;
@@ -608,9 +617,10 @@ SquashFS на mapper вынесены в общие помощники `common.s
 
 Допустимые ключи `[modules.files]`: `encryption` (`"gpg"` по умолчанию или
 `"none"`), `verify` (`"auto"` по умолчанию, `"always"`, `"never"`),
-`include_list`, `exclude_list`, `check_device` (логическое значение, по
-умолчанию `false`), `zstd_level`, `threads`, `gpg_recipients`, `gpg_home`.
-Неизвестные ключи и неверные типы отклоняет `validate_files_config()`.
+`include_list`, `exclude_list`, `check_device` и `one_file_system`
+(логические значения, по умолчанию `false`), `zstd_level`, `threads`,
+`gpg_recipients`, `gpg_home`. Неизвестные ключи и неверные типы отклоняет
+`validate_files_config()`.
 
 `create.sh` разрешает `BACKUP_DIR` через `realpath -m` и всегда передаёт в
 GNU tar буквальные якорные шаблоны `--exclude` для канонического пути (а также
@@ -627,7 +637,16 @@ GNU tar без привязки к началу и с wildcard. Явный `--wi
 
 `create.sh` передаёт `--no-check-device` в GNU tar при `check_device = false`
 (`--check-device` при `true`), предотвращая ложный полный дамп при смене
-`st_dev` после перезагрузки (например, subvolume Btrfs). Инкрементальные
+`st_dev` после перезагрузки (например, subvolume Btrfs). Если эффективное
+значение `one_file_system` равно `true`, `create.sh` передаёт GNU tar
+`--one-file-system` для полных и инкрементальных архивов; при `false` опция не
+добавляется. `FilesModule.create()` объявляет `one_file_system: bool | None =
+None` как булеву опцию со значением и преобразует явное значение в
+переопределение `BACKUP_TOOLS_MODULE_CFG_ONE_FILE_SYSTEM` на один запуск в
+`_payload_env()`, поэтому CLI перекрывает конфигурацию в обе стороны без
+изменения файла конфигурации. Оркестрированный `backup-tools create` это
+переопределение не передаёт. `--dry-run` проверяет эффективное значение и
+выводит `One file system: true|false`. Инкрементальные
 запуски включают `--warning=rename-directory` и `--warning=new-directory`;
 полные запуски отключают их (`--warning=no-rename-directory`,
 `--warning=no-new-directory`), чтобы вывод прогресса с `--verbose` не сообщал
@@ -642,7 +661,8 @@ GNU tar без привязки к началу и с wildcard. Явный `--wi
 Действия:
 
 - `check` (без privileged/lock);
-- `create` (`privileged=True`, `lock=True`, опция `full`);
+- `create` (`privileged=True`, `lock=True`, опции `full` и
+  `one_file_system`);
 - `repack` (`privileged=True`, `lock=True`, необязательный `DIRECTORY`, по
   умолчанию `BACKUP_DIR/YYYY.MM/files` текущего месяца);
 - `verify` (`privileged=True`, необязательный `DIRECTORY`, по умолчанию
@@ -739,6 +759,7 @@ on_error = "continue"
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
 check_device = false
+one_file_system = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = ["Backup Key <backup@example.org>"]

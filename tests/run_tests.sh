@@ -1218,6 +1218,12 @@ test_core_cli_help_config() {
     assert_status 0 "$rc" "files create --help exits 0"
     assert_contains "$out" "Usage: backup-tools files create" "files create help shows usage"
     assert_contains "$out" "--full" "files create help documents --full"
+    assert_contains "$out" "--one-file-system[=true|false]" \
+        "files create help documents --one-file-system"
+    assert_contains "$out" "one_file_system" \
+        "files create help documents one_file_system override"
+    assert_contains "$out" "does not cross into other" \
+        "files create help warns about separate filesystems"
     assert_contains "$out" "--dry-run" "files create help documents --dry-run"
     assert_contains "$out" "Excluding BACKUP_DIR from archive" \
         "files create help documents built-in BACKUP_DIR exclusion log"
@@ -1660,7 +1666,8 @@ class ProbeModule(BackupModule):
     @action("echo")
     def echo(
         self, args: Sequence[str], *, count: int = 1, name: str | None = None,
-        path: Path | None = None, verbose: bool = False) -> ModuleResult:
+        path: Path | None = None, verbose: bool = False,
+        toggle: bool | None = None) -> ModuleResult:
 
         _log(
             "echo "
@@ -1671,6 +1678,7 @@ class ProbeModule(BackupModule):
                     "name": name,
                     "path": None if path is None else str(path),
                     "verbose": verbose,
+                    "toggle": toggle,
                 },
                 sort_keys=True,
             )
@@ -1743,6 +1751,7 @@ EOF
     assert_contains "$PROBE_LOG" '"name": "world"' "string action option is parsed"
     assert_contains "$PROBE_LOG" '"path": "/tmp/probe"' "Path action option is parsed"
     assert_contains "$PROBE_LOG" '"verbose": true' "bool action option is parsed"
+    assert_contains "$PROBE_LOG" '"toggle": null' "valued bool option defaults to null"
     : > "$PROBE_LOG"
     "$CLI" probe echo hello --count=4 --name other --path=/tmp/probe2 >"$out" 2>&1
     rc=$?
@@ -1750,6 +1759,56 @@ EOF
     assert_contains "$PROBE_LOG" '"count": 4' "--key=value int option is parsed"
     assert_contains "$PROBE_LOG" '"name": "other"' "--key value string option is parsed"
     assert_contains "$PROBE_LOG" '"path": "/tmp/probe2"' "--key=value Path option is parsed"
+    : > "$PROBE_LOG"
+    "$CLI" probe echo hello --toggle >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "tri-state bool option bare form succeeds"
+    assert_contains "$PROBE_LOG" '"toggle": true' "tri-state bool bare form means true"
+    : > "$PROBE_LOG"
+    "$CLI" probe echo hello --toggle=false >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "tri-state bool option --toggle=false succeeds"
+    assert_contains "$PROBE_LOG" '"toggle": false' "tri-state bool --toggle=false is parsed"
+    : > "$PROBE_LOG"
+    "$CLI" probe echo hello --toggle false >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "tri-state bool option --toggle false succeeds"
+    assert_contains "$PROBE_LOG" '"toggle": false' "tri-state bool --toggle false is parsed"
+    : > "$PROBE_LOG"
+    "$CLI" probe echo hello --toggle=true >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "tri-state bool option --toggle=true succeeds"
+    assert_contains "$PROBE_LOG" '"toggle": true' "tri-state bool --toggle=true is parsed"
+    : > "$PROBE_LOG"
+    "$CLI" probe echo hello --toggle --verbose >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "tri-state bool option before another option succeeds"
+    assert_contains "$PROBE_LOG" '"toggle": true' "tri-state bool before option means true"
+    assert_contains "$PROBE_LOG" '"verbose": true' "option after bare tri-state bool is parsed"
+    : > "$PROBE_LOG"
+    "$CLI" probe echo hello --toggle=false --toggle true >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "repeated tri-state bool option succeeds"
+    assert_contains "$PROBE_LOG" '"toggle": true' "last tri-state bool value wins"
+    "$CLI" probe echo hello --toggle=maybe >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "invalid tri-state bool value exits 2"
+    assert_contains "$out" "Invalid boolean value for --toggle" "invalid bool option is reported"
+    "$CLI" probe echo hello --toggle maybe >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "invalid separated tri-state bool value exits 2"
+    assert_contains "$out" "Invalid boolean value for --toggle" \
+        "invalid separated bool option is reported"
+    "$CLI" probe echo hello --verbose=false >"$out" 2>&1
+    rc=$?
+    assert_status 2 "$rc" "bare bool option still rejects a value"
+    assert_contains "$out" "Option --verbose does not take a value" \
+        "bare bool value error is preserved"
+    "$CLI" help probe echo >"$out" 2>&1
+    rc=$?
+    assert_status 0 "$rc" "probe echo help exits 0"
+    assert_contains "$out" "--verbose" "probe echo help documents bare bool option"
+    assert_contains "$out" "--toggle[=BOOL]" "probe echo help documents tri-state bool option"
     "$CLI" probe echo hello --count nope >"$out" 2>&1
     rc=$?
     assert_status 2 "$rc" "invalid int action option exits 2"
@@ -2059,12 +2118,26 @@ class Inherited(Good):
     version = "0.11.0"
 
 
+class ValuedOptions(BackupModule):
+    id = "valued"
+    version = "0.11.0"
+
+    @action()
+    def run_action(self, args: Sequence[str], *, flag: bool = False, toggle: bool | None = None) -> ModuleResult:
+
+        return ModuleResult(ok=True, summary=f"{flag}:{toggle}")
+
+
 assert Good.actions == ("check", "make-it", "multi-word"), Good.actions
 assert Good.privileged_actions == frozenset({"make-it"})
 assert Good.lock_actions == frozenset({"make-it"})
 assert Inherited.actions == (), Inherited.actions
 assert action_options(Good, "make-it")[0].name == "full"
 assert action_options(Good, "multi-word")[0].name == "some-option"
+valued_opts = action_options(ValuedOptions, "run-action")
+assert valued_opts[0].flag and not valued_opts[0].tri_state
+assert not valued_opts[1].flag and valued_opts[1].tri_state
+assert valued_opts[1].default is None
 
 
 def expect_error(factory: Callable[[], object], exc_type: type[BaseException], needle: str) -> None:
@@ -2142,6 +2215,19 @@ def make_bad_default_bool() -> type[BackupModule]:
 
 
 expect_error(make_bad_default_bool, TypeError, "Default for option")
+
+
+def make_bad_default_tri_state() -> type[BackupModule]:
+
+    class BadDefaultTriState(BackupModule):
+        id = "baddefaulttristate"
+        version = "1"
+        @action()
+        def one(self, args: Sequence[str], *, toggle: bool | None = "yes") -> None: pass
+    return BadDefaultTriState
+
+
+expect_error(make_bad_default_tri_state, TypeError, "Default for option")
 expect_error(lambda: action("BadName"), ValueError, "Invalid action name")
 
 ctx = ModuleContext(
@@ -2177,6 +2263,13 @@ assert Good(ctx).help("check").startswith("Usage: backup-tools check good\n")
 assert "--full" in Good(ctx).help("make-it")
 assert "--count=INTEGER" in Good(ctx).help("make-it")
 expect_error(lambda: Good(ctx).help("bogus"), ModuleUsageError, "Unknown action")
+valued_help = ValuedOptions(ctx).help("run-action")
+assert "--flag" in valued_help and "--flag=BOOL" not in valued_help
+assert "--toggle[=BOOL]" in valued_help
+assert "[--flag] [--toggle[=BOOL]]" in ValuedOptions(ctx).help()
+valued_result = ValuedOptions(ctx).run("run-action", [], flag=True, toggle=False)
+assert valued_result.ok and valued_result.summary == "True:False", valued_result
+assert ValuedOptions(ctx).run("run-action", []).summary == "False:None"
 
 
 class Required(BackupModule):
@@ -2925,6 +3018,216 @@ test_files_exclude_backup_dir() {
         "relative include excludes BACKUP_DIR"
     assert_not_contains "$T/exclude-relative.list" "secret.txt" \
         "relative include omits backup files"
+}
+
+install_onefs_tar_wrapper() {
+    cat > "$T/bin/tar" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "$T/tar.args"
+exec "$REAL_TAR" "\$@"
+EOF
+    chmod +x "$T/bin/tar"
+}
+
+test_files_one_file_system() {
+    local out rc mnow files_dir D archive
+
+    # Default one_file_system=false and dry-run plan.
+    init_case t_onefs_default
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data/tree"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D" > "$TEST_INCLUDE"
+    write_files_config none never
+    install_onefs_tar_wrapper
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 0 "$rc" "one_file_system default dry-run succeeds"
+    assert_contains "$out" "One file system: false" \
+        "dry-run plan reports default one_file_system false"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system
+    rc=$?
+    assert_status 0 "$rc" "one_file_system bare dry-run succeeds"
+    assert_contains "$out" "One file system: true" \
+        "dry-run plan reflects bare --one-file-system=true"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system false
+    rc=$?
+    assert_status 0 "$rc" "one_file_system space false dry-run succeeds"
+    assert_contains "$out" "One file system: false" \
+        "dry-run plan reflects --one-file-system false"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system=true
+    rc=$?
+    assert_status 0 "$rc" "one_file_system =true dry-run succeeds"
+    assert_contains "$out" "One file system: true" \
+        "dry-run plan reflects --one-file-system=true"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system=false
+    rc=$?
+    assert_status 0 "$rc" "one_file_system =false dry-run succeeds"
+    assert_contains "$out" "One file system: false" \
+        "dry-run plan reflects --one-file-system=false"
+    assert_true "dry-run does not invoke tar" test ! -e "$T/tar.args"
+
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "default one_file_system=false create succeeds"
+    assert_file_exists "$T/tar.args" "default create invokes tar wrapper"
+    assert_contains "$T/tar.args" "--create" "tar wrapper sees create command"
+    assert_not_contains "$T/tar.args" "--one-file-system" \
+        "default one_file_system=false omits tar flag"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "default one_file_system=false creates archive"
+
+    # Config one_file_system=true applies to full and incremental archives; a
+    # CLI =false overrides it for one run only.
+    init_case t_onefs_config_true
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data/tree"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D" > "$TEST_INCLUDE"
+    write_files_config none never 'one_file_system = true'
+    install_onefs_tar_wrapper
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 0 "$rc" "one_file_system=true config dry-run succeeds"
+    assert_contains "$out" "One file system: true" \
+        "dry-run plan reflects config one_file_system=true"
+
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "config one_file_system=true full create succeeds"
+    assert_contains "$T/tar.args" "--one-file-system" \
+        "config one_file_system=true passes flag to tar for full archive"
+
+    sleep 1
+    printf 'v2\n' > "$D/keep.txt"
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --one-file-system=false
+    rc=$?
+    assert_status 0 "$rc" "CLI --one-file-system=false with config true succeeds"
+    assert_contains "$T/tar.args" "--create" "override create invokes tar wrapper"
+    assert_not_contains "$T/tar.args" "--one-file-system" \
+        "CLI --one-file-system=false overrides config true"
+
+    sleep 1
+    printf 'v3\n' > "$D/keep.txt"
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "config one_file_system=true incremental create succeeds"
+    assert_contains "$T/tar.args" "--one-file-system" \
+        "config one_file_system=true passes flag to tar for incremental archive"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "incremental one_file_system=true creates archive"
+
+    # Bare and explicit CLI true forms override config false.
+    init_case t_onefs_cli_true
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    D="$T/data/tree"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D" > "$TEST_INCLUDE"
+    write_files_config none never
+    install_onefs_tar_wrapper
+
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --one-file-system
+    rc=$?
+    assert_status 0 "$rc" "bare --one-file-system with config false succeeds"
+    assert_contains "$T/tar.args" "--one-file-system" \
+        "bare --one-file-system overrides config false and passes flag to tar"
+
+    sleep 1
+    printf 'v2\n' > "$D/keep.txt"
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --one-file-system=true
+    rc=$?
+    assert_status 0 "$rc" "--one-file-system=true with config false succeeds"
+    assert_contains "$T/tar.args" "--one-file-system" \
+        "explicit --one-file-system=true passes flag to tar"
+
+    sleep 1
+    printf 'v3\n' > "$D/keep.txt"
+    rm -f -- "$T/tar.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --one-file-system true
+    rc=$?
+    assert_status 0 "$rc" "--one-file-system true with config false succeeds"
+    assert_contains "$T/tar.args" "--one-file-system" \
+        "space-separated --one-file-system true passes flag to tar"
+
+    # Config and CLI value validation, and no option for orchestrated create.
+    init_case t_onefs_errors
+    out="$T/out"
+    write_files_config none never 'one_file_system = "yes"'
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 2 "$rc" "non-boolean one_file_system config exits 2"
+    assert_contains "$out" "modules.files.one_file_system" \
+        "invalid one_file_system config names setting"
+    assert_contains "$out" "must be a boolean" \
+        "invalid one_file_system config explains boolean"
+
+    write_files_config none never
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system=maybe
+    rc=$?
+    assert_status 2 "$rc" "invalid --one-file-system=maybe exits 2"
+    assert_contains "$out" "Invalid boolean value for --one-file-system" \
+        "invalid --one-file-system value is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system maybe
+    rc=$?
+    assert_status 2 "$rc" "invalid separated --one-file-system value exits 2"
+    assert_contains "$out" "Invalid boolean value for --one-file-system" \
+        "invalid separated --one-file-system value is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system=
+    rc=$?
+    assert_status 2 "$rc" "empty --one-file-system= exits 2"
+    assert_contains "$out" "Invalid boolean value for --one-file-system" \
+        "empty --one-file-system value is reported"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --one-file-system TRUE
+    rc=$?
+    assert_status 2 "$rc" "uppercase --one-file-system TRUE exits 2"
+    assert_contains "$out" "Invalid boolean value for --one-file-system" \
+        "uppercase boolean value is rejected"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --no-one-file-system
+    rc=$?
+    assert_status 2 "$rc" "--no-one-file-system is rejected"
+    assert_contains "$out" "Unknown option for files create: --no-one-file-system" \
+        "--no-one-file-system error is reported"
+    RUN_INPUT=""
+    run_create "$out" --one-file-system
+    rc=$?
+    assert_status 2 "$rc" "orchestrated create rejects --one-file-system"
+    assert_contains "$out" "Unknown argument for create: --one-file-system" \
+        "orchestrated create option rejection is reported"
 }
 
 test_files_incremental_device_check() {
@@ -8368,6 +8671,7 @@ files = data["modules"]["files"]
 assert files["encryption"] == "gpg"
 assert files["verify"] == "auto"
 assert files["check_device"] is False
+assert files["one_file_system"] is False
 assert files["gpg_recipients"] == ["Backup Key <backup@localhost>"]
 assert files["include_list"] == "/etc/backup-tools/include_list.txt"
 assert files["exclude_list"] == "/etc/backup-tools/exclude_list.txt"
@@ -8399,6 +8703,8 @@ PY
             'verify = "auto"' \
             'check_device = false' \
             '--no-check-device' \
+            'one_file_system = false' \
+            '--one-file-system' \
             'BACKUP_DIR/YYYY.MM/files' \
             'flock' \
             'inode'; do
@@ -8448,7 +8754,9 @@ PY
             'module.py' 'BACKUP_TOOLS_MODULES_DIR' 'squashfs-luks-key-v1' \
             'aes-xts-plain64' 'backup-image-' 'luksUUID' 'test-passphrase' \
             'mksquashfs -noappend' 'O_DIRECTORY' 'flock' 'realpath -m' \
-            'Excluding BACKUP_DIR from archive' '--exclude-from'; do
+            'Excluding BACKUP_DIR from archive' '--exclude-from' \
+            'tri_state' '--one-file-system' 'one_file_system' \
+            'One file system: true|false'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
@@ -8467,6 +8775,7 @@ test_config_discovery_and_paths
 test_files_create_gpg
 test_files_create_none
 test_files_exclude_backup_dir
+test_files_one_file_system
 test_files_include_glob_with_tar_privileges
 test_files_incremental_device_check
 test_files_gpg_keys_and_verify_policies

@@ -432,7 +432,7 @@ require_uint_value() {
 }
 
 validate_module_config_keys() {
-    local known=" ENCRYPTION VERIFY INCLUDE_LIST EXCLUDE_LIST CHECK_DEVICE ZSTD_LEVEL THREADS GPG_RECIPIENTS GPG_HOME "
+    local known=" ENCRYPTION VERIFY INCLUDE_LIST EXCLUDE_LIST CHECK_DEVICE ONE_FILE_SYSTEM ZSTD_LEVEL THREADS GPG_RECIPIENTS GPG_HOME "
     local var key
     while IFS= read -r var; do
         key="${var#BACKUP_TOOLS_MODULE_CFG_}"
@@ -469,6 +469,12 @@ load_files_config() {
     case "$FILES_CHECK_DEVICE" in
         true|false) ;;
         *) die_preflight "Setting 'modules.files.check_device' must be true or false (got '$FILES_CHECK_DEVICE')" ;;
+    esac
+
+    FILES_ONE_FILE_SYSTEM="$(cfg_get ONE_FILE_SYSTEM false)"
+    case "$FILES_ONE_FILE_SYSTEM" in
+        true|false) ;;
+        *) die_preflight "Setting 'modules.files.one_file_system' must be true or false (got '$FILES_ONE_FILE_SYSTEM')" ;;
     esac
 
     FILES_ZSTD_LEVEL="$(cfg_get ZSTD_LEVEL 19)"

@@ -269,6 +269,7 @@ on_error = "continue"
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
 check_device = false
+one_file_system = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = [
@@ -300,6 +301,13 @@ threads = 0
 - `check_device` — логическое значение (по умолчанию `false`); `false`
   передаёт `--no-check-device` при создании инкрементального архива tar,
   `true` возвращает поведение GNU tar `--check-device`;
+- `one_file_system` — логическое значение (по умолчанию `false`); `true`
+  передаёт GNU tar `--one-file-system` для полных и инкрементальных архивов,
+  чтобы tar не переходил в другие файловые системы (например, отдельный
+  `/home` или диск с `BACKUP_DIR`), если эти пути не включены отдельными
+  записями. Прямой вызов `backup-tools files create` поддерживает
+  `--one-file-system[=true|false]` для переопределения настройки на один запуск
+  (без значения = `true`); у `backup-tools create` такой опции нет;
 - `encryption` — `"gpg"` (по умолчанию) или `"none"`;
 - `verify` — `"auto"` (по умолчанию), `"always"` или `"never"`;
 - `gpg_recipients` — список получателей (обязателен в режиме `gpg`);
@@ -332,7 +340,11 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 Глобальные опции (до команды): `--config=PATH`, `--dry-run`,
 `--non-interactive`, `-h/--help`, `-v/--version`. Опции действия идут после
 имени действия. Опции со значением принимают `--key=value` (предпочтительно)
-и `--key value`; булевы флаги значения не принимают.
+и `--key value`. Обычные булевы флаги вроде `--full` значения не принимают;
+булевы опции со значением вроде `--one-file-system[=true|false]` принимают
+необязательное значение `true` или `false` (`--key=value` или `--key value`),
+где форма без значения означает `true`, а повтор опции использует последнее
+значение.
 
 Команды:
 
@@ -351,8 +363,8 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 Команды модулей:
 
 ```bash
-backup-tools files create [--full]
-backup-tools --dry-run files create [--full]
+backup-tools files create [--full] [--one-file-system[=true|false]]
+backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
 backup-tools files repack [DIRECTORY]
 backup-tools --dry-run files repack [DIRECTORY]
 backup-tools files verify [DIRECTORY]
@@ -375,8 +387,11 @@ backup-tools --dry-run incus create
 `backup-tools MODULE ACTION --help` показывают справку только по указанному
 действию; справка модуля перечисляет все действия, а общая справка — команды.
 
-`--dry-run` — глобальная опция, она указывается до модуля/команды; `--full` —
-опция действия `create`. Dry-run не создаёт блокировку, не запрашивает sudo и
+`--dry-run` — глобальная опция, она указывается до модуля/команды; `--full` и
+`--one-file-system` — опции действия `create`. `--one-file-system` доступна
+только прямому вызову `backup-tools files create`; она переопределяет
+`modules.files.one_file_system` на один запуск, а `--dry-run` сообщает
+эффективное значение. Dry-run не создаёт блокировку, не запрашивает sudo и
 не изменяет файлы резервных копий; действия сообщают план работы.
 `create --dry-run` не требует `sudo`; dry-run `repack` в режиме `gpg` не требует
 приватного ключа, а dry-run действий с образом не требует key bundle или
@@ -468,6 +483,20 @@ tar-архива, даже если список include охватывает д
 Инкрементальные запуски сообщают о переименованных и новых каталогах как о
 нефатальных предупреждениях; полные запуски подавляют эти предупреждения,
 чтобы подробный вывод прогресса tar не сообщал о каждом каталоге как о новом.
+
+`one_file_system = false` (по умолчанию) оставляет GNU tar переход между
+файловыми системами. Установите `one_file_system = true` или передайте прямой
+опции `backup-tools files create --one-file-system[=true|false]`, чтобы
+добавить GNU tar `--one-file-system` для полных и инкрементальных архивов. При
+включённой опции tar не переходит в другие файловые системы (например,
+отдельный `/home` или диск с `BACKUP_DIR`), если эти пути не включены
+отдельными записями include. Опция CLI переопределяет конфигурацию только на
+этот запуск; `--one-file-system` без значения означает `true`,
+`--one-file-system=false` отключает опцию, а формы `--key=value` и
+`--key value` обе поддерживаются. `--dry-run` проверяет и сообщает эффективное
+значение строкой `One file system: true|false`. У оркестрированного
+`backup-tools create` такой опции нет — он всегда использует значение из
+конфигурации.
 
 Ограничение инкрементального tar: он опирается на пути, inode и метки
 времени, а не на содержимое файлов. Например, если каталог удалить и создать

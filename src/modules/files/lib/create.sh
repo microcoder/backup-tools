@@ -211,6 +211,7 @@ print_dry_run() {
     log_info "Dry run: no files will be created or changed"
     log_info "Backup root: $BACKUP_DIR"
     log_info "Month directory: ${BACKUP_DIR}/${MNOW}"
+    log_info "One file system: $FILES_ONE_FILE_SYSTEM"
     log_info "Files: would create ${archive_type} archive ${BACKUP_DIR_FILES}/backup_files_${DATETIME}_${archive_type}${ext}"
     write_response 1 0 "dry run: would create ${archive_type} archive"
     return 0
@@ -331,14 +332,15 @@ create_tar_archive_stream() {
 
     # check_device=false avoids false full dumps when st_dev changes (for
     # example Btrfs subvolume anonymous device numbers across reboots); true
-    # restores GNU tar device checking. Directory warnings are explicitly
-    # enabled for incremental runs and disabled for full runs because verbose
-    # progress output (--verbose) otherwise makes GNU tar report every
-    # directory as new. Built-in BACKUP_DIR patterns are glob-escaped and
-    # anchored, then --no-anchored restores default matching for user
-    # --exclude-from patterns. Do not pass --wildcards explicitly: GNU tar
-    # 1.35 lets it override --listed-incremental wildcard handling and omit
-    # directory dump entries from the snapshot.
+    # restores GNU tar device checking. one_file_system=true adds GNU tar
+    # --one-file-system so tar stays on the starting filesystem. Directory
+    # warnings are explicitly enabled for incremental runs and disabled for
+    # full runs because verbose progress output (--verbose) otherwise makes
+    # GNU tar report every directory as new. Built-in BACKUP_DIR patterns are
+    # glob-escaped and anchored, then --no-anchored restores default matching
+    # for user --exclude-from patterns. Do not pass --wildcards explicitly:
+    # GNU tar 1.35 lets it override --listed-incremental wildcard handling and
+    # omit directory dump entries from the snapshot.
     sudo_n bash -c '
         exclude_file="$1"
         include_file="$2"
@@ -348,7 +350,8 @@ create_tar_archive_stream() {
         progress_file="$6"
         check_device="$7"
         incremental="$8"
-        shift 8
+        one_file_system="$9"
+        shift 9
         extra_opts=()
         if [ -n "$progress_file" ]; then
             extra_opts=(--verbose "--index-file=$progress_file")
@@ -357,6 +360,10 @@ create_tar_archive_stream() {
         if [ "$check_device" = "true" ]; then
             device_opts=(--check-device)
         fi
+        filesystem_opts=()
+        if [ "$one_file_system" = "true" ]; then
+            filesystem_opts=(--one-file-system)
+        fi
         warning_opts=()
         if [ "$incremental" = "1" ]; then
             warning_opts=(--warning=rename-directory --warning=new-directory)
@@ -364,7 +371,8 @@ create_tar_archive_stream() {
             warning_opts=(--warning=no-rename-directory --warning=no-new-directory)
         fi
         backup_exclude_opts=(--anchored "$@")
-        tar --create "${extra_opts[@]}" "${device_opts[@]}" "${warning_opts[@]}" \
+        tar --create "${extra_opts[@]}" "${device_opts[@]}" "${filesystem_opts[@]}" \
+            "${warning_opts[@]}" \
             --ignore-failed-read \
             "${backup_exclude_opts[@]}" \
             --no-anchored \
@@ -383,7 +391,7 @@ create_tar_archive_stream() {
         fi
         exit "$rc"
     ' '_' "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
-        "$FILES_CHECK_DEVICE" "$incremental" "${backup_exclude_args[@]}" 2>"$tar_err_log"
+        "$FILES_CHECK_DEVICE" "$incremental" "$FILES_ONE_FILE_SYSTEM" "${backup_exclude_args[@]}" 2>"$tar_err_log"
 }
 
 backup_files() {

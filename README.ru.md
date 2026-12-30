@@ -167,6 +167,7 @@ on_error = "continue"
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
 check_device = false
+one_file_system = false
 encryption = "gpg"          # "gpg" | "none"
 verify = "auto"             # "auto" | "always" | "never"
 gpg_recipients = [
@@ -209,6 +210,16 @@ tar-архивов, даже если список include охватывает 
 `--dry-run`). Сопоставление пользовательских шаблонов exclude по маскам не
 меняется. Подробности — в [docs/help.ru.md](docs/help.ru.md).
 
+`[modules.files].one_file_system` по умолчанию равен `false`. Значение `true`
+передаёт GNU tar `--one-file-system` для полных и инкрементальных архивов,
+поэтому tar не переходит в другие файловые системы (например, отдельный
+`/home` или диск с `BACKUP_DIR`), если эти пути не включены отдельными
+записями. Прямой вызов `backup-tools files create` принимает
+`--one-file-system[=true|false]` для переопределения настройки на один запуск
+(без значения = `true`; работают обе формы `--key=value` и `--key value`);
+`backup-tools create` такую опцию не принимает. `--dry-run` проверяет и
+сообщает эффективное значение.
+
 Неизвестные секции и ключи отклоняются. `create`, `modules`, `check`, `help`
 и `version` — встроенные команды ядра, а не обычные модули, и
 зарезервированные имена модулей.
@@ -237,8 +248,8 @@ backup-tools --dry-run create --full
 backup-tools --non-interactive create
 
 # Запуск одного модуля напрямую (коды возврата модуля сохраняются)
-backup-tools files create [--full]
-backup-tools --dry-run files create [--full]
+backup-tools files create [--full] [--one-file-system[=true|false]]
+backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
 backup-tools incus create
 backup-tools --dry-run incus create
 

@@ -32,7 +32,7 @@ EOF
             ;;
         create)
             cat <<'EOF'
-Usage: backup-tools files create [--full]
+Usage: backup-tools files create [--full] [--one-file-system[=true|false]]
 
 Create a full or incremental tar.zst[.gpg] archive of the configured include
 list. Incremental chains are tracked by monthly .snar snapshot files.
@@ -42,6 +42,12 @@ logged as "Excluding BACKUP_DIR from archive: <path>" (also in --dry-run).
 
 Options:
   --full                Start a new full chain (discard the monthly snapshot)
+  --one-file-system[=true|false]
+                        Stay on one filesystem during tar traversal (bare
+                        form means true); overrides modules.files.one_file_system
+                        for this run. With true, tar does not cross into other
+                        filesystems such as a separate /home or backup disk
+                        unless those paths are included as separate entries.
   -h, --help            Show this help and exit
 
 Global options (before files):
@@ -62,7 +68,8 @@ EOF
 Usage: backup-tools files ACTION [ARGS...]
 
 Actions:
-  create [--full]       Create a full/incremental files archive
+  create [--full] [--one-file-system[=true|false]]
+                        Create a full/incremental files archive
   repack [DIRECTORY]    Repack a monthly tar chain into a SquashFS image
   verify [DIRECTORY]    Verify an existing files backup without modifying it
   mount IMAGE MOUNTPOINT

@@ -78,12 +78,21 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 - Action options follow the action name and are parsed from the action
   method's keyword-only parameters. Unknown options, missing required options,
   missing option values, and invalid integer values are usage errors.
-- Boolean options are flags without values. Value options accept `--key=value`
-  (preferred in help and documentation) and `--key value`.
+- Plain Boolean options (`bool = False`) are flags without values. Value
+  options accept `--key=value` (preferred in help and documentation) and
+  `--key value`.
+- A keyword-only parameter annotated `bool | None` declares a valued Boolean
+  option (`tri_state=True`). It accepts bare `--option` (meaning `true`),
+  `--option=true|false`, and `--option true|false`. A following token starting
+  with `-`, or the end of arguments, keeps the bare value `true`; any other
+  following token is consumed as the value and must be exactly `true` or
+  `false` (exit 2 otherwise). Omitted gives `None`, and repeated occurrences use
+  the last value. Generated help renders such options as `--option[=BOOL]`.
 - Positional arguments are collected in `args`; `--` ends option parsing.
 - `--full` is supported by the `create` action only when the module's `create`
-  method declares a `full` Boolean option. In `backup-tools create`, `--full`
-  is forwarded only to modules that support it and is rejected if none does.
+  method declares a `full` Boolean flag option. In `backup-tools create`,
+  `--full` is forwarded only to modules that support it and is rejected if none
+  does.
 
 Create runs end with `Backup summary (<duration>):`; `format_duration()`
 renders elapsed time as seconds, minutes, or hours (`42s`, `2m 21s`,
@@ -143,7 +152,7 @@ whether a module is implemented in Python or calls external commands.
 - `API_VERSION = 1` — supported module API version;
 - `ActionSpec` — immutable action policy (`name`, `privileged`, `lock`);
 - `ActionOption` — parsed keyword-only option metadata (`name`, `param`,
-  `value_type`, `default`, `required`, `flag`);
+  `value_type`, `default`, `required`, `flag`, `tri_state`);
 - `ModuleContext` — immutable per-invocation context;
 - `ModuleResult` — action result;
 - `BackupModule` — module base class;
@@ -586,9 +595,9 @@ the Bash payload runs its cleanup trap and exits with `128 + signal`, and
 
 Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `verify` (`"auto"` default, `"always"`, `"never"`), `include_list`,
-`exclude_list`, `check_device` (boolean, default `false`), `zstd_level`,
-`threads`, `gpg_recipients`, and `gpg_home`. Unknown keys and invalid types are
-rejected by `validate_files_config()`.
+`exclude_list`, `check_device` and `one_file_system` (booleans, default
+`false`), `zstd_level`, `threads`, `gpg_recipients`, and `gpg_home`. Unknown
+keys and invalid types are rejected by `validate_files_config()`.
 
 `create.sh` resolves `BACKUP_DIR` with `realpath -m` and always passes literal
 anchored `--exclude` patterns for the canonical path (plus configured and
@@ -603,7 +612,16 @@ including `--dry-run`, logs `Excluding BACKUP_DIR from archive: <resolved path>`
 
 `create.sh` passes `--no-check-device` to GNU tar when `check_device = false`
 (`--check-device` when `true`), avoiding false full dumps when `st_dev` changes
-across reboots (for example Btrfs subvolumes). Incremental runs enable
+across reboots (for example Btrfs subvolumes). When the effective
+`one_file_system` value is `true`, `create.sh` passes `--one-file-system` to GNU
+tar for both full and incremental archives; when `false`, the option is omitted.
+`FilesModule.create()` declares `one_file_system: bool | None = None` as a
+valued Boolean option and converts an explicit value to a per-run
+`BACKUP_TOOLS_MODULE_CFG_ONE_FILE_SYSTEM` override in `_payload_env()`, so the
+CLI overrides the config in both directions without changing the config file.
+Orchestrated `backup-tools create` does not pass this override. `--dry-run`
+validates the effective value and logs `One file system: true|false`.
+Incremental runs enable
 `--warning=rename-directory` and `--warning=new-directory`; full runs disable
 them (`--warning=no-rename-directory`, `--warning=no-new-directory`) so
 `--verbose` progress output does not report every directory as new. Directory
@@ -616,7 +634,8 @@ skipped-entry warnings are returned to the module logger. See
 Actions:
 
 - `check` (no privileged/lock flags);
-- `create` (`privileged=True`, `lock=True`, option `full`);
+- `create` (`privileged=True`, `lock=True`, options `full` and
+  `one_file_system`);
 - `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`, defaults to
   `BACKUP_DIR/YYYY.MM/files` for the current month);
 - `verify` (`privileged=True`, optional `DIRECTORY`, defaults to
@@ -713,6 +732,7 @@ on_error = "continue"
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
 check_device = false
+one_file_system = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = ["Backup Key <backup@example.org>"]

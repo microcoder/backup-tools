@@ -267,6 +267,7 @@ on_error = "continue"
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
 check_device = false
+one_file_system = false
 encryption = "gpg"
 verify = "auto"
 gpg_recipients = [
@@ -298,6 +299,13 @@ threads = 0
 - `check_device` — boolean (default `false`); `false` adds
   `--no-check-device` to incremental tar creation, `true` restores GNU tar's
   `--check-device`;
+- `one_file_system` — boolean (default `false`); `true` passes
+  `--one-file-system` to GNU tar for full and incremental archives so tar does
+  not cross into other filesystems (for example a separate `/home` or the disk
+  holding `BACKUP_DIR`) unless those paths are included as separate entries.
+  Direct `backup-tools files create` supports
+  `--one-file-system[=true|false]` to override this setting for one run (bare
+  form means `true`); `backup-tools create` has no such option;
 - `encryption` — `"gpg"` (default) or `"none"`;
 - `verify` — `"auto"` (default), `"always"`, or `"never"`;
 - `gpg_recipients` — list of recipients (required in `gpg` mode);
@@ -328,8 +336,11 @@ backup-tools [GLOBAL OPTIONS] COMMAND [ARGS...]
 
 Global options (before the command): `--config=PATH`, `--dry-run`,
 `--non-interactive`, `-h/--help`, `-v/--version`. Action options follow the
-action name. Value options accept `--key=value` (preferred) or `--key value`;
-boolean flags take no value.
+action name. Value options accept `--key=value` (preferred) or `--key value`.
+Plain boolean flags such as `--full` take no value; valued boolean options such
+as `--one-file-system[=true|false]` accept an optional `true` or `false` value
+(`--key=value` or `--key value`), with the bare form meaning `true` and the last
+occurrence winning.
 
 Commands:
 
@@ -348,8 +359,8 @@ and module help/`modules info` omit `check` from listed actions.
 Module commands:
 
 ```bash
-backup-tools files create [--full]
-backup-tools --dry-run files create [--full]
+backup-tools files create [--full] [--one-file-system[=true|false]]
+backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
 backup-tools files repack [DIRECTORY]
 backup-tools --dry-run files repack [DIRECTORY]
 backup-tools files verify [DIRECTORY]
@@ -373,10 +384,13 @@ backup-tools --dry-run incus create
 help lists all actions, and general help lists commands.
 
 `--dry-run` is a global option and must precede the module/command; `--full`
-is an action option of `create`. A dry run does not create a lock, request
-sudo, or change backup files; actions report planned work. `create --dry-run`
-does not require `sudo`; GPG-mode `repack` dry-runs do not require a private
-key, and image dry-runs do not require the key bundle or a private key.
+and `--one-file-system` are action options of `create`. `--one-file-system` is
+available only on direct `backup-tools files create`; it overrides
+`modules.files.one_file_system` for that run, and `--dry-run` reports the
+effective value. A dry run does not create a lock, request sudo, or change
+backup files; actions report planned work. `create --dry-run` does not require
+`sudo`; GPG-mode `repack` dry-runs do not require a private key, and image
+dry-runs do not require the key bundle or a private key.
 
 `backup-tools create` runs the modules listed in `[general].modules` in
 configured order while holding the shared lock. `--full` is supported by
@@ -462,6 +476,18 @@ device number (for example, Btrfs subvolumes can get different anonymous
 numbers as usual. Incremental runs report renamed and new directories as
 non-fatal warnings; full runs suppress those directory warnings so tar's
 verbose progress output does not report every directory as new.
+
+`one_file_system = false` (default) leaves GNU tar crossing filesystem
+boundaries. Set `one_file_system = true`, or pass direct
+`backup-tools files create --one-file-system[=true|false]`, to add GNU tar's
+`--one-file-system` for full and incremental archives. With it enabled, tar
+does not cross into other filesystems (for example a separate `/home` or the
+disk holding `BACKUP_DIR`) unless those paths are included as separate include
+entries. The CLI option overrides the config for that run only; bare
+`--one-file-system` means `true`, `--one-file-system=false` disables it, and
+both `--key=value` and `--key value` forms are accepted. `--dry-run` validates
+and reports the effective value as `One file system: true|false`. Orchestrated
+`backup-tools create` has no such option and always uses the config value.
 
 Limitation of incremental tar: it relies on paths, inodes, and timestamps, not
 file contents. For example, if a directory is deleted and recreated (or a path

@@ -163,6 +163,7 @@ on_error = "continue"
 include_list = "/etc/backup-tools/include_list.txt"
 exclude_list = "/etc/backup-tools/exclude_list.txt"
 check_device = false
+one_file_system = false
 encryption = "gpg"          # "gpg" | "none"
 verify = "auto"             # "auto" | "always" | "never"
 gpg_recipients = [
@@ -201,6 +202,16 @@ archives, even if the include list covers the backup disk or `/`, and logs
 exclude-list wildcard matching is unchanged. See
 [docs/help.md](docs/help.md#files-backup).
 
+`[modules.files].one_file_system` defaults to `false`. Setting it to `true`
+passes `--one-file-system` to GNU tar for full and incremental archives, so tar
+does not cross into other filesystems (for example a separate `/home` or the
+disk holding `BACKUP_DIR`) unless those paths are included as separate entries.
+Direct `backup-tools files create` accepts
+`--one-file-system[=true|false]` to override the setting for one run (bare form
+means `true`, and both `--key=value` and `--key value` forms work);
+`backup-tools create` does not accept this option. `--dry-run` validates and
+reports the effective value.
+
 Unknown sections or keys are rejected. `create`, `modules`, `check`, `help`,
 and `version` are core commands, not ordinary modules, and are reserved module
 names.
@@ -229,8 +240,8 @@ backup-tools --dry-run create --full
 backup-tools --non-interactive create
 
 # Run one module directly (module exit codes are preserved)
-backup-tools files create [--full]
-backup-tools --dry-run files create [--full]
+backup-tools files create [--full] [--one-file-system[=true|false]]
+backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
 backup-tools incus create
 backup-tools --dry-run incus create
 
