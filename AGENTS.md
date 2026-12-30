@@ -98,14 +98,21 @@ guide.
 
 ### File editing tools
 
-- Always read files with `read`.
 - Change existing files only with `edit`; create new files or replace a whole
   file only with `write`.
-- Never modify repository files through `shell` commands or scripts, including
-  `sed -i`, `perl -i`, Python/heredoc scripts, `cat >`, `echo >`, `tee`, or
-  other shell redirection.
+- Reading files may use `read` or other suitable read-only tools (`sed`,
+  `grep`, etc.) when appropriate.
+- Do not modify repository files through `shell` commands or scripts,
+  including `sed -i`, `perl -i`, Python/heredoc scripts, `cat >`, `echo >`,
+  `tee`, or other shell redirection, unless the user has explicitly approved
+  that specific edit operation.
+- If you need to use another tool (for example `sed`, `perl`, a Python script,
+  or shell redirection) to edit a repository file, first ask the user for
+  permission for each individual operation and wait for explicit approval.
+  General or previously granted approval does not cover later operations.
 - Use `shell` only for commands that require a shell: tests, builds, syntax
-  checks, git operations, and packaging.
+  checks, git operations, and packaging, or for an edit operation explicitly
+  approved by the user.
 - This rule is strict and applies to every repository file, including
   `AGENTS.md`, docs, code, tests, and configuration.
 
