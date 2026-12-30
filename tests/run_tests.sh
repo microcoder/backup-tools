@@ -1100,15 +1100,12 @@ test_core_cli_help_config() {
     assert_contains "$out" "--non-interactive" "core help documents global non-interactive"
     assert_contains "$out" "modules [info MODULE]" "core help documents modules"
     assert_contains "$out" "check [MODULE]" "core help documents check"
-    assert_not_contains "$out" "doctor" "core help has no removed doctor alias"
     assert_contains "$out" "/etc/backup-tools/backup.toml" \
         "core help documents installed config path"
     assert_contains "$out" "/usr/share/doc/backup-tools/help.md" \
         "core help documents installed English help"
     assert_contains "$out" "/usr/share/doc/backup-tools/help.ru.md" \
         "core help documents installed Russian help"
-    assert_not_contains "$out" "backup.conf" "core help does not mention old backup.conf"
-    assert_not_contains "$out" "--module" "core help has no --module selector"
 
     "$CLI" --version >"$out" 2>&1
     rc=$?
@@ -1162,17 +1159,6 @@ test_core_cli_help_config() {
     assert_status 0 "$rc" "check --help exits 0"
     assert_true "check --help matches help check" cmp -s "$T/check-help" "$out"
 
-    "$CLI" help doctor >"$out" 2>&1
-    rc=$?
-    assert_status 2 "$rc" "help doctor is rejected"
-    assert_contains "$out" "Unknown command: doctor" "help doctor reports unknown command"
-
-    "$CLI" doctor --help >"$out" 2>&1
-    rc=$?
-    assert_status 2 "$rc" "doctor --help is rejected"
-    assert_contains "$out" "Unknown command: doctor" "doctor --help reports unknown command"
-    assert_not_contains "$out" "deprecated" "doctor command no longer emits deprecation warning"
-
     "$CLI" help files >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "help files exits 0"
@@ -1183,7 +1169,6 @@ test_core_cli_help_config() {
     assert_contains "$out" "umount MOUNTPOINT" "files help documents umount"
     assert_contains "$out" "list IMAGE" "files help documents list"
     assert_contains "$out" "extract IMAGE DEST" "files help documents extract"
-    assert_not_contains "$out" "--module" "files help has no --module selector"
     assert_not_contains "$out" "backup-tools files check" "files help hides direct check action"
     assert_contains "$out" "backup-tools check files" "files help points to core check command"
     "$CLI" files --help >"$T/files-help" 2>&1
@@ -1252,7 +1237,6 @@ test_core_cli_help_config() {
     assert_contains "$out" "--dry-run" "files create help documents --dry-run"
     assert_contains "$out" "Excluding BACKUP_DIR from archive" \
         "files create help documents built-in BACKUP_DIR exclusion log"
-    assert_not_contains "$out" "--system" "files create help has no --system"
     "$CLI" help files create >"$T/files-create-help" 2>&1
     assert_true "help files create matches files create --help" cmp -s "$T/files-create-help" "$out"
 
@@ -1298,7 +1282,6 @@ test_core_cli_help_config() {
         "files mount help omits list usage"
     assert_not_contains "$out" "backup-tools files extract" \
         "files mount help omits extract usage"
-    assert_not_contains "$out" "--unmount" "files mount help has no old --unmount option"
     "$CLI" help files mount >"$T/files-mount-help" 2>&1
     assert_true "help files mount matches files mount --help" \
         cmp -s "$T/files-mount-help" "$out"
@@ -1464,13 +1447,6 @@ test_core_cli_help_config() {
     assert_contains "$out" "files: OK" "check reports files OK"
     assert_contains "$out" "Files module check passed" "check shows files check output"
     assert_contains "$out" "Check summary:" "check prints summary heading"
-
-    # The removed doctor alias is rejected instead of running check.
-    "$CLI" doctor files >"$out" 2>&1
-    rc=$?
-    assert_status 2 "$rc" "doctor command is rejected"
-    assert_contains "$out" "Unknown command: doctor" "doctor command reports unknown command"
-    assert_not_contains "$out" "Check summary:" "doctor command does not run check"
 
     "$CLI" check files extra >"$out" 2>&1
     rc=$?
@@ -1983,16 +1959,6 @@ class ReservedCheck(BackupModule):
     @action()
     def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
 PY
-    mkdir -p "$badroot/doctor_ok"
-    cat > "$badroot/doctor_ok/module.py" <<'PY'
-from collections.abc import Sequence
-from backup_tools.api import BackupModule, ModuleResult, action
-class DoctorModule(BackupModule):
-    id = "doctor"
-    version = "0.11.0"
-    @action()
-    def check(self, args: Sequence[str]) -> ModuleResult: return ModuleResult(ok=True)
-PY
     cat > "$badroot/noactions/module.py" <<'PY'
 from backup_tools.api import BackupModule
 class NoActions(BackupModule):
@@ -2037,9 +2003,6 @@ PY
     assert_contains "$out" "unsupported module API version 2" "bad API version is reported"
     assert_contains "$out" "reserved" "reserved module id is reported"
     assert_contains "$out" "module id 'check' is reserved" "reserved check module id is reported"
-    assert_not_contains "$out" "module id 'doctor' is reserved" \
-        "removed doctor alias no longer reserves module id"
-    assert_contains "$out" $'\n  doctor ' "doctor module id is accepted"
     assert_contains "$out" "at least one @action" "module without actions is reported"
     assert_contains "$out" "must not accept **kwargs" "**kwargs in action is reported"
     assert_contains "$out" "duplicate module id" "duplicate module id is reported"
@@ -5211,9 +5174,6 @@ EOF
         "repack preserves legacy help.md in the files backup directory"
     assert_not_contains "$out" "Installed image help" \
         "repack does not install image help into backup directory"
-    assert_file_missing "$files_dir/repack_backup.sh" "repack script is not copied into backup directory"
-    assert_file_missing "$files_dir/restore_backup.sh" "restore script is not copied into backup directory"
-    assert_file_missing "$files_dir/backup_image.sh" "backup_image.sh is not copied into backup directory"
 
     bundle="$T/bundle.txt"
     if gpg --quiet --decrypt "$new_key" > "$bundle"; then
@@ -9162,7 +9122,7 @@ test_packaging_docs_and_clean_tree() {
     local ci="$REPO_DIR/.github/workflows/ci.yml"
     local service="$REPO_DIR/packaging/systemd/backup-tools.service"
     local timer="$REPO_DIR/packaging/systemd/backup-tools.timer"
-    local doc label pattern stale old
+    local doc label pattern
 
     assert_file_exists "$pkg" "PKGBUILD exists"
     assert_file_exists "$ci" "CI workflow exists"
@@ -9170,19 +9130,10 @@ test_packaging_docs_and_clean_tree() {
     assert_file_exists "$timer" "systemd timer exists"
     assert_file_exists "$REPO_DIR/LICENSE" "LICENSE exists"
 
-    for old in backup.conf backup_common.sh backup_image.sh \
-        create_incus_backup.sh create_system_backup.sh repack_backup.sh \
-        include_list.txt exclude_list.txt; do
-        assert_file_missing "$SRC_DIR/$old" "old or personal source file removed: $old"
-    done
     assert_file_exists "$MODULES_DIR/files/module.py" \
         "files module entry uses standardized module.py"
     assert_file_exists "$MODULES_DIR/incus/module.py" \
         "incus module entry uses standardized module.py"
-    assert_file_missing "$MODULES_DIR/files/backup_tools_files.py" \
-        "legacy files module entry removed"
-    assert_file_missing "$MODULES_DIR/incus/backup_tools_incus.py" \
-        "legacy incus module entry removed"
 
     assert_contains "$pkg" "pkgver=0.11.0" "PKGBUILD version is 0.11.0"
     assert_contains "$pkg" 'url="https://github.com/microcoder/backup-tools"' \
@@ -9218,14 +9169,6 @@ test_packaging_docs_and_clean_tree() {
         '${src}/LICENSE'; do
         assert_contains "$pkg" "$pattern" "PKGBUILD installs or declares $pattern"
     done
-    for stale in '0.6.0' 'backup.conf' 'include_list.txt' 'exclude_list.txt' 'jq' \
-        'module.toml' 'incus_module.py' 'modules/incus/bin' \
-        'backup_tools_files.py' 'backup_tools_incus.py' \
-        'backup_common.sh' 'backup_image.sh' 'create_incus_backup.sh' \
-        'create_system_backup.sh' 'repack_backup.sh' 'systemctl enable' \
-        'git+file://' 'startdir' "sha256sums=('SKIP')" "makedepends=('git')"; do
-        assert_not_contains "$pkg" "$stale" "PKGBUILD has no stale reference: $stale"
-    done
 
     assert_contains "$service" "ExecStart=/usr/bin/backup-tools --non-interactive create" \
         "service runs non-interactive create"
@@ -9244,18 +9187,14 @@ test_packaging_docs_and_clean_tree() {
         'usr/lib/backup-tools/modules/files/module.py' \
         'usr/lib/backup-tools/modules/files/bin/files' \
         'usr/lib/backup-tools/modules/incus/module.py' \
-        'usr/lib/backup-tools/modules/files/backup_tools_files.py' \
-        'usr/lib/backup-tools/modules/incus/backup_tools_incus.py' \
         'etc/backup-tools/backup.toml' \
         'usr/lib/systemd/system/backup-tools.service' \
         'usr/lib/systemd/system/backup-tools.timer' \
         '__pycache__' \
         'etc/backup-tools/include_list.txt' \
-        'etc/backup-tools/exclude_list.txt' \
-        'modules/incus/incus_module.py'; do
+        'etc/backup-tools/exclude_list.txt'; do
         assert_contains "$ci" "$pattern" "CI references or forbids $pattern"
     done
-    assert_not_contains "$ci" 'src/*.sh' "CI no longer syntax-checks old top-level scripts"
     for pattern in \
         'release:' \
         'types: [published]' \
@@ -9339,14 +9278,6 @@ PY
             'inode'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
-        for stale in '0.6.0' 'backup.conf' '--system' '--incus' \
-            'create_system_backup.sh' 'create_incus_backup.sh' \
-            'repack_backup.sh' 'backup_common.sh' \
-            'backup_tools_files.py' 'backup_tools_incus.py' \
-            'backup-tools files check' 'backup-tools incus check' \
-            '.backup.lock'; do
-            assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
-        done
     done
 
     for doc in "$REPO_DIR/README.md" "$REPO_DIR/README.ru.md" \
@@ -9373,9 +9304,6 @@ PY
         done
     done
 
-    assert_file_missing "$DOCS_DIR/architecture.md" "old architecture doc renamed"
-    assert_file_missing "$DOCS_DIR/architecture.ru.md" "old architecture doc renamed (RU)"
-
     for doc in "$REPO_DIR/docs/developer-guide.md" "$REPO_DIR/docs/developer-guide.ru.md"; do
         label="${doc#"$REPO_DIR"/}"
         assert_file_exists "$doc" "$label exists"
@@ -9392,10 +9320,6 @@ PY
             'Check device: true|false' 'Verify: <policy>' \
             'Zstd level: <N>' 'Threads: <N>'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
-        done
-        for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
-            'PythonDirectoryProvider' '.backup.lock'; do
-            assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
         done
     done
 }

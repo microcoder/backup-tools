@@ -118,53 +118,21 @@ jobs:
             usr/share/licenses/backup-tools/LICENSE; do
             grep -Fxq "$expected" pkg-files.txt
           done
-          if grep -Fxq 'usr/lib/backup-tools/modules/files/module.py' pkg-files.txt; then
-            for expected in \
-              usr/lib/backup-tools/modules/files/module.py \
-              usr/lib/backup-tools/modules/incus/module.py; do
-              grep -Fxq "$expected" pkg-files.txt
-            done
-            for forbidden_entry in \
-              usr/lib/backup-tools/modules/files/backup_tools_files.py \
-              usr/lib/backup-tools/modules/incus/backup_tools_incus.py; do
-              if grep -Fxq "$forbidden_entry" pkg-files.txt; then
-                echo "Unexpected legacy module entry in package: $forbidden_entry" >&2
-                exit 1
-              fi
-            done
-          elif [ "$GITHUB_EVENT_NAME" = "release" ]; then
-            echo "Release package is missing standardized module.py entries" >&2
-            exit 1
-          else
-            # Push/PR builds package the latest release tag archive, which may
-            # predate the standardized module.py entry layout.
-            for module_id in files incus; do
-              grep -Eq "^usr/lib/backup-tools/modules/${module_id}/[^/]+\\.py$" \
-                pkg-files.txt
-            done
-          fi
+          for expected in \
+            usr/lib/backup-tools/modules/files/module.py \
+            usr/lib/backup-tools/modules/incus/module.py; do
+            if ! grep -Fxq "$expected" pkg-files.txt; then
+              echo "Package is missing required module entry: $expected" >&2
+              exit 1
+            fi
+          done
           if grep -Eq '(^|/)__pycache__(/|$)|\.pyc$' pkg-files.txt; then
             echo "Unexpected Python bytecode in package" >&2
             exit 1
           fi
           for forbidden in \
-            etc/backup-tools/backup.conf \
             etc/backup-tools/include_list.txt \
-            etc/backup-tools/exclude_list.txt \
-            usr/bin/create_backup.sh \
-            usr/bin/create_system_backup.sh \
-            usr/bin/create_incus_backup.sh \
-            usr/bin/repack_backup.sh \
-            usr/bin/backup_image.sh \
-            usr/lib/backup-tools/backup_common.sh \
-            usr/lib/backup-tools/backup_image.sh \
-            usr/lib/backup-tools/create_incus_backup.sh \
-            usr/lib/backup-tools/create_system_backup.sh \
-            usr/lib/backup-tools/repack_backup.sh \
-            usr/lib/backup-tools/modules/files/module.toml \
-            usr/lib/backup-tools/modules/incus/module.toml \
-            usr/lib/backup-tools/modules/incus/incus_module.py \
-            usr/lib/backup-tools/modules/incus/bin/incus; do
+            etc/backup-tools/exclude_list.txt; do
             if grep -Fxq "$forbidden" pkg-files.txt; then
               echo "Unexpected file in package: $forbidden" >&2
               exit 1

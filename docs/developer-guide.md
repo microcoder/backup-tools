@@ -32,8 +32,8 @@ conventions see [coding-style.md](coding-style.md).
 
 The module API is designed around explicit class metadata, decorated action
 methods, keyword-only action options, constructor-injected immutable context,
-and typed results/exceptions. The core does not use `module.toml` manifests or
-an HTTP/JSON request-response protocol between itself and modules.
+and typed results/exceptions. Modules run in-process with the core through the
+Python API.
 
 ## 2. CLI
 
@@ -1139,7 +1139,7 @@ GitHub Releases:
 - ShellCheck (`--severity=error`, advisory with `continue-on-error: true`);
 - full integration test suite (`bash tests/run_tests.sh`);
 - Arch package build in `archlinux:latest` from the tag archive and verification
-  of required package paths and forbidden legacy/personal files;
+  of required package paths and absence of personal/generated files;
 - on a published release, verification that the release tag matches `pkgver`,
   creation of a `.sha256` checksum, and upload of the `.pkg.tar.zst` and
   `.sha256` as GitHub Release assets from a job with `contents: write`.
