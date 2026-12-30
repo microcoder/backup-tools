@@ -28,7 +28,7 @@ optdepends=(
 )
 backup=('etc/backup-tools/backup.toml')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('4ce0a84b4cb2cd4540cac4d8acd6334afaf5089ee5e368703c616af101f50854')
+sha256sums=('7c8654a6cfef389c6f771d3c7ce06f6e919c9554bc8090f66c028cb289833b8e')
 
 package() {
     local src="${srcdir}/${pkgname}-${pkgver}"
