@@ -1156,3 +1156,25 @@ module API validation, plugin loading, config validation, lock/staging
 behavior, `files` encryption/verification (including explicit `files verify`),
 repacking/image operations, `incus` export behavior, packaging expectations,
 and documentation/help regressions.
+
+### Test suites
+
+By default `bash tests/run_tests.sh` runs the full suite. For local iteration,
+select one or more suites by passing their names; shared tests run once and
+the canonical order is preserved. The full suite is required before committing
+behavior changes and is what CI runs.
+
+```bash
+bash tests/run_tests.sh              # all suites (default)
+bash tests/run_tests.sh files        # files module and related CLI/payload tests
+bash tests/run_tests.sh incus        # incus module and signal tests
+bash tests/run_tests.sh core         # module API, config, privileges, orchestration, preflight and lock tests
+bash tests/run_tests.sh docs         # CLI help/output, documentation and packaging tests
+bash tests/run_tests.sh files incus  # combination of suites
+bash tests/run_tests.sh --list       # list suites and their tests
+bash tests/run_tests.sh --help       # show usage
+```
+
+`all` explicitly selects the full suite. Unknown suites or options are rejected
+with exit status 2 before temporary directories or the shared GPG key are
+created.

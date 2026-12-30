@@ -17,6 +17,195 @@ CLI="$SRC_DIR/backup-tools"
 MODULES_DIR="$SRC_DIR/modules"
 PROJECT_VERSION="0.11.0"
 
+ALL_TESTS=(
+    test_core_cli_help_config
+    test_module_manifest_and_contract
+    test_config_discovery_and_paths
+    test_files_create_gpg
+    test_files_create_none
+    test_files_exclude_backup_dir
+    test_files_one_file_system
+    test_files_cli_list_overrides
+    test_files_cli_create_overrides
+    test_files_include_glob_with_tar_privileges
+    test_files_incremental_device_check
+    test_files_gpg_keys_and_verify_policies
+    test_files_dependency_and_gpg_checks
+    test_files_chain_state_and_errors
+    test_files_create_failure_atomic
+    test_files_create_atomic_rollback
+    test_files_repack_gpg
+    test_files_repack_manifest_validation
+    test_files_repack_plain
+    test_files_repack_requires_private_key
+    test_files_repack_failures_and_signals
+    test_files_image_gpg_mount_and_umount
+    test_files_image_restore_salvage_and_header
+    test_files_image_plain_mount_and_header_errors
+    test_files_dry_run_repack
+    test_files_dry_run_repack_plain
+    test_files_default_month_directory
+    test_files_dry_run_images
+    test_files_dry_run_create_without_sudo
+    test_files_verify_tar
+    test_files_verify_images
+    test_incus_success_and_cli
+    test_incus_absent_and_dry_run
+    test_incus_partial_failures
+    test_signals_create_and_incus
+    test_privileges_and_sudo
+    test_terminal_logging_and_progress
+    test_progress_bar_terminal_width
+    test_summary_formatting
+    test_sigint_clears_progress_before_warn
+    test_multi_module_orchestration
+    test_preflight_core_errors
+    test_backup_lock_directory
+    test_metadata_preservation
+    test_packaging_docs_and_clean_tree
+)
+
+FILES_TESTS=(
+    test_files_create_gpg
+    test_files_create_none
+    test_files_exclude_backup_dir
+    test_files_one_file_system
+    test_files_cli_list_overrides
+    test_files_cli_create_overrides
+    test_files_include_glob_with_tar_privileges
+    test_files_incremental_device_check
+    test_files_gpg_keys_and_verify_policies
+    test_files_dependency_and_gpg_checks
+    test_files_chain_state_and_errors
+    test_files_create_failure_atomic
+    test_files_create_atomic_rollback
+    test_files_repack_gpg
+    test_files_repack_manifest_validation
+    test_files_repack_plain
+    test_files_repack_requires_private_key
+    test_files_repack_failures_and_signals
+    test_files_image_gpg_mount_and_umount
+    test_files_image_restore_salvage_and_header
+    test_files_image_plain_mount_and_header_errors
+    test_files_dry_run_repack
+    test_files_dry_run_repack_plain
+    test_files_default_month_directory
+    test_files_dry_run_images
+    test_files_dry_run_create_without_sudo
+    test_files_verify_tar
+    test_files_verify_images
+    test_signals_create_and_incus
+    test_terminal_logging_and_progress
+    test_progress_bar_terminal_width
+    test_summary_formatting
+    test_sigint_clears_progress_before_warn
+    test_metadata_preservation
+)
+
+INCUS_TESTS=(
+    test_incus_success_and_cli
+    test_incus_absent_and_dry_run
+    test_incus_partial_failures
+    test_signals_create_and_incus
+)
+
+CORE_TESTS=(
+    test_module_manifest_and_contract
+    test_config_discovery_and_paths
+    test_privileges_and_sudo
+    test_multi_module_orchestration
+    test_preflight_core_errors
+    test_backup_lock_directory
+)
+
+DOCS_TESTS=(
+    test_core_cli_help_config
+    test_packaging_docs_and_clean_tree
+)
+
+suite_tests() {
+    local suite="$1"
+    case "$suite" in
+        all) printf '%s\n' "${ALL_TESTS[@]}" ;;
+        files) printf '%s\n' "${FILES_TESTS[@]}" ;;
+        incus) printf '%s\n' "${INCUS_TESTS[@]}" ;;
+        core) printf '%s\n' "${CORE_TESTS[@]}" ;;
+        docs) printf '%s\n' "${DOCS_TESTS[@]}" ;;
+        *) return 1 ;;
+    esac
+}
+
+usage() {
+    cat <<'EOF'
+Usage: bash tests/run_tests.sh [SUITE ...]
+
+Run the integration/API test suite. With no arguments, runs all tests.
+
+Suites:
+  all     all tests (default)
+  files   files module and related CLI/payload tests
+  incus   incus module and signal tests
+  core    module API, config, privileges, orchestration, preflight and lock tests
+  docs    CLI help/output, documentation and packaging tests
+
+Options:
+  -h, --help   show this help and exit
+      --list   list suites and their tests and exit
+EOF
+}
+
+list_suites() {
+    local suite test_name
+    printf 'Available suites: all files incus core docs\n\n'
+    for suite in all files incus core docs; do
+        printf '%s:\n' "$suite"
+        while IFS= read -r test_name; do
+            printf '  %s\n' "$test_name"
+        done < <(suite_tests "$suite")
+        printf '\n'
+    done
+}
+
+REQUESTED_SUITES=()
+WANT_HELP=0
+WANT_LIST=0
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) WANT_HELP=1 ;;
+        --list) WANT_LIST=1 ;;
+        all|files|incus|core|docs) REQUESTED_SUITES+=("$arg") ;;
+        *)
+            printf 'Unknown suite or option: %s\n' "$arg" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+if ((WANT_HELP)); then
+    usage
+    exit 0
+fi
+if ((WANT_LIST)); then
+    list_suites
+    exit 0
+fi
+if ((${#REQUESTED_SUITES[@]} == 0)); then
+    REQUESTED_SUITES=(all)
+fi
+declare -A SELECTED_TEST_MAP=()
+for suite_name in "${REQUESTED_SUITES[@]}"; do
+    while IFS= read -r test_name; do
+        [[ -n "$test_name" ]] && SELECTED_TEST_MAP["$test_name"]=1
+    done < <(suite_tests "$suite_name")
+done
+SELECTED_TESTS=()
+for test_name in "${ALL_TESTS[@]}"; do
+    if [[ -n "${SELECTED_TEST_MAP[$test_name]:-}" ]]; then
+        SELECTED_TESTS+=("$test_name")
+    fi
+done
+unset arg suite_name test_name
+
 GPG_UID='Backup Key <backup@localhost>'
 GPG_UID_2='Recovery Key <recovery@localhost>'
 PASSWORD='testpass'
@@ -9309,60 +9498,25 @@ PY
             'Include list: <path>' 'Exclude list: <path>' \
             'check_device: bool | None = None' 'BACKUP_TOOLS_MODULE_CFG_*' \
             'Check device: true|false' 'Verify: <policy>' \
-            'Zstd level: <N>' 'Threads: <N>'; do
+            'Zstd level: <N>' 'Threads: <N>' \
+            'bash tests/run_tests.sh files' \
+            'bash tests/run_tests.sh incus' \
+            'bash tests/run_tests.sh core' \
+            'bash tests/run_tests.sh docs' \
+            'bash tests/run_tests.sh files incus' \
+            'bash tests/run_tests.sh --list' \
+            'bash tests/run_tests.sh --help'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
     done
 }
 
 # ---------------------------------------------------------------------------
-# Run all tests
+# Run selected tests
 # ---------------------------------------------------------------------------
-test_core_cli_help_config
-test_module_manifest_and_contract
-test_config_discovery_and_paths
-test_files_create_gpg
-test_files_create_none
-test_files_exclude_backup_dir
-test_files_one_file_system
-test_files_cli_list_overrides
-test_files_cli_create_overrides
-test_files_include_glob_with_tar_privileges
-test_files_incremental_device_check
-test_files_gpg_keys_and_verify_policies
-test_files_dependency_and_gpg_checks
-test_files_chain_state_and_errors
-test_files_create_failure_atomic
-test_files_create_atomic_rollback
-test_files_repack_gpg
-test_files_repack_manifest_validation
-test_files_repack_plain
-test_files_repack_requires_private_key
-test_files_repack_failures_and_signals
-test_files_image_gpg_mount_and_umount
-test_files_image_restore_salvage_and_header
-test_files_image_plain_mount_and_header_errors
-test_files_dry_run_repack
-test_files_dry_run_repack_plain
-test_files_default_month_directory
-test_files_dry_run_images
-test_files_dry_run_create_without_sudo
-test_files_verify_tar
-test_files_verify_images
-test_incus_success_and_cli
-test_incus_absent_and_dry_run
-test_incus_partial_failures
-test_signals_create_and_incus
-test_privileges_and_sudo
-test_terminal_logging_and_progress
-test_progress_bar_terminal_width
-test_summary_formatting
-test_sigint_clears_progress_before_warn
-test_multi_module_orchestration
-test_preflight_core_errors
-test_backup_lock_directory
-test_metadata_preservation
-test_packaging_docs_and_clean_tree
+for test_name in "${SELECTED_TESTS[@]}"; do
+    "$test_name"
+done
 
 printf '\n========================================\n'
 printf 'Passed: %d  Failed: %d  Skipped: %d\n' "$PASS" "$FAIL" "$SKIPPED"
