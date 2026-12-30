@@ -5,6 +5,8 @@ FORCE_FULL=0
 DATETIME=""
 MNOW=""
 BACKUP_DIR_FILES=""
+BACKUP_DIR_REAL=""
+BACKUP_EXCLUDE_PATTERNS=()
 TEMP_PATHS=()
 PART_FILES=()
 FILES_ARCHIVE_PATH=""
@@ -120,6 +122,55 @@ check_create_dependencies() {
         checks+=(sudo:sudo)
     fi
     require_commands "${checks[@]}" || exit 2
+}
+
+add_backup_exclude_pattern() {
+    local pattern="$1"
+    [[ -n "$pattern" ]] || return 0
+    local existing
+    for existing in "${BACKUP_EXCLUDE_PATTERNS[@]:-}"; do
+        if [[ "$existing" == "$pattern" ]]; then
+            return 0
+        fi
+    done
+    BACKUP_EXCLUDE_PATTERNS+=("$pattern")
+}
+
+escape_tar_exclude_literal() {
+    local input="$1" output="" ch i
+    for ((i = 0; i < ${#input}; i++)); do
+        ch="${input:i:1}"
+        case "$ch" in
+            \\|\*|\?|\[|\]) output+="\\$ch" ;;
+            *) output+="$ch" ;;
+        esac
+    done
+    printf '%s' "$output"
+}
+
+prepare_backup_excludes() {
+    BACKUP_DIR_REAL="$(realpath -m -- "$BACKUP_DIR")" ||
+        die_preflight "Cannot resolve BACKUP_DIR: $BACKUP_DIR"
+    BACKUP_EXCLUDE_PATTERNS=()
+    add_backup_exclude_pattern "$BACKUP_DIR_REAL"
+    add_backup_exclude_pattern "$BACKUP_DIR"
+
+    # Tar matches relative include entries against the path exactly as
+    # traversed from the current directory, so also exclude those spellings.
+    local rel=""
+    if rel="$(realpath -m --relative-to="$PWD" -- "$BACKUP_DIR_REAL" 2>/dev/null)"; then
+        add_backup_exclude_pattern "$rel"
+        if [[ "$rel" != /* && "$rel" != . && "$rel" != ./* && "$rel" != .. && "$rel" != ../* ]]; then
+            add_backup_exclude_pattern "./$rel"
+        fi
+    fi
+    if [[ "$BACKUP_DIR" != "$BACKUP_DIR_REAL" ]] &&
+        rel="$(realpath -ms --relative-to="$PWD" -- "$BACKUP_DIR" 2>/dev/null)"; then
+        add_backup_exclude_pattern "$rel"
+        if [[ "$rel" != /* && "$rel" != . && "$rel" != ./* && "$rel" != .. && "$rel" != ../* ]]; then
+            add_backup_exclude_pattern "./$rel"
+        fi
+    fi
 }
 
 check_files_chain_state() {
@@ -272,45 +323,67 @@ update_manifest() {
 create_tar_archive_stream() {
     local include_file="$1" tmp_snar="$2" progress_fifo="$3" tar_err_log="$4"
     local incremental="${5:-0}"
+    local -a backup_exclude_args=()
+    local pattern
+    for pattern in "${BACKUP_EXCLUDE_PATTERNS[@]}"; do
+        backup_exclude_args+=("--exclude=$(escape_tar_exclude_literal "$pattern")")
+    done
+
     # check_device=false avoids false full dumps when st_dev changes (for
     # example Btrfs subvolume anonymous device numbers across reboots); true
     # restores GNU tar device checking. Directory warnings are explicitly
     # enabled for incremental runs and disabled for full runs because verbose
     # progress output (--verbose) otherwise makes GNU tar report every
-    # directory as new.
+    # directory as new. Built-in BACKUP_DIR patterns are glob-escaped and
+    # anchored, then --no-anchored restores default matching for user
+    # --exclude-from patterns. Do not pass --wildcards explicitly: GNU tar
+    # 1.35 lets it override --listed-incremental wildcard handling and omit
+    # directory dump entries from the snapshot.
     sudo_n bash -c '
+        exclude_file="$1"
+        include_file="$2"
+        tmp_snar="$3"
+        owner_uid="$4"
+        owner_gid="$5"
+        progress_file="$6"
+        check_device="$7"
+        incremental="$8"
+        shift 8
         extra_opts=()
-        if [ -n "$6" ]; then
-            extra_opts=(--verbose "--index-file=$6")
+        if [ -n "$progress_file" ]; then
+            extra_opts=(--verbose "--index-file=$progress_file")
         fi
         device_opts=(--no-check-device)
-        if [ "$7" = "true" ]; then
+        if [ "$check_device" = "true" ]; then
             device_opts=(--check-device)
         fi
         warning_opts=()
-        if [ "$8" = "1" ]; then
+        if [ "$incremental" = "1" ]; then
             warning_opts=(--warning=rename-directory --warning=new-directory)
         else
             warning_opts=(--warning=no-rename-directory --warning=no-new-directory)
         fi
+        backup_exclude_opts=(--anchored "$@")
         tar --create "${extra_opts[@]}" "${device_opts[@]}" "${warning_opts[@]}" \
             --ignore-failed-read \
-            --exclude-from="$1" \
-            --files-from="$2" \
-            --listed-incremental="$3" \
+            "${backup_exclude_opts[@]}" \
+            --no-anchored \
+            --exclude-from="$exclude_file" \
+            --files-from="$include_file" \
+            --listed-incremental="$tmp_snar" \
             --xattrs --xattrs-include="*" --acls --sparse \
             -f -
         rc=$?
         if [ "$rc" -eq 1 ]; then
             rc=10
         fi
-        if [ -e "$3" ]; then
-            chown "$4:$5" -- "$3" 2>/dev/null || true
-            chmod 600 -- "$3" 2>/dev/null || true
+        if [ -e "$tmp_snar" ]; then
+            chown "$owner_uid:$owner_gid" -- "$tmp_snar" 2>/dev/null || true
+            chmod 600 -- "$tmp_snar" 2>/dev/null || true
         fi
         exit "$rc"
     ' '_' "$FILES_EXCLUDE_LIST" "$include_file" "$tmp_snar" "$(id -u)" "$(id -g)" "$progress_fifo" \
-        "$FILES_CHECK_DEVICE" "$incremental" 2>"$tar_err_log"
+        "$FILES_CHECK_DEVICE" "$incremental" "${backup_exclude_args[@]}" 2>"$tar_err_log"
 }
 
 backup_files() {
@@ -536,6 +609,8 @@ cmd_create() {
     check_create_dependencies
     check_writable_dir "$BACKUP_DIR_FILES"
     check_files_chain_state
+    prepare_backup_excludes
+    log_info "Excluding BACKUP_DIR from archive: $BACKUP_DIR_REAL"
 
     if ((DRY_RUN)); then
         if [[ "$FILES_ENCRYPTION" == "gpg" ]]; then

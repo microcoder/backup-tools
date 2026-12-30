@@ -447,6 +447,14 @@ Subsequent runs create incremental archives
 snapshot and manifest chain) while keeping existing archives. The `files`
 directory is `BACKUP_DIR/YYYY.MM/files/`.
 
+`files create` always excludes the canonical real path of `BACKUP_DIR` from the
+tar archive, even when the include list covers the backup disk, its parent, or
+`/`. This prevents tar from archiving the backup storage, staging directories,
+or the archive being written. The built-in exclusion is a literal anchored
+path and does not change the wildcard or unanchored matching of user exclude
+list patterns. Every run logs the resolved path as
+`Excluding BACKUP_DIR from archive: <path>`, including `--dry-run`.
+
 `check_device = false` (default) matches directories by path and inode without
 checking `st_dev`, avoiding false full subtree dumps when a reboot changes a
 device number (for example, Btrfs subvolumes can get different anonymous

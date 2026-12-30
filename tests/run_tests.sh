@@ -1219,6 +1219,8 @@ test_core_cli_help_config() {
     assert_contains "$out" "Usage: backup-tools files create" "files create help shows usage"
     assert_contains "$out" "--full" "files create help documents --full"
     assert_contains "$out" "--dry-run" "files create help documents --dry-run"
+    assert_contains "$out" "Excluding BACKUP_DIR from archive" \
+        "files create help documents built-in BACKUP_DIR exclusion log"
     assert_not_contains "$out" "--system" "files create help has no --system"
     "$CLI" help files create >"$T/files-create-help" 2>&1
     assert_true "help files create matches files create --help" cmp -s "$T/files-create-help" "$out"
@@ -2779,6 +2781,150 @@ EOF
     assert_not_contains "$out" ".tar.zst.gpg" "plain dry-run plans no gpg suffix"
     assert_true "plain dry-run does not create BACKUP_DIR" test ! -e "$T/dry-run-backup"
     assert_file_missing "$gpg_marker" "plain dry-run does not invoke gpg"
+}
+
+test_files_exclude_backup_dir() {
+    local out rc mnow D real_backup link_backup archive inc list
+    local files_dir parent backup_literal sibling rel_backup
+
+    # BACKUP_DIR reached through a symlink is excluded by its canonical path,
+    # and user exclude-list patterns keep unanchored wildcard matching.
+    init_case t_exclude_backup
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    D="$T/capture"
+    real_backup="$D/storage/real-backup"
+    link_backup="$T/link-backup"
+    mkdir -p "$D/data/nested" "$real_backup"
+    ln -s "$real_backup" "$link_backup"
+    TEST_BACKUP_DIR="$link_backup"
+    printf 'keep-v1\n' > "$D/data/keep.txt"
+    printf 'nested-keep\n' > "$D/data/nested/keep.txt"
+    printf 'skip root\n' > "$D/data/skip-me.txt"
+    printf 'skip nested\n' > "$D/data/nested/skip-me.txt"
+    printf 'secret\n' > "$real_backup/pre-existing.txt"
+    printf '%s\n' "$D" > "$TEST_INCLUDE"
+    printf '%s\n' 'skip-me.txt' > "$TEST_EXCLUDE"
+    write_files_config none never
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 0 "$rc" "files create dry-run with parent include succeeds"
+    assert_contains "$out" "Excluding BACKUP_DIR from archive: $(realpath -m -- "$real_backup")" \
+        "files create dry-run logs resolved BACKUP_DIR exclusion"
+    assert_true "BACKUP_DIR has no month directory after dry-run" \
+        test ! -e "$real_backup/$mnow"
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "files create excludes BACKUP_DIR through symlink"
+    assert_contains "$out" "Excluding BACKUP_DIR from archive: $(realpath -m -- "$real_backup")" \
+        "files create logs resolved BACKUP_DIR exclusion"
+    files_dir="$real_backup/$mnow/files"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "files create excluding BACKUP_DIR creates archive"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$T/exclude-full.list" 2>/dev/null; then
+        pass "archive with BACKUP_DIR exclusion lists"
+    else
+        fail "archive with BACKUP_DIR exclusion lists"
+    fi
+    assert_contains "$T/exclude-full.list" "${D#/}/data/keep.txt" \
+        "archive keeps included data outside BACKUP_DIR"
+    assert_contains "$T/exclude-full.list" "${D#/}/data/nested/keep.txt" \
+        "archive keeps nested included data"
+    assert_not_contains "$T/exclude-full.list" "${D#/}/storage/real-backup" \
+        "archive excludes canonical BACKUP_DIR"
+    assert_not_contains "$T/exclude-full.list" "pre-existing.txt" \
+        "archive excludes files inside BACKUP_DIR"
+    assert_not_contains "$T/exclude-full.list" "skip-me.txt" \
+        "user unanchored exclude pattern still matches nested files"
+
+    sleep 1
+    printf 'keep-v2\n' > "$D/data/keep.txt"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "files create incremental excludes BACKUP_DIR"
+    inc="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_inc.tar.zst' -print -quit)"
+    assert_file_exists "$inc" "incremental archive excluding BACKUP_DIR exists"
+    if [[ -n "$inc" ]] && zstd -dc -- "$inc" | tar -tf - > "$T/exclude-inc.list" 2>/dev/null; then
+        pass "incremental archive with BACKUP_DIR exclusion lists"
+    else
+        fail "incremental archive with BACKUP_DIR exclusion lists"
+    fi
+    assert_contains "$T/exclude-inc.list" "${D#/}/data/keep.txt" \
+        "incremental archive keeps changed included data"
+    assert_not_contains "$T/exclude-inc.list" "${D#/}/storage/real-backup" \
+        "incremental archive excludes canonical BACKUP_DIR"
+    assert_no_residue "$real_backup" "BACKUP_DIR exclusion leaves no residue"
+
+    # The built-in exclude is literal: metacharacters in BACKUP_DIR must not
+    # exclude a sibling directory that only matches as a wildcard pattern.
+    init_case t_exclude_literal
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    parent="$T/store"
+    backup_literal="$parent/capture[1]/backup"
+    sibling="$parent/capture1/backup"
+    mkdir -p "$backup_literal" "$sibling" "$parent/data"
+    printf 'keep\n' > "$parent/data/keep.txt"
+    printf 'sibling\n' > "$sibling/keep.txt"
+    printf 'secret\n' > "$backup_literal/secret.txt"
+    printf '%s\n' "$parent" > "$TEST_INCLUDE"
+    TEST_BACKUP_DIR="$backup_literal"
+    write_files_config none never
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out"
+    rc=$?
+    assert_status 0 "$rc" "files create with wildcard characters in BACKUP_DIR succeeds"
+    files_dir="$backup_literal/$mnow/files"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "literal BACKUP_DIR exclusion creates archive"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$T/exclude-literal.list" 2>/dev/null; then
+        pass "literal BACKUP_DIR exclusion archive lists"
+    else
+        fail "literal BACKUP_DIR exclusion archive lists"
+    fi
+    assert_contains "$T/exclude-literal.list" "${parent#/}/capture1/backup/keep.txt" \
+        "literal BACKUP_DIR exclusion keeps wildcard-matching sibling"
+    assert_not_contains "$T/exclude-literal.list" "${parent#/}/capture[1]/backup" \
+        "literal BACKUP_DIR exclusion excludes exact path"
+    assert_not_contains "$T/exclude-literal.list" "secret.txt" \
+        "literal BACKUP_DIR exclusion omits backup files"
+
+    # Relative include entries keep their member names and still exclude the
+    # canonical BACKUP_DIR.
+    init_case t_exclude_relative
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    rel_backup="$T/capture/backup"
+    mkdir -p "$T/capture/data" "$rel_backup"
+    printf 'keep\n' > "$T/capture/data/keep.txt"
+    printf 'secret\n' > "$rel_backup/secret.txt"
+    TEST_BACKUP_DIR="$rel_backup"
+    printf '%s\n' './capture' > "$TEST_INCLUDE"
+    write_files_config none never
+    ( cd "$T" && printf '%s\n' "$PASSWORD" | "$CLI" files create >"$out" 2>&1 )
+    rc=$?
+    assert_status 0 "$rc" "files create with relative include excludes BACKUP_DIR"
+    assert_contains "$out" "Excluding BACKUP_DIR from archive: $(realpath -m -- "$rel_backup")" \
+        "relative include run logs resolved BACKUP_DIR exclusion"
+    files_dir="$rel_backup/$mnow/files"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "relative include creates archive"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$T/exclude-relative.list" 2>/dev/null; then
+        pass "relative include archive lists"
+    else
+        fail "relative include archive lists"
+    fi
+    assert_contains "$T/exclude-relative.list" "./capture/data/keep.txt" \
+        "relative include member names are preserved"
+    assert_not_contains "$T/exclude-relative.list" "./capture/backup" \
+        "relative include excludes BACKUP_DIR"
+    assert_not_contains "$T/exclude-relative.list" "secret.txt" \
+        "relative include omits backup files"
 }
 
 test_files_incremental_device_check() {
@@ -8268,6 +8414,13 @@ PY
         done
     done
 
+    for doc in "$REPO_DIR/README.md" "$REPO_DIR/README.ru.md" \
+        "$HELP_EN" "$HELP_RU"; do
+        label="${doc#"$REPO_DIR"/}"
+        assert_contains "$doc" "Excluding BACKUP_DIR from archive" \
+            "$label documents BACKUP_DIR exclusion log line"
+    done
+
     for doc in "$REPO_DIR/README.md" "$REPO_DIR/README.ru.md"; do
         label="${doc#"$REPO_DIR"/}"
         for pattern in 'module.py' 'BACKUP_TOOLS_MODULES_DIR'; do
@@ -8294,7 +8447,8 @@ PY
         for pattern in 'DirectoryModuleProvider' 'BuiltinModuleProvider' \
             'module.py' 'BACKUP_TOOLS_MODULES_DIR' 'squashfs-luks-key-v1' \
             'aes-xts-plain64' 'backup-image-' 'luksUUID' 'test-passphrase' \
-            'mksquashfs -noappend' 'O_DIRECTORY' 'flock'; do
+            'mksquashfs -noappend' 'O_DIRECTORY' 'flock' 'realpath -m' \
+            'Excluding BACKUP_DIR from archive' '--exclude-from'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
@@ -8312,6 +8466,7 @@ test_module_manifest_and_contract
 test_config_discovery_and_paths
 test_files_create_gpg
 test_files_create_none
+test_files_exclude_backup_dir
 test_files_include_glob_with_tar_privileges
 test_files_incremental_device_check
 test_files_gpg_keys_and_verify_policies

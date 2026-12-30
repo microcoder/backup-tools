@@ -37,6 +37,8 @@ Usage: backup-tools files create [--full]
 Create a full or incremental tar.zst[.gpg] archive of the configured include
 list. Incremental chains are tracked by monthly .snar snapshot files.
 Encryption and verification are configured in [modules.files].
+The resolved real path of BACKUP_DIR is always excluded from the archive and
+logged as "Excluding BACKUP_DIR from archive: <path>" (also in --dry-run).
 
 Options:
   --full                Start a new full chain (discard the monthly snapshot)

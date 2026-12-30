@@ -590,6 +590,17 @@ Allowed `[modules.files]` keys: `encryption` (`"gpg"` default or `"none"`),
 `threads`, `gpg_recipients`, and `gpg_home`. Unknown keys and invalid types are
 rejected by `validate_files_config()`.
 
+`create.sh` resolves `BACKUP_DIR` with `realpath -m` and always passes literal
+anchored `--exclude` patterns for the canonical path (plus configured and
+current-directory-relative spellings) to GNU tar, so the backup storage cannot
+archive itself even when the include list covers its parent or `/`. Glob
+metacharacters in these paths are escaped, and `--no-anchored` is restored
+before `--exclude-from` so user exclude-list patterns keep GNU tar's default
+unanchored wildcard semantics. An explicit `--wildcards` is not passed because
+GNU tar 1.35 lets it override `--listed-incremental` wildcard handling and omit
+directory entries from incremental snapshots. Every `files create` run,
+including `--dry-run`, logs `Excluding BACKUP_DIR from archive: <resolved path>`.
+
 `create.sh` passes `--no-check-device` to GNU tar when `check_device = false`
 (`--check-device` when `true`), avoiding false full dumps when `st_dev` changes
 across reboots (for example Btrfs subvolumes). Incremental runs enable

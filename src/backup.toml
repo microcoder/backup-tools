@@ -15,6 +15,7 @@
 [general]
 # Root directory for monthly backup subdirectories.  It must not be on the
 # root filesystem; the backup disk should be mounted before a backup starts.
+# files create always excludes its resolved real path from tar archives.
 backup_dir = "/mnt/backup"
 # Minimum free space required on the backup filesystem, in MiB.
 min_free_mb = 2048

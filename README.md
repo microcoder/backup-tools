@@ -193,7 +193,13 @@ subvolume `st_dev` changes after a reboot) do not cause false full dumps. Set
 still relies on paths, inodes, and timestamps: a recreated directory that
 reuses an inode while files keep old mtimes can be missed in either mode, and
 `check_device = true` re-dumps a subtree when the filesystem/subvolume device
-changes. See [docs/help.md](docs/help.md#files-backup).
+changes.
+
+`files create` always excludes the resolved real path of `BACKUP_DIR` from tar
+archives, even if the include list covers the backup disk or `/`, and logs
+`Excluding BACKUP_DIR from archive: <path>` (including in `--dry-run`). User
+exclude-list wildcard matching is unchanged. See
+[docs/help.md](docs/help.md#files-backup).
 
 Unknown sections or keys are rejected. `create`, `modules`, `check`, `help`,
 and `version` are core commands, not ordinary modules, and are reserved module
