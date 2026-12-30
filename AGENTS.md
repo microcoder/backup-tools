@@ -96,6 +96,19 @@ guide.
 
 ## Working rules
 
+### File editing tools
+
+- Always read files with `read`.
+- Change existing files only with `edit`; create new files or replace a whole
+  file only with `write`.
+- Never modify repository files through `shell` commands or scripts, including
+  `sed -i`, `perl -i`, Python/heredoc scripts, `cat >`, `echo >`, `tee`, or
+  other shell redirection.
+- Use `shell` only for commands that require a shell: tests, builds, syntax
+  checks, git operations, and packaging.
+- This rule is strict and applies to every repository file, including
+  `AGENTS.md`, docs, code, tests, and configuration.
+
 ### GitHub issues
 
 - Product proposals, backlog ideas, and implementation tasks are tracked in
