@@ -130,11 +130,11 @@ assert_file_missing() {
 }
 
 assert_lock_released() {
-    local path="$1" msg="$2"
-    if [[ -f "$path" ]] && flock -n "$path" true 2>/dev/null; then
+    local dir="$1" msg="$2"
+    if [[ -d "$dir" ]] && flock -n "$dir" true 2>/dev/null; then
         pass "$msg"
     else
-        fail "$msg" "persistent lock file missing or still locked: $path"
+        fail "$msg" "backup directory missing or still locked: $dir"
     fi
 }
 
@@ -1573,6 +1573,7 @@ test_module_manifest_and_contract() {
     cat > "$mdir/arbitrary-directory/module.py" <<'PY'
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from collections.abc import Sequence
@@ -1608,7 +1609,22 @@ class ProbeModule(BackupModule):
     def create(self, args: Sequence[str], *, full: bool = False) -> ModuleResult:
 
         ctx = self.context
-        lock_present = (Path(ctx.backup_dir) / ".backup.lock").exists()
+        lock_file_present = (Path(ctx.backup_dir) / ".backup.lock").exists()
+        lock_blocked = False
+        try:
+            probe_fd = os.open(ctx.backup_dir, os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            pass
+        else:
+            try:
+                try:
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    lock_blocked = True
+                else:
+                    fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(probe_fd)
         staging_present = bool(ctx.staging_dir and ctx.staging_dir.is_dir())
         try:
             ctx.module_config["mutated"] = "x"  # type: ignore[index]
@@ -1623,7 +1639,8 @@ class ProbeModule(BackupModule):
             "orchestrated": ctx.orchestrated,
             "privileged": ctx.privileged,
             "lock_held": ctx.lock_held,
-            "lock_present": lock_present,
+            "lock_blocked": lock_blocked,
+            "lock_file_present": lock_file_present,
             "staging_present": staging_present,
             "config_path": str(ctx.config_path),
             "config_dir": str(ctx.config_dir),
@@ -1770,7 +1787,8 @@ EOF
     assert_contains "$PROBE_LOG" '"orchestrated": true' "orchestrated flag passed in context"
     assert_contains "$PROBE_LOG" '"privileged": true' "privileged flag passed in context"
     assert_contains "$PROBE_LOG" '"lock_held": true' "lock_held flag passed in context"
-    assert_contains "$PROBE_LOG" '"lock_present": true' "lock is held while module runs"
+    assert_contains "$PROBE_LOG" '"lock_blocked": true' "BACKUP_DIR lock is held while module runs"
+    assert_contains "$PROBE_LOG" '"lock_file_present": false' "no lock file is created in BACKUP_DIR"
     assert_contains "$PROBE_LOG" '"staging_present": true' "staging directory exists during module run"
     assert_contains "$PROBE_LOG" "\"config_path\": \"$TEST_CONFIG\"" "config path passed in context"
     assert_contains "$PROBE_LOG" "\"config_dir\": \"$T\"" "config dir passed in context"
@@ -1781,7 +1799,7 @@ EOF
     assert_contains "$PROBE_LOG" '"off": false' "false bool module config passed"
     assert_contains "$PROBE_LOG" '"list": ["one", "two words", "three"]' "list module config passed"
     assert_contains "$PROBE_LOG" '"readonly": "yes"' "module_config top-level mapping is read-only"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "lock is released after module run"
+    assert_lock_released "$TEST_BACKUP_DIR" "lock is released after module run"
     assert_no_residue "$TEST_BACKUP_DIR" "staging directory cleaned after module run"
 
     # Dry run: lock not held, no staging, dry_run=true, still orchestrated.
@@ -1794,6 +1812,8 @@ EOF
     assert_contains "$PROBE_LOG" '"dry_run": true' "dry-run context flag set"
     assert_contains "$PROBE_LOG" '"orchestrated": true' "dry-run is still orchestrated"
     assert_contains "$PROBE_LOG" '"lock_held": false' "dry-run does not hold lock"
+    assert_contains "$PROBE_LOG" '"lock_blocked": false' "dry-run does not lock BACKUP_DIR"
+    assert_contains "$PROBE_LOG" '"lock_file_present": false' "dry-run creates no lock file"
     assert_contains "$PROBE_LOG" '"staging_present": false' "dry-run creates no staging dir"
     assert_contains "$PROBE_LOG" '"privileged": false' "dry-run does not prepare privileges"
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "dry-run does not request sudo"
@@ -2547,8 +2567,8 @@ PY
         fail "manifest first row is readable"
     fi
     assert_eq "600" "$(stat -c '%a' -- "$old_full")" "full archive permissions are 0600"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" \
-        "lock released after first backup (file remains)"
+    assert_lock_released "$TEST_BACKUP_DIR" \
+        "lock released after first backup"
     assert_no_residue "$TEST_BACKUP_DIR" "no temporary residue after first backup"
 
     if gpg --quiet --decrypt "$old_full" | zstd -dc | tar -tf - > "$T/full.list" 2>/dev/null; then
@@ -5612,7 +5632,7 @@ test_files_dry_run_create_without_sudo() {
     assert_true "files create dry-run without sudo does not create month directory" \
         test ! -e "$TEST_BACKUP_DIR/$mnow"
     assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" \
-        "files create dry-run without sudo takes no lock"
+        "files create dry-run without sudo creates no lock file"
 
     write_files_config gpg auto
     PATH="$nosudo_path" "$CLI" --dry-run files create >"$out" 2>&1
@@ -6640,7 +6660,7 @@ test_incus_absent_and_dry_run() {
     assert_contains "$out" "incus is not installed, but an Incus backup was requested" \
         "missing incus error for single module create"
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "missing incus check happens before sudo"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "missing incus failure releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "missing incus failure releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "missing incus failure leaves no residue"
 
     RUN_INPUT=""
@@ -6914,8 +6934,8 @@ test_signals_create_and_incus() {
     assert_contains "$out" "cleaning up" "SIGINT cleanup is logged during incus backup"
     assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
         "SIGINT during incus backup logs cleanup once"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" \
-        "SIGINT during incus backup releases lock (file remains)"
+    assert_lock_released "$TEST_BACKUP_DIR" \
+        "SIGINT during incus backup releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" \
         "SIGINT during incus backup removes temporary files"
 
@@ -6937,8 +6957,8 @@ test_signals_create_and_incus() {
         "SIGINT cleanup is logged during files backup"
     assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
         "SIGINT during files backup logs cleanup once"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" \
-        "SIGINT during files backup releases lock (file remains)"
+    assert_lock_released "$TEST_BACKUP_DIR" \
+        "SIGINT during files backup releases lock"
     assert_file_missing "$TEST_BACKUP_DIR/$mnow/files/manifest.txt" \
         "SIGINT during files backup does not create manifest"
     assert_no_residue "$TEST_BACKUP_DIR" \
@@ -6960,8 +6980,8 @@ test_signals_create_and_incus() {
     assert_status 130 "$rc" "PID-targeted SIGINT during files backup exits 130"
     assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
         "PID-targeted SIGINT during files backup logs cleanup once"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" \
-        "PID-targeted SIGINT during files backup releases lock (file remains)"
+    assert_lock_released "$TEST_BACKUP_DIR" \
+        "PID-targeted SIGINT during files backup releases lock"
     assert_file_missing "$TEST_BACKUP_DIR/$mnow/files/manifest.txt" \
         "PID-targeted SIGINT during files backup does not create manifest"
     assert_no_residue "$TEST_BACKUP_DIR" \
@@ -6998,7 +7018,7 @@ test_privileges_and_sudo() {
     assert_contains "$out" "Wrong sudo password" "privileges: wrong password error is reported"
     assert_eq "" "$(find "$files_dir" -name 'backup_files_*' -print -quit 2>/dev/null || true)" \
         "privileges: wrong password creates no archive"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "privileges: wrong password releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "privileges: wrong password releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "privileges: wrong password leaves no staging residue"
 
     # Empty password and EOF are rejected cleanly.
@@ -7070,7 +7090,7 @@ test_privileges_and_sudo() {
         "privileges: module privileged tar runs non-interactively"
     assert_contains "$TEST_SUDO_LOG" "compgen -G" \
         "privileges: include patterns are expanded via sudo"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "privileges: successful create releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "privileges: successful create releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "privileges: successful create leaves no residue"
 
     # Missing sudo binary is reported by the core before module execution.
@@ -7479,6 +7499,7 @@ test_multi_module_orchestration() {
         cat > "$T/modules/$id/module.py" <<PY
 from __future__ import annotations
 
+import fcntl
 import os
 import time
 from collections.abc import Sequence
@@ -7490,12 +7511,29 @@ MODULE_ID = "$id"
 SUPPORTS_FULL = $supports
 
 
+def _lock_blocked(path: str) -> bool:
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def _create(module: BackupModule, args: Sequence[str], full: bool) -> ModuleResult:
 
     if args:
         raise ModuleUsageError(f"{MODULE_ID} create accepts no arguments")
     ctx = module.context
-    lock = "yes" if (Path(ctx.backup_dir) / ".backup.lock").exists() else "no"
+    lock = "yes" if _lock_blocked(ctx.backup_dir) else "no"
     staging = str(ctx.staging_dir) if ctx.staging_dir else ""
     staging_ok = "yes" if ctx.staging_dir and ctx.staging_dir.is_dir() else "no"
     with open(os.environ["PROBE_ORDER"], "a", encoding="utf-8") as handle:
@@ -7575,6 +7613,7 @@ EOF
     assert_eq "0" "$(probe_field "$line1" dry)" "orchestration: real run passes dry=0"
     assert_eq "yes" "$(probe_field "$line1" lock)" "orchestration: first module sees shared lock"
     assert_eq "yes" "$(probe_field "$line2" lock)" "orchestration: second module sees shared lock"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "orchestration: no lock file is created"
     assert_eq "yes" "$(probe_field "$line1" staging_ok)" "orchestration: first module sees staging dir"
     assert_eq "yes" "$(probe_field "$line2" staging_ok)" "orchestration: second module sees staging dir"
     staging1="$(probe_field "$line1" staging)"
@@ -7585,7 +7624,7 @@ EOF
     else
         fail "orchestration: staging directory is cleaned after run" "staging=$staging1"
     fi
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "orchestration: lock released after run"
+    assert_lock_released "$TEST_BACKUP_DIR" "orchestration: lock released after run"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: succeeded run leaves no residue"
     assert_contains "$out" "alpha: OK - alpha ok" "orchestration: summary reports alpha success"
     assert_contains "$out" "beta: OK - beta ok" "orchestration: summary reports beta success"
@@ -7640,7 +7679,7 @@ EOF
     assert_eq 2 "$(wc -l < "$PROBE_ORDER")" "orchestration: continue runs module after failure"
     assert_contains "$out" "alpha: FAILED" "orchestration: continue summary reports failed module"
     assert_contains "$out" "beta: OK - beta ok" "orchestration: continue summary reports later success"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "orchestration: failed continue run releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "orchestration: failed continue run releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: failed continue run cleans staging"
 
     # on_error=stop skips remaining modules after failure.
@@ -7655,7 +7694,7 @@ EOF
     assert_eq 1 "$(wc -l < "$PROBE_ORDER")" "orchestration: stop does not start later modules"
     assert_contains "$out" "alpha: FAILED" "orchestration: stop summary reports failure"
     assert_not_contains "$out" "beta:" "orchestration: stop summary omits unstarted module"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "orchestration: stop failure releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "orchestration: stop failure releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: stop failure cleans staging"
 
     # A module exiting 2 is still a module failure (orchestrated exit 1).
@@ -7672,7 +7711,6 @@ EOF
     # --full with no supporting modules is a usage error before any module runs.
     write_probe_config '["beta"]' continue
     : > "$PROBE_ORDER"
-    rm -f -- "$TEST_BACKUP_DIR/.backup.lock"
     RUN_INPUT=""
     run_create "$out" --full
     rc=$?
@@ -7680,7 +7718,8 @@ EOF
     assert_contains "$out" "Option --full is not supported by any enabled module" \
         "orchestration: unsupported --full error is reported"
     assert_eq "" "$(cat "$PROBE_ORDER")" "orchestration: unsupported --full starts no modules"
-    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "orchestration: unsupported --full leaves no lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "orchestration: unsupported --full leaves BACKUP_DIR unlocked"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "orchestration: unsupported --full creates no lock file"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: unsupported --full leaves no staging"
 
     # SIGINT during a module stops the orchestration and cleans up shared state.
@@ -7696,7 +7735,7 @@ EOF
     assert_contains "$out" "Backup summary" "orchestration: summary is printed after SIGINT"
     assert_eq 1 "$(grep -c 'Interrupted by SIGINT; cleaning up' "$out" || true)" \
         "orchestration: SIGINT logs cleanup once"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "orchestration: SIGINT releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "orchestration: SIGINT releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "orchestration: SIGINT cleans staging"
 
     unset BACKUP_TOOLS_MODULES_DIR PROBE_ORDER
@@ -7726,7 +7765,8 @@ EOF
     assert_status 2 "$rc" "preflight: root filesystem mount is rejected"
     assert_contains "$out" "root filesystem" "preflight: root mount error is reported"
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "preflight: mount check happens before sudo"
-    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "preflight: mount failure takes no lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "preflight: mount failure leaves BACKUP_DIR unlocked"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "preflight: mount failure creates no lock file"
     assert_no_residue "$TEST_BACKUP_DIR" "preflight: mount failure leaves no residue"
 
     # Non-root mount target passes the mount check.
@@ -7744,7 +7784,6 @@ EOF
 
     # Free space check happens before sudo and before modules.
     write_files_config none auto
-    rm -f -- "$TEST_BACKUP_DIR/.backup.lock"
     sed -i 's/^min_free_mb = .*/min_free_mb = 999999999/' "$TEST_CONFIG"
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
@@ -7753,7 +7792,8 @@ EOF
     assert_status 2 "$rc" "preflight: insufficient free space exits 2"
     assert_contains "$out" "Not enough free space" "preflight: free space error is reported"
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "preflight: free space check happens before sudo"
-    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "preflight: free space failure takes no lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "preflight: free space failure leaves BACKUP_DIR unlocked"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "preflight: free space failure creates no lock file"
     assert_no_residue "$TEST_BACKUP_DIR" "preflight: free space failure leaves no residue"
 
     # Non-directory ancestor of BACKUP_DIR is rejected.
@@ -7805,7 +7845,7 @@ EOF
         after_files="$(find "$files_dir" -maxdepth 1 -type f -printf '%f\n' | sort)"
         assert_eq "$before_files" "$after_files" \
             "preflight: non-writable directory creates no new files"
-        assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "preflight: module preflight failure releases lock"
+        assert_lock_released "$TEST_BACKUP_DIR" "preflight: module preflight failure releases lock"
         assert_no_residue "$TEST_BACKUP_DIR" "preflight: module preflight failure cleans staging"
 
         RUN_INPUT="$PASSWORD"
@@ -7818,7 +7858,7 @@ EOF
         after_files="$(find "$files_dir" -maxdepth 1 -type f -printf '%f\n' | sort)"
         assert_eq "$before_files" "$after_files" \
             "preflight: direct non-writable run creates no new files"
-        assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "preflight: direct failure releases lock"
+        assert_lock_released "$TEST_BACKUP_DIR" "preflight: direct failure releases lock"
         assert_no_residue "$TEST_BACKUP_DIR" "preflight: direct failure cleans staging"
     else
         skip "preflight: non-writable month/files check skipped when running as root"
@@ -7830,13 +7870,20 @@ EOF
 
     # Lock conflict is detected in the core before sudo; the other lock is untouched.
     mkdir -p "$TEST_BACKUP_DIR"
-    rm -f -- "$TEST_BACKUP_DIR/.backup.lock" "$T/lock_held"
-    (
-        exec 9>"$TEST_BACKUP_DIR/.backup.lock"
-        flock -n 9 || exit 9
-        : > "$T/lock_held"
-        sleep 20
-    ) &
+    rm -f -- "$T/lock_held"
+    python3 - "$TEST_BACKUP_DIR" "$T/lock_held" <<'PY' &
+import fcntl
+import os
+import sys
+import time
+
+backup_dir, marker = sys.argv[1:3]
+fd = os.open(backup_dir, os.O_RDONLY | os.O_DIRECTORY)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+with open(marker, "w", encoding="utf-8") as handle:
+    handle.write("held\n")
+time.sleep(20)
+PY
     lock_pid=$!
     for i in {1..100}; do
         [[ -e "$T/lock_held" ]] && break
@@ -7846,43 +7893,50 @@ EOF
     RUN_INPUT="$PASSWORD"
     run_create "$out"
     rc=$?
+    if flock -n "$TEST_BACKUP_DIR" true 2>/dev/null; then
+        fail "preflight: failed lock attempt preserves other directory lock"
+    else
+        pass "preflight: failed lock attempt preserves other directory lock"
+    fi
     kill "$lock_pid" 2>/dev/null || true
     wait "$lock_pid" 2>/dev/null || true
     assert_status 2 "$rc" "preflight: concurrent backup lock conflict exits 2"
     assert_contains "$out" "Another backup process is already running" "preflight: lock conflict error is reported"
     assert_eq "" "$(cat "$TEST_SUDO_LOG")" "preflight: lock check happens before sudo"
-    assert_file_exists "$TEST_BACKUP_DIR/.backup.lock" "preflight: failed lock attempt preserves other lock file"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "preflight: lock conflict creates no lock file"
+    assert_lock_released "$TEST_BACKUP_DIR" "preflight: other directory lock releases when holder exits"
     assert_no_residue "$TEST_BACKUP_DIR" "preflight: lock conflict leaves no staging residue"
 
     # After the lock is free the same backup succeeds.
-    rm -f -- "$TEST_BACKUP_DIR/.backup.lock"
     RUN_INPUT="$PASSWORD"
     run_create "$out"
     rc=$?
     assert_status 0 "$rc" "preflight: backup succeeds after lock is released"
-    assert_lock_released "$TEST_BACKUP_DIR/.backup.lock" "preflight: successful backup releases lock"
+    assert_lock_released "$TEST_BACKUP_DIR" "preflight: successful backup releases lock"
     assert_no_residue "$TEST_BACKUP_DIR" "preflight: successful backup leaves no residue"
 }
 
-test_backup_lock_file_persistent() {
-    local out rc lock inode_before inode_after
-    init_case t_lock_persistent
+test_backup_lock_directory() {
+    local out rc inode_before inode_after mode_before
+    init_case t_lock_directory
     out="$T/out"
-    lock="$TEST_BACKUP_DIR/.backup.lock"
-    printf 'persistent-lock\n' > "$T/data/lock.txt"
+    printf 'directory-lock\n' > "$T/data/lock.txt"
     printf '%s\n' "$T/data/lock.txt" > "$TEST_INCLUDE"
     write_files_config none auto
+
+    inode_before="$(stat -c '%i' -- "$TEST_BACKUP_DIR")"
+    mode_before="$(stat -c '%a' -- "$TEST_BACKUP_DIR")"
 
     RUN_INPUT="$PASSWORD"
     run_create "$out"
     rc=$?
-    assert_status 0 "$rc" "persistent lock: create succeeds"
-    assert_lock_released "$lock" "persistent lock: lock released after create (file remains)"
-    assert_file_exists "$lock" "persistent lock: lock file remains after create"
-    assert_eq "600" "$(stat -c '%a' -- "$lock")" "persistent lock: lock file mode is 0600"
-    inode_before="$(stat -c '%i' -- "$lock")"
+    assert_status 0 "$rc" "directory lock: create succeeds"
+    assert_lock_released "$TEST_BACKUP_DIR" "directory lock: lock released after create"
+    assert_file_missing "$TEST_BACKUP_DIR/.backup.lock" "directory lock: create creates no lock file"
 
     if PYTHONPATH="$SRC_DIR" python3 - "$TEST_BACKUP_DIR" <<'PY'
+import fcntl
+import os
 import sys
 from pathlib import Path
 
@@ -7891,13 +7945,28 @@ from backup_tools.preflight import BackupLock
 
 backup_dir = sys.argv[1]
 lock_path = Path(backup_dir) / ".backup.lock"
-inode_before = lock_path.stat().st_ino
+inode_before = os.stat(backup_dir).st_ino
+
+
+def assert_unlocked(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+
 
 lock = BackupLock(backup_dir)
 lock.acquire()
 assert lock.held
-assert lock_path.exists()
-assert lock_path.stat().st_ino == inode_before
+assert not lock_path.exists()
+assert os.stat(backup_dir).st_ino == inode_before
+try:
+    assert_unlocked(backup_dir)
+except BlockingIOError:
+    pass
+else:
+    raise AssertionError("directory unexpectedly unlocked while BackupLock held")
 
 other = BackupLock(backup_dir)
 try:
@@ -7909,25 +7978,34 @@ else:
 
 lock.release()
 assert not lock.held
-assert lock_path.exists()
-assert lock_path.stat().st_ino == inode_before
+assert not lock_path.exists()
+assert os.stat(backup_dir).st_ino == inode_before
+assert_unlocked(backup_dir)
 
 reopened = BackupLock(backup_dir)
 reopened.acquire()
 assert reopened.held
 reopened.release()
-assert lock_path.exists()
-assert lock_path.stat().st_ino == inode_before
+assert not lock_path.exists()
+assert os.stat(backup_dir).st_ino == inode_before
+
+lock_path.write_text("legacy\n", encoding="utf-8")
+legacy = BackupLock(backup_dir)
+legacy.acquire()
+legacy.release()
+assert lock_path.read_text(encoding="utf-8") == "legacy\n"
+lock_path.unlink()
 PY
     then
-        pass "persistent lock: release keeps inode and descriptor close unlocks"
+        pass "directory lock: descriptor locks BACKUP_DIR and release unlocks without artifacts"
     else
-        fail "persistent lock: release keeps inode and descriptor close unlocks"
+        fail "directory lock: descriptor locks BACKUP_DIR and release unlocks without artifacts"
     fi
 
-    inode_after="$(stat -c '%i' -- "$lock")"
-    assert_eq "$inode_before" "$inode_after" "persistent lock: inode unchanged after lock reuse"
-    assert_lock_released "$lock" "persistent lock: lock released after direct reuse (file remains)"
+    inode_after="$(stat -c '%i' -- "$TEST_BACKUP_DIR")"
+    assert_eq "$inode_before" "$inode_after" "directory lock: directory inode unchanged"
+    assert_eq "$mode_before" "$(stat -c '%a' -- "$TEST_BACKUP_DIR")" "directory lock: directory mode unchanged"
+    assert_lock_released "$TEST_BACKUP_DIR" "directory lock: lock released after direct reuse"
 }
 
 test_metadata_preservation() {
@@ -8176,7 +8254,7 @@ PY
             'check_device = false' \
             '--no-check-device' \
             'BACKUP_DIR/YYYY.MM/files' \
-            '.backup.lock' \
+            'flock' \
             'inode'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
@@ -8184,7 +8262,8 @@ PY
             'create_system_backup.sh' 'create_incus_backup.sh' \
             'repack_backup.sh' 'backup_common.sh' \
             'backup_tools_files.py' 'backup_tools_incus.py' \
-            'backup-tools files check' 'backup-tools incus check'; do
+            'backup-tools files check' 'backup-tools incus check' \
+            '.backup.lock'; do
             assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
         done
     done
@@ -8215,11 +8294,11 @@ PY
         for pattern in 'DirectoryModuleProvider' 'BuiltinModuleProvider' \
             'module.py' 'BACKUP_TOOLS_MODULES_DIR' 'squashfs-luks-key-v1' \
             'aes-xts-plain64' 'backup-image-' 'luksUUID' 'test-passphrase' \
-            'mksquashfs -noappend' '.backup.lock'; do
+            'mksquashfs -noappend' 'O_DIRECTORY' 'flock'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
-            'PythonDirectoryProvider'; do
+            'PythonDirectoryProvider' '.backup.lock'; do
             assert_not_contains "$doc" "$stale" "$label has no stale reference: $stale"
         done
     done
@@ -8266,7 +8345,7 @@ test_summary_formatting
 test_sigint_clears_progress_before_warn
 test_multi_module_orchestration
 test_preflight_core_errors
-test_backup_lock_file_persistent
+test_backup_lock_directory
 test_metadata_preservation
 test_packaging_docs_and_clean_tree
 

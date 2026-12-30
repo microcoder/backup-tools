@@ -77,10 +77,10 @@ For unusual setups, the mount point check can be disabled with
 `BACKUP_SKIP_MOUNT_CHECK=1`. The free-space check is skipped when
 `min_free_mb = 0`.
 
-A shared lock prevents concurrent `create` and `repack` operations across all
-modules. The lock file `BACKUP_DIR/.backup.lock` remains in place between runs;
-the lock itself is released when a run ends. `backup-tools check`,
-`backup-tools files verify`, and
+A shared advisory lock (`flock`) on the `BACKUP_DIR` directory prevents
+concurrent `create` and `repack` operations across all modules. No lock file is
+created in `BACKUP_DIR`; the lock is released automatically when a run ends.
+`backup-tools check`, `backup-tools files verify`, and
 `backup-tools files mount/umount/list/extract` do not take the lock and may run
 while backups or repacking are in progress.
 

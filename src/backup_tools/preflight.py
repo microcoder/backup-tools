@@ -80,12 +80,11 @@ def check_writable_dir(directory: str) -> None:
 
 
 class BackupLock:
-    """Exclusive non-blocking lock on the permanent BACKUP_DIR/.backup.lock file."""
+    """Exclusive non-blocking lock on the BACKUP_DIR directory."""
 
     def __init__(self, backup_dir: str) -> None:
 
         self.backup_dir: Path = Path(backup_dir)
-        self.lock_path: Path = self.backup_dir / ".backup.lock"
         self.fd: int | None = None
         self.held: bool = False
 
@@ -96,14 +95,26 @@ class BackupLock:
         except OSError as exc:
             raise PreflightError(f"Cannot create BACKUP_DIR: {self.backup_dir}") from exc
         try:
-            fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            fd = os.open(
+                self.backup_dir,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC,
+            )
         except OSError as exc:
-            raise PreflightError(f"Cannot open lock file: {self.lock_path}") from exc
+            raise PreflightError(
+                f"Cannot open BACKUP_DIR for locking: {self.backup_dir}"
+            ) from exc
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             os.close(fd)
-            raise PreflightError(f"Another backup process is already running (lock: {self.lock_path})") from exc
+            raise PreflightError(
+                f"Another backup process is already running (lock: {self.backup_dir})"
+            ) from exc
+        except OSError as exc:
+            os.close(fd)
+            raise PreflightError(
+                f"Cannot lock BACKUP_DIR: {self.backup_dir}: {exc}"
+            ) from exc
         self.fd = fd
         self.held = True
 

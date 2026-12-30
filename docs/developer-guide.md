@@ -751,10 +751,14 @@ check.
 
 ### Shared lock and staging
 
-- `BACKUP_DIR/.backup.lock` is acquired with a non-blocking exclusive `flock`.
-  A second backup or locked action fails before module work. The lock file is
-  permanent and stays in place; closing the descriptor releases the advisory
-  lock.
+- The `BACKUP_DIR` directory is opened read-only (`O_RDONLY | O_DIRECTORY |
+  O_CLOEXEC`) and locked with a non-blocking exclusive `flock`. A second
+  backup or locked action fails before module work. No lock file is created;
+  closing the descriptor releases the advisory lock. The stable directory inode
+  avoids unlink/flock races and per-file ownership conflicts between root and
+  user runs. Filesystems must support `flock` on directories and the process
+  needs read access to `BACKUP_DIR`; unsupported filesystems fail during
+  preflight.
 - Staging directories are created under `BACKUP_DIR` as `.tmp-backup-tools-*`
   with mode `0700`. They are used for monthly staging and cleaned up in
   `finally`; cleanup may fall back to sudo after privileged work.

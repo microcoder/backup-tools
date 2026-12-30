@@ -271,7 +271,7 @@ creating directories. `verify --dry-run` reports planned checks without `sudo`,
 GPG, or `cryptsetup`. See the English help for exact plans and exit codes.
 
 `backup-tools create` runs the modules listed in `[general].modules` in order
-while holding the shared lock `BACKUP_DIR/.backup.lock` and a staging
+while holding a shared `flock` lock on the `BACKUP_DIR` directory and a staging
 directory. `--full` is forwarded only to modules whose `create` action
 declares a `full` option (`files`) and is rejected if no enabled module
 supports it. If `incus` is installed but not enabled, it can be run explicitly
