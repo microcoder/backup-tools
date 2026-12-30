@@ -79,7 +79,9 @@ less /usr/share/doc/backup-tools/help.ru.md
 пропускается при `min_free_mb = 0`.
 
 Общая блокировка запрещает одновременные `create` и `repack` для всех
-модулей. Команды `backup-tools check`, `backup-tools files verify` и
+модулей. Файл блокировки `BACKUP_DIR/.backup.lock` остаётся на месте между
+запусками; сама блокировка освобождается при завершении запуска. Команды
+`backup-tools check`, `backup-tools files verify` и
 `backup-tools files mount/umount/list/extract` блокировку не берут и могут
 работать во время создания или перепаковки резервных копий.
 

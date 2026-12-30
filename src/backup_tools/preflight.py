@@ -80,7 +80,7 @@ def check_writable_dir(directory: str) -> None:
 
 
 class BackupLock:
-    """Exclusive non-blocking lock on BACKUP_DIR/.backup.lock."""
+    """Exclusive non-blocking lock on the permanent BACKUP_DIR/.backup.lock file."""
 
     def __init__(self, backup_dir: str) -> None:
 
@@ -112,15 +112,10 @@ class BackupLock:
         if self.fd is None:
             return
         try:
-            try:
-                os.unlink(self.lock_path)
-            except OSError:
-                pass
+            os.close(self.fd)
+        except OSError:
+            pass
         finally:
-            try:
-                os.close(self.fd)
-            except OSError:
-                pass
             self.fd = None
             self.held = False
 

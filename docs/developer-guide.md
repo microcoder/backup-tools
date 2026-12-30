@@ -753,7 +753,8 @@ check.
 
 - `BACKUP_DIR/.backup.lock` is acquired with a non-blocking exclusive `flock`.
   A second backup or locked action fails before module work. The lock file is
-  unlinked on release.
+  permanent and stays in place; closing the descriptor releases the advisory
+  lock.
 - Staging directories are created under `BACKUP_DIR` as `.tmp-backup-tools-*`
   with mode `0700`. They are used for monthly staging and cleaned up in
   `finally`; cleanup may fall back to sudo after privileged work.
