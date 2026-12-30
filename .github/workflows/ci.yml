@@ -98,6 +98,7 @@ jobs:
             usr/lib/backup-tools/backup_tools/cli.py \
             usr/lib/backup-tools/backup_tools/config.py \
             usr/lib/backup-tools/backup_tools/errors.py \
+            usr/lib/backup-tools/backup_tools/formatting.py \
             usr/lib/backup-tools/backup_tools/log.py \
             usr/lib/backup-tools/backup_tools/modules.py \
             usr/lib/backup-tools/backup_tools/preflight.py \

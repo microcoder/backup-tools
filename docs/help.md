@@ -4,7 +4,7 @@
 
 ## Purpose and components
 
-`backup-tools` 0.10 is a modular backup tool for Linux systems and Incus
+`backup-tools` 0.11 is a modular backup tool for Linux systems and Incus
 environments. It provides:
 
 - `files` — file-level system backups, monthly incremental tar chains,
@@ -337,7 +337,7 @@ Commands:
 | `backup-tools modules [info MODULE]` | List installed modules or show metadata and enabled state for one module |
 | `backup-tools check [MODULE]` | Check enabled modules or one module |
 | `backup-tools help [MODULE [ACTION]]` | Show help for commands, modules, or actions |
-| `backup-tools version`, `--version`, `-v` | Show the version (`0.10.0`) |
+| `backup-tools version`, `--version`, `-v` | Show the version (`0.11.0`) |
 
 `check` is available only through `backup-tools check [MODULE]`: direct
 `backup-tools <module> check` calls and module help for `check` are rejected,

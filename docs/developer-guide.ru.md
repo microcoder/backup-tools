@@ -1,8 +1,8 @@
-# backup-tools 0.10: руководство для разработчиков
+# backup-tools 0.11: руководство для разработчиков
 
 [English](developer-guide.md) | **Русский**
 
-Этот документ — руководство для разработчиков `backup-tools` 0.10: архитектура,
+Этот документ — руководство для разработчиков `backup-tools` 0.11: архитектура,
 API модулей, внутреннее устройство, упаковка и тестирование. Инструкции по CLI,
 шифрованию и восстановлению см. в [help.ru.md](help.ru.md). Правила написания
 кода см. в [coding-style.md](coding-style.md).
@@ -156,7 +156,7 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
 class FilesModule(BackupModule):
 
     id = "files"
-    version = "0.10.0"
+    version = "0.11.0"
     api_version = 1
     description = "File-level system backup"
 ```

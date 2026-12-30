@@ -71,7 +71,7 @@ source archive for tag `v$pkgver` and verifies its pinned SHA-256 checksum:
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U backup-tools-0.10.0-1-any.pkg.tar.zst
+sudo pacman -U backup-tools-0.11.0-1-any.pkg.tar.zst
 ```
 
 When preparing a release, push the `vX.Y.Z` tag, update `sha256sums` in

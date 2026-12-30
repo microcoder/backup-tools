@@ -1,9 +1,9 @@
-# backup-tools 0.10 developer guide
+# backup-tools 0.11 developer guide
 
 **English** | [Русский](developer-guide.ru.md)
 
 This developer guide describes the architecture, module API, internals,
-packaging, and testing of `backup-tools` 0.10. For CLI usage, encryption
+packaging, and testing of `backup-tools` 0.11. For CLI usage, encryption
 workflows, and recovery procedures see [help.md](help.md). For coding
 conventions see [coding-style.md](coding-style.md).
 
@@ -160,7 +160,7 @@ A module class declares:
 class FilesModule(BackupModule):
 
     id = "files"
-    version = "0.10.0"
+    version = "0.11.0"
     api_version = 1
     description = "File-level system backup"
 ```

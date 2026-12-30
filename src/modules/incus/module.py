@@ -513,7 +513,7 @@ class IncusBackup:
 
 class IncusModule(BackupModule):
     id = "incus"
-    version = "0.10.0"
+    version = "0.11.0"
     description = "Incus instances, profiles, networks and databases backup"
 
     def __init__(self, context: ModuleContext) -> None:

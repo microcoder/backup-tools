@@ -75,7 +75,7 @@ GPG key bundle либо в обычный SquashFS-образ.
 ```bash
 cd packaging/arch
 makepkg -f
-sudo pacman -U backup-tools-0.10.0-1-any.pkg.tar.zst
+sudo pacman -U backup-tools-0.11.0-1-any.pkg.tar.zst
 ```
 
 При подготовке релиза запушьте тег `vX.Y.Z`, обновите `sha256sums` в
