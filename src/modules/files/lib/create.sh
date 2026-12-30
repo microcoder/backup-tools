@@ -216,6 +216,10 @@ print_dry_run() {
     log_info "Include list: $FILES_INCLUDE_LIST"
     log_info "Exclude list: $FILES_EXCLUDE_LIST"
     log_info "One file system: $FILES_ONE_FILE_SYSTEM"
+    log_info "Check device: $FILES_CHECK_DEVICE"
+    log_info "Verify: $FILES_VERIFY"
+    log_info "Zstd level: $FILES_ZSTD_LEVEL"
+    log_info "Threads: $FILES_THREADS"
     log_info "Files: would create ${archive_type} archive ${BACKUP_DIR_FILES}/backup_files_${DATETIME}_${archive_type}${ext}"
     write_response 1 0 "dry run: would create ${archive_type} archive"
     return 0

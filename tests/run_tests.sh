@@ -22,6 +22,7 @@ GPG_UID_2='Recovery Key <recovery@localhost>'
 PASSWORD='testpass'
 BASE_PATH="$PATH"
 REAL_TAR="$(type -P tar)"
+REAL_ZSTD="$(type -P zstd)"
 REAL_DD="$(type -P dd)"
 REAL_GPG="$(type -P gpg)"
 REAL_CRYPTSETUP="$(type -P cryptsetup)"
@@ -1224,6 +1225,22 @@ test_core_cli_help_config() {
         "files create help documents one_file_system override"
     assert_contains "$out" "does not cross into other" \
         "files create help warns about separate filesystems"
+    assert_contains "$out" "--check-device[=true|false]" \
+        "files create help documents --check-device"
+    assert_contains "$out" "modules.files.check_device" \
+        "files create help documents check_device override"
+    assert_contains "$out" "--verify=auto|always|never" \
+        "files create help documents --verify"
+    assert_contains "$out" "modules.files.verify" \
+        "files create help documents verify override"
+    assert_contains "$out" "--zstd-level=N" \
+        "files create help documents --zstd-level"
+    assert_contains "$out" "modules.files.zstd_level" \
+        "files create help documents zstd_level override"
+    assert_contains "$out" "--threads=N" \
+        "files create help documents --threads"
+    assert_contains "$out" "modules.files.threads" \
+        "files create help documents threads override"
     assert_contains "$out" "--include-list=PATH" \
         "files create help documents --include-list"
     assert_contains "$out" "--exclude-list=PATH" \
@@ -3038,6 +3055,15 @@ EOF
     chmod +x "$T/bin/tar"
 }
 
+install_zstd_args_wrapper() {
+    cat > "$T/bin/zstd" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/zstd.args"
+exec "$REAL_ZSTD" "\$@"
+EOF
+    chmod +x "$T/bin/zstd"
+}
+
 test_files_one_file_system() {
     local out rc mnow files_dir D archive
 
@@ -3630,6 +3656,341 @@ test_files_incremental_device_check() {
         "incremental log reports new directory"
     assert_contains "$out" "tree/created" "new-directory warning names created path"
 }
+test_files_cli_create_overrides() {
+    local out rc mnow files_dir D archive pub_home arg
+    local -i i
+
+    init_case t_cli_create_overrides_dry
+    out="$T/out"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D/keep.txt" > "$TEST_INCLUDE"
+    write_files_config none auto
+    sed -i "s|^backup_dir = .*|backup_dir = \"$T/dry-override-backup\"|" "$TEST_CONFIG"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 0 "$rc" "CLI override defaults dry-run succeeds"
+    assert_contains "$out" "Check device: false" \
+        "dry-run reports default check_device"
+    assert_contains "$out" "Verify: auto" "dry-run reports default verify"
+    assert_contains "$out" "Zstd level: 1" "dry-run reports default zstd level"
+    assert_contains "$out" "Threads: 1" "dry-run reports default threads"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create \
+        --check-device=true --verify=always --zstd-level=7 --threads=4
+    rc=$?
+    assert_status 0 "$rc" "CLI override --key=value dry-run succeeds"
+    assert_contains "$out" "Check device: true" "dry-run reports --check-device=true"
+    assert_contains "$out" "Verify: always" "dry-run reports --verify=always"
+    assert_contains "$out" "Zstd level: 7" "dry-run reports --zstd-level=7"
+    assert_contains "$out" "Threads: 4" "dry-run reports --threads=4"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create \
+        --check-device false --verify never --zstd-level 3 --threads 2
+    rc=$?
+    assert_status 0 "$rc" "CLI override --key value dry-run succeeds"
+    assert_contains "$out" "Check device: false" \
+        "dry-run reports --check-device false"
+    assert_contains "$out" "Verify: never" "dry-run reports --verify never"
+    assert_contains "$out" "Zstd level: 3" "dry-run reports --zstd-level 3"
+    assert_contains "$out" "Threads: 2" "dry-run reports --threads 2"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --check-device --one-file-system=false
+    rc=$?
+    assert_status 0 "$rc" "bare --check-device before option dry-run succeeds"
+    assert_contains "$out" "Check device: true" \
+        "bare --check-device before option means true"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create \
+        --check-device=true --check-device false \
+        --verify=never --verify always \
+        --zstd-level=2 --zstd-level 8 \
+        --threads=9 --threads 1
+    rc=$?
+    assert_status 0 "$rc" "repeated CLI override options dry-run succeeds"
+    assert_contains "$out" "Check device: false" \
+        "last repeated --check-device value wins"
+    assert_contains "$out" "Verify: always" \
+        "last repeated --verify value wins"
+    assert_contains "$out" "Zstd level: 8" \
+        "last repeated --zstd-level value wins"
+    assert_contains "$out" "Threads: 1" "last repeated --threads value wins"
+    assert_true "CLI override dry-run does not create BACKUP_DIR" \
+        test ! -e "$T/dry-override-backup"
+
+    # Config values are used by default and CLI overrides them for one run
+    # in both directions without modifying the configuration file.
+    write_files_config none never 'check_device = true'
+    sed -i 's/^zstd_level = .*/zstd_level = 9/; s/^threads = .*/threads = 3/' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create
+    rc=$?
+    assert_status 0 "$rc" "config override defaults dry-run succeeds"
+    assert_contains "$out" "Check device: true" \
+        "dry-run reports config check_device=true"
+    assert_contains "$out" "Verify: never" "dry-run reports config verify=never"
+    assert_contains "$out" "Zstd level: 9" "dry-run reports config zstd_level=9"
+    assert_contains "$out" "Threads: 3" "dry-run reports config threads=3"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create \
+        --check-device=false --verify=auto --zstd-level=2 --threads=0
+    rc=$?
+    assert_status 0 "$rc" "CLI overrides config values in dry-run"
+    assert_contains "$out" "Check device: false" \
+        "CLI --check-device=false overrides config true"
+    assert_contains "$out" "Verify: auto" "CLI --verify=auto overrides config never"
+    assert_contains "$out" "Zstd level: 2" \
+        "CLI --zstd-level=2 overrides config 9"
+    assert_contains "$out" "Threads: 0" "CLI --threads=0 overrides config 3"
+    assert_contains "$TEST_CONFIG" "check_device = true" \
+        "CLI override leaves config check_device unchanged"
+    assert_contains "$TEST_CONFIG" 'verify = "never"' \
+        "CLI override leaves config verify unchanged"
+    assert_contains "$TEST_CONFIG" "zstd_level = 9" \
+        "CLI override leaves config zstd_level unchanged"
+    assert_contains "$TEST_CONFIG" "threads = 3" \
+        "CLI override leaves config threads unchanged"
+
+    # Effective values reach tar and zstd; verify=never skips verification.
+    init_case t_cli_create_overrides_real
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'one\n' > "$D/one.txt"
+    printf '%s\n' "$D/one.txt" > "$TEST_INCLUDE"
+    write_files_config none auto 'check_device = true'
+    install_onefs_tar_wrapper
+    install_zstd_args_wrapper
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --check-device=false --verify auto \
+        --zstd-level=4 --threads=3
+    rc=$?
+    assert_status 0 "$rc" "CLI override real create succeeds"
+    assert_contains "$T/tar.args" "--no-check-device" \
+        "CLI --check-device=false overrides config true and passes --no-check-device"
+    assert_not_contains "$T/tar.args" "--check-device" \
+        "CLI --check-device=false does not pass --check-device"
+    if grep -Fxq -- '--threads=3 -4' "$T/zstd.args"; then
+        pass "CLI --threads and --zstd-level reach zstd"
+    else
+        fail "CLI --threads and --zstd-level reach zstd" \
+            "expected zstd args '--threads=3 -4'; got: $(tr '\n' ';' < "$T/zstd.args")"
+    fi
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "CLI override real create creates archive"
+    assert_eq "true" "$(manifest_verified "$files_dir/manifest.txt")" \
+        "CLI --verify=auto verifies archive in none mode"
+
+    sleep 1
+    printf 'two\n' > "$D/one.txt"
+    sed -i 's/^check_device = .*/check_device = false/; s/^verify = .*/verify = "auto"/' "$TEST_CONFIG"
+    rm -f -- "$T/tar.args" "$T/zstd.args"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --check-device --verify never \
+        --zstd-level 5 --threads 0
+    rc=$?
+    assert_status 0 "$rc" "CLI bare check-device and never verify create succeeds"
+    assert_contains "$T/tar.args" "--check-device" \
+        "bare CLI --check-device overrides config false and passes --check-device"
+    assert_not_contains "$T/tar.args" "--no-check-device" \
+        "bare CLI --check-device does not pass --no-check-device"
+    if grep -Fxq -- '--threads=0 -5' "$T/zstd.args"; then
+        pass "CLI space-form --zstd-level and --threads reach zstd"
+    else
+        fail "CLI space-form --zstd-level and --threads reach zstd" \
+            "expected zstd args '--threads=0 -5'; got: $(tr '\n' ';' < "$T/zstd.args")"
+    fi
+    assert_contains "$out" "Skipping files archive verification (verify = never)" \
+        "CLI --verify never skips verification"
+    if grep -Fq -- '--test' "$T/zstd.args"; then
+        fail "CLI --verify never skips zstd verification" \
+            "unexpected zstd --test call"
+    else
+        pass "CLI --verify never skips zstd verification"
+    fi
+    assert_eq "false" "$(manifest_verified "$files_dir/manifest.txt")" \
+        "CLI --verify never records unverified manifest"
+    assert_contains "$TEST_CONFIG" 'verify = "auto"' \
+        "CLI --verify never leaves config unchanged"
+
+    # GPG verify policy overrides work against a public-only keyring.
+    init_case t_cli_create_overrides_gpg
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'secret\n' > "$D/secret.txt"
+    printf '%s\n' "$D/secret.txt" > "$TEST_INCLUDE"
+    pub_home="$T/pub-gnupg"
+    make_public_only_home "$GPG_UID" "$pub_home"
+    write_files_config gpg auto "gpg_home = \"$pub_home\""
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --verify=always
+    rc=$?
+    assert_status 2 "$rc" "CLI --verify=always without private key exits 2"
+    assert_contains "$out" \
+        "No recipient GPG key has a usable secret key (verify = always requires one)" \
+        "CLI --verify=always failure reports missing private key"
+    assert_eq "" "$(find "$TEST_BACKUP_DIR" -name 'backup_files_*' -print -quit 2>/dev/null)" \
+        "CLI --verify=always failure creates no archive"
+
+    write_files_config gpg always "gpg_home = \"$pub_home\""
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --verify=never --full
+    rc=$?
+    assert_status 0 "$rc" "CLI --verify=never overrides config always without private key"
+    assert_contains "$out" "Skipping files archive verification (verify = never)" \
+        "CLI --verify=never reports skipped verification"
+    archive="$(find "$TEST_BACKUP_DIR/$mnow/files" -maxdepth 1 -name 'backup_files_*_full.tar.zst.gpg' -print -quit)"
+    assert_file_exists "$archive" "CLI --verify=never creates gpg archive"
+    assert_eq "false" "$(manifest_verified "$TEST_BACKUP_DIR/$mnow/files/manifest.txt")" \
+        "CLI --verify=never records unverified gpg manifest"
+    assert_contains "$TEST_CONFIG" 'verify = "always"' \
+        "CLI --verify=never leaves gpg config unchanged"
+
+    # Invalid CLI values exit 2 before tar; invalid config is still rejected
+    # even when a valid CLI option overrides the setting.
+    init_case t_cli_create_overrides_errors
+    out="$T/out"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D/keep.txt" > "$TEST_INCLUDE"
+    write_files_config none auto
+    sed -i "s|^backup_dir = .*|backup_dir = \"$T/invalid-override-backup\"|" "$TEST_CONFIG"
+
+    local -a bad_check=(
+        '--check-device=maybe'
+        '--check-device='
+        '--check-device TRUE'
+        '--check-device=1'
+        '--verify=maybe'
+        '--verify='
+        '--verify=Auto'
+        '--verify maybe'
+        '--verify'
+        '--zstd-level=abc'
+        '--zstd-level=-1'
+        '--zstd-level=1.5'
+        '--zstd-level='
+        '--zstd-level -1'
+        '--zstd-level'
+        '--threads=abc'
+        '--threads=-1'
+        '--threads='
+        '--threads -2'
+        '--threads'
+    )
+    for ((i = 0; i < ${#bad_check[@]}; i++)); do
+        arg="${bad_check[i]}"
+        RUN_INPUT=""
+        # shellcheck disable=SC2086
+        run_cli "$out" --dry-run files create $arg
+        rc=$?
+        assert_status 2 "$rc" "invalid CLI override '$arg' exits 2"
+        if [[ "$arg" == --check-device* || "$arg" == --no-check-device ]]; then
+            assert_contains "$out" "Invalid boolean value for --check-device" \
+                "invalid CLI override '$arg' reports boolean error"
+        elif [[ "$arg" == --verify* ]]; then
+            if [[ "$arg" == "--verify" ]]; then
+                assert_contains "$out" "Option --verify requires a value" \
+                    "missing --verify value is reported"
+            else
+                assert_contains "$out" "Option --verify must be 'auto', 'always' or 'never'" \
+                    "invalid --verify '$arg' is reported"
+            fi
+        elif [[ "$arg" == --zstd-level* ]]; then
+            if [[ "$arg" == "--zstd-level" ]]; then
+                assert_contains "$out" "Option --zstd-level requires a value" \
+                    "missing --zstd-level value is reported"
+            elif [[ "$arg" == *"-1" ]]; then
+                assert_contains "$out" "Option --zstd-level must be a non-negative integer" \
+                    "negative --zstd-level is reported"
+            else
+                assert_contains "$out" "Invalid integer value for --zstd-level" \
+                    "invalid --zstd-level '$arg' is reported"
+            fi
+        else
+            if [[ "$arg" == "--threads" ]]; then
+                assert_contains "$out" "Option --threads requires a value" \
+                    "missing --threads value is reported"
+            elif [[ "$arg" == *"-2" || "$arg" == "--threads=-1" ]]; then
+                assert_contains "$out" "Option --threads must be a non-negative integer" \
+                    "negative --threads is reported"
+            else
+                assert_contains "$out" "Invalid integer value for --threads" \
+                    "invalid --threads '$arg' is reported"
+            fi
+        fi
+    done
+    assert_true "invalid CLI overrides do not create BACKUP_DIR" \
+        test ! -e "$T/invalid-override-backup"
+
+    # --no-check-device is an unknown option rather than a boolean error.
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --no-check-device
+    rc=$?
+    assert_status 2 "$rc" "--no-check-device exits 2"
+    assert_contains "$out" "Unknown option for files create: --no-check-device" \
+        "--no-check-device is reported as unknown"
+
+    write_files_config none auto
+    sed -i 's/^verify = .*/verify = "bogus"/' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --verify=never
+    rc=$?
+    assert_status 2 "$rc" "invalid config verify is rejected despite CLI override"
+    assert_contains "$out" "Setting 'modules.files.verify' must be 'auto', 'always' or 'never'" \
+        "invalid config verify error is reported with CLI override"
+    write_files_config none auto
+    sed -i 's/^zstd_level = .*/zstd_level = "high"/' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --zstd-level=3
+    rc=$?
+    assert_status 2 "$rc" "invalid config zstd_level is rejected despite CLI override"
+    assert_contains "$out" "Setting 'modules.files.zstd_level' must be a non-negative integer" \
+        "invalid config zstd_level error is reported with CLI override"
+    write_files_config none auto
+    sed -i 's/^threads = .*/threads = -1/' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --threads=2
+    rc=$?
+    assert_status 2 "$rc" "invalid config threads is rejected despite CLI override"
+    assert_contains "$out" "Setting 'modules.files.threads' must be a non-negative integer" \
+        "invalid config threads error is reported with CLI override"
+    write_files_config none auto
+    sed -i 's/^threads = .*/threads = 1\ncheck_device = "no"/' "$TEST_CONFIG"
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --check-device
+    rc=$?
+    assert_status 2 "$rc" "invalid config check_device is rejected despite CLI override"
+    assert_contains "$out" "Setting 'modules.files.check_device' must be a boolean" \
+        "invalid config check_device error is reported with CLI override"
+
+    # The options are available only on direct files create.
+    write_files_config none auto
+    for arg in '--check-device' '--verify=always' '--zstd-level=3' '--threads=2'; do
+        RUN_INPUT=""
+        run_create "$out" "$arg"
+        rc=$?
+        assert_status 2 "$rc" "orchestrated create rejects $arg"
+        assert_contains "$out" "Unknown argument for create: $arg" \
+            "orchestrated create rejection is reported for $arg"
+    done
+}
+
 test_files_include_glob_with_tar_privileges() {
     local out rc files_dir D root_dir archive list
     local use_real_sudo=0
@@ -8963,6 +9324,14 @@ PY
             '--no-check-device' \
             'one_file_system = false' \
             '--one-file-system' \
+            '--check-device[=true|false]' \
+            '--verify=auto|always|never' \
+            '--zstd-level=N' \
+            '--threads=N' \
+            'Check device: true|false' \
+            'Verify: auto|always|never' \
+            'Zstd level: <N>' \
+            'Threads: <N>' \
             '--include-list=PATH' \
             '--exclude-list=PATH' \
             'BACKUP_DIR/YYYY.MM/files' \
@@ -9018,7 +9387,10 @@ PY
             'tri_state' '--one-file-system' 'one_file_system' \
             'One file system: true|false' '_resolve_cli_path' \
             'os.path.expanduser' 'BACKUP_TOOLS_MODULE_CFG_INCLUDE_LIST' \
-            'Include list: <path>' 'Exclude list: <path>'; do
+            'Include list: <path>' 'Exclude list: <path>' \
+            'check_device: bool | None = None' 'BACKUP_TOOLS_MODULE_CFG_*' \
+            'Check device: true|false' 'Verify: <policy>' \
+            'Zstd level: <N>' 'Threads: <N>'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
@@ -9039,6 +9411,7 @@ test_files_create_none
 test_files_exclude_backup_dir
 test_files_one_file_system
 test_files_cli_list_overrides
+test_files_cli_create_overrides
 test_files_include_glob_with_tar_privileges
 test_files_incremental_device_check
 test_files_gpg_keys_and_verify_policies

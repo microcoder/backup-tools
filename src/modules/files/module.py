@@ -295,6 +295,8 @@ class FilesModule(BackupModule):
     def create(
         self, args: Sequence[str], *, full: bool = False, one_file_system: bool | None = None,
         include_list: Path | None = None, exclude_list: Path | None = None,
+        check_device: bool | None = None, verify: str | None = None,
+        zstd_level: int | None = None, threads: int | None = None,
     ) -> ModuleResult:
 
         if args:
@@ -303,14 +305,30 @@ class FilesModule(BackupModule):
                 "(use 'backup-tools files create --help')"
             )
         overrides: dict[str, str] = {}
-        if one_file_system is not None:
-            if not isinstance(one_file_system, bool):
-                raise ModuleUsageError("Option --one-file-system must be true or false")
-            overrides["one_file_system"] = _display(one_file_system)
+        for option, value in (("one-file-system", one_file_system), ("check-device", check_device)):
+            if value is not None:
+                if not isinstance(value, bool):
+                    raise ModuleUsageError(f"Option --{option} must be true or false")
+                overrides[option.replace("-", "_")] = _display(value)
         if include_list is not None:
             overrides["include_list"] = _resolve_cli_path(include_list, "include-list")
         if exclude_list is not None:
             overrides["exclude_list"] = _resolve_cli_path(exclude_list, "exclude-list")
+        if verify is not None:
+            if not isinstance(verify, str) or verify not in ("auto", "always", "never"):
+                raise ModuleUsageError(
+                    "Option --verify must be 'auto', 'always' or 'never' "
+                    f"(got '{_display(verify)}')"
+                )
+            overrides["verify"] = verify
+        for option, value in (("zstd-level", zstd_level), ("threads", threads)):
+            if value is not None:
+                if type(value) is not int or value < 0:
+                    raise ModuleUsageError(
+                        f"Option --{option} must be a non-negative integer "
+                        f"(got '{_display(value)}')"
+                    )
+                overrides[option.replace("-", "_")] = str(value)
         return self._run_bash("create", [], full=full, overrides=overrides)
 
     @action(privileged=True, lock=True)

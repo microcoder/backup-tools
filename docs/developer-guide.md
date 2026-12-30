@@ -615,12 +615,21 @@ including `--dry-run`, logs `Excluding BACKUP_DIR from archive: <resolved path>`
 across reboots (for example Btrfs subvolumes). When the effective
 `one_file_system` value is `true`, `create.sh` passes `--one-file-system` to GNU
 tar for both full and incremental archives; when `false`, the option is omitted.
-`FilesModule.create()` declares `one_file_system: bool | None = None` as a
-valued Boolean option and converts an explicit value to a per-run
-`BACKUP_TOOLS_MODULE_CFG_ONE_FILE_SYSTEM` override in `_payload_env()`, so the
-CLI overrides the config in both directions without changing the config file.
-Orchestrated `backup-tools create` does not pass this override. `--dry-run`
-validates the effective value and logs `One file system: true|false`.
+`FilesModule.create()` declares `one_file_system: bool | None = None`,
+`check_device: bool | None = None`, `verify: str | None = None`,
+`zstd_level: int | None = None`, and `threads: int | None = None`, and converts
+explicit values to per-run `BACKUP_TOOLS_MODULE_CFG_*` overrides in
+`_payload_env()`, so the CLI overrides the config in both directions without
+changing the config file. Bash still validates the effective configuration and
+rejects invalid values even when overridden. Valued Boolean options accept only
+`true` or `false` (the bare form means `true`; there is no `--no-*` alias).
+`verify` must be `auto`, `always`, or `never`; `zstd_level` and `threads` must
+be non-negative integers (`threads = 0` means automatic). Invalid values fail
+with `ModuleUsageError` (exit 2) before tar starts. Orchestrated
+`backup-tools create` does not pass these overrides. `--dry-run` validates the
+effective values and logs `One file system: true|false`,
+`Check device: true|false`, `Verify: <policy>`, `Zstd level: <N>`, and
+`Threads: <N>`.
 
 `FilesModule.create()` also declares `include_list: Path | None = None` and
 `exclude_list: Path | None = None`. Explicit CLI paths pass through
@@ -651,7 +660,8 @@ Actions:
 
 - `check` (no privileged/lock flags);
 - `create` (`privileged=True`, `lock=True`, options `full`,
-  `one_file_system`, `include_list`, and `exclude_list`);
+  `one_file_system`, `check_device`, `verify`, `zstd_level`, `threads`,
+  `include_list`, and `exclude_list`);
 - `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`, defaults to
   `BACKUP_DIR/YYYY.MM/files` for the current month);
 - `verify` (`privileged=True`, optional `DIRECTORY`, defaults to

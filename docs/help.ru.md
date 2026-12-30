@@ -305,7 +305,9 @@ threads = 0
   переопределения на один запуск;
 - `check_device` — логическое значение (по умолчанию `false`); `false`
   передаёт `--no-check-device` при создании инкрементального архива tar,
-  `true` возвращает поведение GNU tar `--check-device`;
+  `true` возвращает поведение GNU tar `--check-device`; прямой вызов
+  `backup-tools files create` поддерживает `--check-device[=true|false]` для
+  переопределения на один запуск;
 - `one_file_system` — логическое значение (по умолчанию `false`); `true`
   передаёт GNU tar `--one-file-system` для полных и инкрементальных архивов,
   чтобы tar не переходил в другие файловые системы (например, отдельный
@@ -314,11 +316,17 @@ threads = 0
   `--one-file-system[=true|false]` для переопределения настройки на один запуск
   (без значения = `true`); у `backup-tools create` такой опции нет;
 - `encryption` — `"gpg"` (по умолчанию) или `"none"`;
-- `verify` — `"auto"` (по умолчанию), `"always"` или `"never"`;
+- `verify` — `"auto"` (по умолчанию), `"always"` или `"never"`; прямой вызов
+  `backup-tools files create` поддерживает `--verify=auto|always|never` для
+  переопределения на один запуск;
 - `gpg_recipients` — список получателей (обязателен в режиме `gpg`);
 - `gpg_home` — необязательный каталог GNUPGHOME;
-- `zstd_level` — неотрицательное целое (по умолчанию `19`);
-- `threads` — неотрицательное целое, `0` = автоматически (по умолчанию `0`).
+- `zstd_level` — неотрицательное целое (по умолчанию `19`); прямой вызов
+  `backup-tools files create` поддерживает `--zstd-level=N` для
+  переопределения на один запуск;
+- `threads` — неотрицательное целое, `0` = автоматически (по умолчанию `0`);
+  прямой вызов `backup-tools files create` поддерживает `--threads=N` для
+  переопределения на один запуск.
 
 `[modules.incus]`:
 
@@ -369,8 +377,14 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 
 ```bash
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--check-device[=true|false]]
+                          [--verify=auto|always|never]
+                          [--zstd-level=N] [--threads=N]
                           [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--check-device[=true|false]]
+                                    [--verify=auto|always|never]
+                                    [--zstd-level=N] [--threads=N]
                                     [--include-list=PATH] [--exclude-list=PATH]
 backup-tools files repack [DIRECTORY]
 backup-tools --dry-run files repack [DIRECTORY]
@@ -395,16 +409,17 @@ backup-tools --dry-run incus create
 действию; справка модуля перечисляет все действия, а общая справка — команды.
 
 `--dry-run` — глобальная опция, она указывается до модуля/команды; `--full`,
-`--one-file-system`, `--include-list` и `--exclude-list` — опции действия
-`create`. `--one-file-system`, `--include-list` и `--exclude-list` доступны
-только прямому вызову `backup-tools files create`; они переопределяют
-соответствующие настройки `modules.files` на один запуск, а `--dry-run`
-проверяет их и сообщает эффективное значение и пути списков. Dry-run не
-создаёт блокировку, staging-каталог или `BACKUP_DIR`, не запрашивает sudo и
-не изменяет файлы резервных копий; действия сообщают план работы.
-`create --dry-run` не требует `sudo`; dry-run `repack` в режиме `gpg` не требует
-приватного ключа, а dry-run действий с образом не требует key bundle или
-приватного ключа.
+`--one-file-system`, `--check-device`, `--verify`, `--zstd-level`, `--threads`,
+`--include-list` и `--exclude-list` — опции действия `create`.
+`--one-file-system`, `--check-device`, `--verify`, `--zstd-level`, `--threads`,
+`--include-list` и `--exclude-list` доступны только прямому вызову
+`backup-tools files create`; они переопределяют соответствующие настройки
+`modules.files` на один запуск, а `--dry-run` проверяет их и сообщает
+эффективные значения и пути списков. Dry-run не создаёт блокировку,
+staging-каталог или `BACKUP_DIR`, не запрашивает sudo и не изменяет файлы
+резервных копий; действия сообщают план работы. `create --dry-run` не требует
+`sudo`; dry-run `repack` в режиме `gpg` не требует приватного ключа, а dry-run
+действий с образом не требует key bundle или приватного ключа.
 
 `backup-tools create` запускает модули из `[general].modules` в заданном
 порядке, удерживая общую блокировку. `--full` поддерживается модулем `files`;
@@ -522,6 +537,23 @@ tar-архива, даже если список include охватывает д
 `--dry-run` проверяет эффективные списки без создания `BACKUP_DIR` или staging
 и выводит `Include list: <path>` и `Exclude list: <path>`. Оркестрированный
 `backup-tools create` эти опции не принимает.
+
+Прямой вызов `backup-tools files create` также переопределяет
+`modules.files.check_device`, `verify`, `zstd_level` и `threads` на один запуск
+без изменения конфигурации. Поддерживаются формы `--key=value` и
+`--key value`: `--check-device[=true|false]` (без значения = `true`; отдельного
+флага `--no-*` нет), `--verify=auto|always|never`, `--zstd-level=N`
+(неотрицательное целое) и `--threads=N` (неотрицательное целое, `0` =
+автоматически). Побеждает последнее повторение опции. Эффективное
+`check_device = false` передаёт tar `--no-check-device`, а `true` —
+`--check-device`; эффективный `verify` выбирает политику проверки после
+создания и её preflight-требование приватного ключа при `always`;
+`zstd_level` и `threads` передаются zstd при создании архива. Неверные значения
+CLI завершают работу с exit 2 до запуска tar, а неверные значения конфигурации
+по-прежнему отклоняются, даже если перекрыты опцией. `--dry-run` проверяет
+значения и выводит `Check device: true|false`, `Verify: auto|always|never`,
+`Zstd level: <N>` и `Threads: <N>`. Оркестрированный `backup-tools create` эти
+опции не принимает.
 
 Ограничение инкрементального tar: он опирается на пути, inode и метки
 времени, а не на содержимое файлов. Например, если каталог удалить и создать

@@ -219,7 +219,19 @@ expanded; either list can be overridden independently, and configured paths
 for overridden lists need not exist. The effective include list must exist, be
 readable, and be non-empty; an empty exclude list is allowed. Missing,
 unreadable, or empty include files fail with exit 2 before tar starts.
-`--dry-run` validates and reports the effective list paths. `backup-tools
+`--dry-run` validates and reports the effective list paths.
+
+Direct `backup-tools files create` also overrides `[modules.files]` for one run
+with `--check-device[=true|false]`, `--verify=auto|always|never`,
+`--zstd-level=N`, and `--threads=N` (both `--key=value` and `--key value`
+forms; bare `--check-device` means `true` and is an ordinary valued Boolean
+option, not a `--no-*` flag). `--check-device=false` passes `--no-check-device`
+to tar and `true` passes `--check-device`; `--verify` controls post-create
+verification and its `always` private-key preflight; `--zstd-level` and
+`--threads` (`0` = automatic) control zstd. Invalid CLI values exit 2 before
+tar, while invalid configuration is still rejected even when overridden.
+`--dry-run` validates and reports `Check device: true|false`,
+`Verify: auto|always|never`, `Zstd level: <N>`, and `Threads: <N>`. `backup-tools
 create` does not accept these options. See
 [docs/help.md](docs/help.md#files-backup).
 
@@ -252,8 +264,14 @@ backup-tools --non-interactive create
 
 # Run one module directly (module exit codes are preserved)
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--check-device[=true|false]]
+                          [--verify=auto|always|never]
+                          [--zstd-level=N] [--threads=N]
                           [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--check-device[=true|false]]
+                                    [--verify=auto|always|never]
+                                    [--zstd-level=N] [--threads=N]
                                     [--include-list=PATH] [--exclude-list=PATH]
 backup-tools incus create
 backup-tools --dry-run incus create

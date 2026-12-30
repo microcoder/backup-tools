@@ -301,7 +301,8 @@ threads = 0
   supports `--exclude-list=PATH` to override it for one run;
 - `check_device` — boolean (default `false`); `false` adds
   `--no-check-device` to incremental tar creation, `true` restores GNU tar's
-  `--check-device`;
+  `--check-device`; direct `backup-tools files create` supports
+  `--check-device[=true|false]` to override it for one run;
 - `one_file_system` — boolean (default `false`); `true` passes
   `--one-file-system` to GNU tar for full and incremental archives so tar does
   not cross into other filesystems (for example a separate `/home` or the disk
@@ -310,11 +311,17 @@ threads = 0
   `--one-file-system[=true|false]` to override this setting for one run (bare
   form means `true`); `backup-tools create` has no such option;
 - `encryption` — `"gpg"` (default) or `"none"`;
-- `verify` — `"auto"` (default), `"always"`, or `"never"`;
+- `verify` — `"auto"` (default), `"always"`, or `"never"`; direct
+  `backup-tools files create` supports `--verify=auto|always|never` to override
+  it for one run;
 - `gpg_recipients` — list of recipients (required in `gpg` mode);
 - `gpg_home` — optional GNUPGHOME directory;
-- `zstd_level` — non-negative integer (default `19`);
-- `threads` — non-negative integer, `0` = automatic (default `0`).
+- `zstd_level` — non-negative integer (default `19`); direct
+  `backup-tools files create` supports `--zstd-level=N` to override it for one
+  run;
+- `threads` — non-negative integer, `0` = automatic (default `0`); direct
+  `backup-tools files create` supports `--threads=N` to override it for one
+  run.
 
 `[modules.incus]`:
 
@@ -363,8 +370,14 @@ Module commands:
 
 ```bash
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--check-device[=true|false]]
+                          [--verify=auto|always|never]
+                          [--zstd-level=N] [--threads=N]
                           [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--check-device[=true|false]]
+                                    [--verify=auto|always|never]
+                                    [--zstd-level=N] [--threads=N]
                                     [--include-list=PATH] [--exclude-list=PATH]
 backup-tools files repack [DIRECTORY]
 backup-tools --dry-run files repack [DIRECTORY]
@@ -389,15 +402,17 @@ backup-tools --dry-run incus create
 help lists all actions, and general help lists commands.
 
 `--dry-run` is a global option and must precede the module/command; `--full`,
-`--one-file-system`, `--include-list`, and `--exclude-list` are action options
-of `create`. `--one-file-system`, `--include-list`, and `--exclude-list` are
-available only on direct `backup-tools files create`; they override the
-corresponding `modules.files` settings for that run, and `--dry-run` validates
-them and reports the effective value and list paths. A dry run does not create
-a lock, staging directory, or `BACKUP_DIR`, request sudo, or change backup
-files; actions report planned work. `create --dry-run` does not require
-`sudo`; GPG-mode `repack` dry-runs do not require a private key, and image
-dry-runs do not require the key bundle or a private key.
+`--one-file-system`, `--check-device`, `--verify`, `--zstd-level`, `--threads`,
+`--include-list`, and `--exclude-list` are action options of `create`.
+`--one-file-system`, `--check-device`, `--verify`, `--zstd-level`, `--threads`,
+`--include-list`, and `--exclude-list` are available only on direct
+`backup-tools files create`; they override the corresponding `modules.files`
+settings for that run, and `--dry-run` validates them and reports the effective
+values and list paths. A dry run does not create a lock, staging directory, or
+`BACKUP_DIR`, request sudo, or change backup files; actions report planned
+work. `create --dry-run` does not require `sudo`; GPG-mode `repack` dry-runs do
+not require a private key, and image dry-runs do not require the key bundle or
+a private key.
 
 `backup-tools create` runs the modules listed in `[general].modules` in
 configured order while holding the shared lock. `--full` is supported by
@@ -511,6 +526,22 @@ before tar starts. `--dry-run` validates effective lists without creating
 `BACKUP_DIR` or staging and logs `Include list: <path>` and
 `Exclude list: <path>`. Orchestrated `backup-tools create` does not accept
 these options.
+
+Direct `backup-tools files create` also overrides `modules.files.check_device`,
+`verify`, `zstd_level`, and `threads` for one run without changing the
+configuration. Both `--key=value` and `--key value` forms are accepted:
+`--check-device[=true|false]` (bare form means `true`; no `--no-*` alias is
+provided), `--verify=auto|always|never`, `--zstd-level=N` (non-negative
+integer), and `--threads=N` (non-negative integer, `0` = automatic). Last
+occurrence wins. Effective `check_device = false` passes `--no-check-device` to
+tar and `true` passes `--check-device`; effective `verify` selects the
+post-creation verification policy and its `always` private-key preflight;
+`zstd_level` and `threads` are passed to zstd during archive creation. Invalid
+CLI values exit 2 before tar starts, while invalid configuration values are
+still rejected even if overridden. `--dry-run` validates and reports
+`Check device: true|false`, `Verify: auto|always|never`, `Zstd level: <N>`, and
+`Threads: <N>`. Orchestrated `backup-tools create` does not accept these
+options.
 
 Limitation of incremental tar: it relies on paths, inodes, and timestamps, not
 file contents. For example, if a directory is deleted and recreated (or a path

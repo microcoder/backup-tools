@@ -641,12 +641,21 @@ GNU tar без привязки к началу и с wildcard. Явный `--wi
 значение `one_file_system` равно `true`, `create.sh` передаёт GNU tar
 `--one-file-system` для полных и инкрементальных архивов; при `false` опция не
 добавляется. `FilesModule.create()` объявляет `one_file_system: bool | None =
-None` как булеву опцию со значением и преобразует явное значение в
-переопределение `BACKUP_TOOLS_MODULE_CFG_ONE_FILE_SYSTEM` на один запуск в
+None`, `check_device: bool | None = None`, `verify: str | None = None`,
+`zstd_level: int | None = None` и `threads: int | None = None` и преобразует
+явные значения в переопределения `BACKUP_TOOLS_MODULE_CFG_*` на один запуск в
 `_payload_env()`, поэтому CLI перекрывает конфигурацию в обе стороны без
-изменения файла конфигурации. Оркестрированный `backup-tools create` это
-переопределение не передаёт. `--dry-run` проверяет эффективное значение и
-выводит `One file system: true|false`.
+изменения файла конфигурации. Bash по-прежнему проверяет эффективную
+конфигурацию и отклоняет неверные значения, даже если они перекрыты.
+Valued-boolean опции принимают только `true` или `false` (без значения =
+`true`; отдельного `--no-*` флага нет). `verify` должен быть `auto`, `always`
+или `never`; `zstd_level` и `threads` должны быть неотрицательными целыми
+(`threads = 0` = автоматически). Неверные значения завершают работу с
+`ModuleUsageError` (exit 2) до запуска tar. Оркестрированный
+`backup-tools create` эти переопределения не передаёт. `--dry-run` проверяет
+эффективные значения и выводит `One file system: true|false`,
+`Check device: true|false`, `Verify: <policy>`, `Zstd level: <N>` и
+`Threads: <N>`.
 
 `FilesModule.create()` также объявляет `include_list: Path | None = None` и
 `exclude_list: Path | None = None`. Явные пути CLI проходят через
@@ -679,7 +688,8 @@ staging. Оркестрированный `backup-tools create` эти опци�
 
 - `check` (без privileged/lock);
 - `create` (`privileged=True`, `lock=True`, опции `full`,
-  `one_file_system`, `include_list` и `exclude_list`);
+  `one_file_system`, `check_device`, `verify`, `zstd_level`, `threads`,
+  `include_list` и `exclude_list`);
 - `repack` (`privileged=True`, `lock=True`, необязательный `DIRECTORY`, по
   умолчанию `BACKUP_DIR/YYYY.MM/files` текущего месяца);
 - `verify` (`privileged=True`, необязательный `DIRECTORY`, по умолчанию

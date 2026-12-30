@@ -228,8 +228,22 @@ tar-архивов, даже если список include охватывает 
 include-список должен существовать, быть читаемым и непустым; пустой
 exclude-список допустим. Отсутствующие, нечитаемые или пустые include-файлы
 завершают работу с exit 2 до запуска tar. `--dry-run` проверяет и сообщает
-эффективные пути списков. `backup-tools create` эти опции не принимает.
-Подробности — в [docs/help.ru.md](docs/help.ru.md).
+эффективные пути списков.
+
+Прямой вызов `backup-tools files create` также переопределяет
+`[modules.files]` на один запуск опциями `--check-device[=true|false]`,
+`--verify=auto|always|never`, `--zstd-level=N` и `--threads=N` (поддерживаются
+формы `--key=value` и `--key value`; `--check-device` без значения означает
+`true` и является обычной valued-boolean опцией, а не флагом `--no-*`).
+`--check-device=false` передаёт tar `--no-check-device`, а `true` —
+`--check-device`; `--verify` управляет проверкой после создания и её
+preflight-требованием приватного ключа при `always`; `--zstd-level` и
+`--threads` (`0` = автоматически) управляют zstd. Неверные значения CLI
+завершают работу с exit 2 до запуска tar, а неверная конфигурация по-прежнему
+отклоняется, даже если перекрыта опцией. `--dry-run` проверяет значения и
+выводит `Check device: true|false`, `Verify: auto|always|never`,
+`Zstd level: <N>` и `Threads: <N>`. `backup-tools create` эти опции не
+принимает. Подробности — в [docs/help.ru.md](docs/help.ru.md).
 
 Неизвестные секции и ключи отклоняются. `create`, `modules`, `check`, `help`
 и `version` — встроенные команды ядра, а не обычные модули, и
@@ -260,8 +274,14 @@ backup-tools --non-interactive create
 
 # Запуск одного модуля напрямую (коды возврата модуля сохраняются)
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--check-device[=true|false]]
+                          [--verify=auto|always|never]
+                          [--zstd-level=N] [--threads=N]
                           [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--check-device[=true|false]]
+                                    [--verify=auto|always|never]
+                                    [--zstd-level=N] [--threads=N]
                                     [--include-list=PATH] [--exclude-list=PATH]
 backup-tools incus create
 backup-tools --dry-run incus create
