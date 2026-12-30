@@ -74,7 +74,7 @@ space according to `min_free_mb`. It also checks that the nearest existing
 ancestor of `backup_dir` is a directory and is writable.
 
 For unusual setups, the mount point check can be disabled with
-`BACKUP_SKIP_MOUNT_CHECK=1`. The free-space check is skipped when
+`BACKUP_TOOLS_SKIP_MOUNT_CHECK=1`. The free-space check is skipped when
 `min_free_mb = 0`.
 
 A shared advisory lock (`flock`) on the `BACKUP_DIR` directory prevents
@@ -240,12 +240,12 @@ private GPG keys are not in root's default keyring, configure `gpg_home` in
 Persistent settings live in one TOML file. Search order:
 
 1. `--config=PATH`;
-2. `BACKUP_CONFIG` environment variable;
+2. `BACKUP_TOOLS_CONFIG` environment variable;
 3. `backup.toml` next to the scripts (source tree);
 4. `/etc/backup-tools/backup.toml` (installed package).
 
-Explicit `--config` and `BACKUP_CONFIG` paths must exist. For tests or
-alternate installations, `BACKUP_SYSTEM_CONFIG` overrides only the system path
+Explicit `--config` and `BACKUP_TOOLS_CONFIG` paths must exist. For tests or
+alternate installations, `BACKUP_TOOLS_SYSTEM_CONFIG` overrides only the system path
 in step 4.
 
 Relative paths in `[general]` and in module sections resolve against the
@@ -674,7 +674,7 @@ as `Extracting full: [■■■■······] 42%`, `Extracting inc: [■■�
 `Writing SquashFS into LUKS2 container: [■■■■······] 42%`. Bars fill the
 terminal width with a 3-column right margin after the percentage and use
 non-ligature glyphs (`■` filled, `·` empty) that fit inside the brackets.
-Progress bars are disabled by `--non-interactive`, `BACKUP_PROGRESS=0`, or
+Progress bars are disabled by `--non-interactive`, `BACKUP_TOOLS_PROGRESS=0`, or
 redirected output, and never add carriage returns to logs.
 
 If any step before publication fails, temporary files, partially published

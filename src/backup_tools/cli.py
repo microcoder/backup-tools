@@ -42,7 +42,7 @@ def load_registry() -> ModuleRegistry:
 
 def _debug_enabled() -> bool:
 
-    value = os.environ.get("BACKUP_TOOLS_DEBUG", os.environ.get("BACKUP_DEBUG", ""))
+    value = os.environ.get("BACKUP_TOOLS_DEBUG", "")
     return value not in ("", "0", "false", "False")
 
 
@@ -98,7 +98,7 @@ def core_usage(registry: ModuleRegistry | None = None) -> str:
             "",
             "Configuration search order:",
             "  1. --config=PATH",
-            "  2. BACKUP_CONFIG environment variable",
+            "  2. BACKUP_TOOLS_CONFIG environment variable",
             "  3. backup.toml next to the scripts (source tree)",
             "  4. /etc/backup-tools/backup.toml (installed package)",
             "",
@@ -128,9 +128,9 @@ Global options (before create):
   -h, --help            Show this help and exit
 
 Configuration:
-  Settings are read from --config=PATH, BACKUP_CONFIG, backup.toml next to the
-  scripts, or /etc/backup-tools/backup.toml. [general].modules selects enabled
-  modules and their order; [general].on_error is "continue" or "stop".
+  Settings are read from --config=PATH, BACKUP_TOOLS_CONFIG, backup.toml next
+  to the scripts, or /etc/backup-tools/backup.toml. [general].modules selects
+  enabled modules and their order; [general].on_error is "continue" or "stop".
 """
 
 
@@ -185,7 +185,7 @@ def _require_config(explicit_config: str | None) -> Config:
     path = discover_config(ROOT, explicit_config)
     if path is None:
         raise ConfigError(
-            "Config file not found (use --config=PATH, BACKUP_CONFIG, "
+            "Config file not found (use --config=PATH, BACKUP_TOOLS_CONFIG, "
             "backup.toml next to the scripts, or install /etc/backup-tools/backup.toml)"
         )
     return load_config(path)

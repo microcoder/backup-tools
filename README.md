@@ -124,7 +124,7 @@ cd src
 ```
 
 `src/backup.toml` is used automatically when running from source. Edit it or
-pass another file with `--config=PATH` or `BACKUP_CONFIG=/path/to/backup.toml`.
+pass another file with `--config=PATH` or `BACKUP_TOOLS_CONFIG=/path/to/backup.toml`.
 Relative paths in the configuration resolve against the directory containing
 the configuration file.
 
@@ -145,10 +145,10 @@ for the API contract and discovery algorithm.
 Configuration is a single TOML file searched in this order:
 
 1. `--config=PATH`;
-2. `BACKUP_CONFIG` environment variable;
+2. `BACKUP_TOOLS_CONFIG` environment variable;
 3. `backup.toml` next to the scripts (source tree);
 4. `/etc/backup-tools/backup.toml` (installed package; tests may override the
-   system path with `BACKUP_SYSTEM_CONFIG`).
+   system path with `BACKUP_TOOLS_SYSTEM_CONFIG`).
 
 Example:
 

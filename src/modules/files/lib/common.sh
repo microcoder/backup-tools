@@ -115,7 +115,7 @@ format_size() {
 }
 
 progress_enabled() {
-    [[ "${BACKUP_PROGRESS:-1}" != "0" && "${BACKUP_TOOLS_NON_INTERACTIVE:-0}" != "1" && -t "$LOG_STDERR_FD" ]]
+    [[ "${BACKUP_TOOLS_PROGRESS:-1}" != "0" && "${BACKUP_TOOLS_NON_INTERACTIVE:-0}" != "1" && -t "$LOG_STDERR_FD" ]]
 }
 
 terminal_columns() {

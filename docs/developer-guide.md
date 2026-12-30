@@ -348,7 +348,7 @@ Expected module errors are represented by API exceptions:
 | `ModuleInterrupted(signum)` | interrupted by signal | `128 + signum` |
 
 Unexpected exceptions are logged with the exception type/message; a traceback
-is printed when `BACKUP_TOOLS_DEBUG` or `BACKUP_DEBUG` is set to a value other
+is printed when `BACKUP_TOOLS_DEBUG` is set to a value other
 than empty, `0`, or `false`/`False`. In orchestrated `create`, non-signal
 module failures are converted to overall exit code `1`; signal exit codes are
 preserved. Modules execute in-process with the core. The core handles signal
@@ -723,11 +723,11 @@ Incus backups are unencrypted in this version.
 Configuration is one TOML file. Discovery order:
 
 1. `--config=PATH` (or `--config PATH`) — explicit path;
-2. `BACKUP_CONFIG` environment variable — explicit path;
+2. `BACKUP_TOOLS_CONFIG` environment variable — explicit path;
 3. `backup.toml` next to the launcher/source tree (`src/backup.toml`);
 4. `/etc/backup-tools/backup.toml` — installed package path.
 
-For tests, `BACKUP_SYSTEM_CONFIG` overrides the system configuration path.
+For tests, `BACKUP_TOOLS_SYSTEM_CONFIG` overrides the system configuration path.
 Explicit paths must exist; source and system paths are probed in order. Missing
 configuration for commands that need it is a configuration error (exit `2`).
 
@@ -782,7 +782,7 @@ against the configuration directory. The package ships a generic
 Before `create`, the core verifies that `backup_dir` is not on the root
 filesystem (using `findmnt` from `util-linux`), that available free space is at
 least `min_free_mb`, and that the nearest existing ancestor of `backup_dir` is
-a writable directory. `BACKUP_SKIP_MOUNT_CHECK=1` disables the mount point
+a writable directory. `BACKUP_TOOLS_SKIP_MOUNT_CHECK=1` disables the mount point
 check (for tests or unusual setups); `min_free_mb = 0` disables the free-space
 check.
 
@@ -844,7 +844,7 @@ check.
   terminals with programming ligatures, and re-read the size for every update;
   repack extraction does not use per-file `tar --verbose`/`--index-file`
   progress.
-- `--non-interactive` (and `BACKUP_PROGRESS=0`) disables password prompts and
+- `--non-interactive` (and `BACKUP_TOOLS_PROGRESS=0`) disables password prompts and
   progress output.
 - `files` module dry-run reports planned work and changes nothing.
 

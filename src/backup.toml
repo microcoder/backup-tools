@@ -5,7 +5,7 @@
 #
 # Search order:
 #   1. --config=PATH
-#   2. BACKUP_CONFIG
+#   2. BACKUP_TOOLS_CONFIG
 #   3. backup.toml next to the scripts (source tree)
 #   4. /etc/backup-tools/backup.toml (installed package)
 #

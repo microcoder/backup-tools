@@ -36,7 +36,7 @@ class ModuleOutcome:
 
 def _debug_enabled() -> bool:
 
-    value = os.environ.get("BACKUP_TOOLS_DEBUG", os.environ.get("BACKUP_DEBUG", ""))
+    value = os.environ.get("BACKUP_TOOLS_DEBUG", "")
     return value not in ("", "0", "false", "False")
 
 

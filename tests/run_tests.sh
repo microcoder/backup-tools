@@ -670,7 +670,7 @@ threads = 1
 EOF
         [[ -n "$extra" ]] && printf '%s\n' "$extra"
     } > "$TEST_CONFIG"
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
 }
 
 init_case() {
@@ -697,7 +697,6 @@ init_case() {
     export FAKE_SUDO_LOG="$TEST_SUDO_LOG"
     export FAKE_SUDO_AUTH_FILE="$TEST_SUDO_AUTH"
     export FAKE_SUDO_PASSWORD="$PASSWORD"
-    export BACKUP_SKIP_MOUNT_CHECK=1
     export FAKE_MAPPER_DIR="$T/mapper"
     export FAKE_CRYPTSETUP_LOG="$T/cryptsetup.log"
     : > "$FAKE_CRYPTSETUP_LOG"
@@ -707,7 +706,7 @@ init_case() {
     : > "$FAKE_MOUNT_LOG"
     : > "$FAKE_UMOUNT_LOG"
     : > "$FAKE_MOUNTS_FILE"
-    unset BACKUP_CONFIG BACKUP_CONFIG_DIR BACKUP_SYSTEM_CONFIG BACKUP_PROGRESS \
+    unset BACKUP_TOOLS_CONFIG BACKUP_TOOLS_CONFIG_DIR BACKUP_TOOLS_SYSTEM_CONFIG BACKUP_TOOLS_PROGRESS \
         BACKUP_TOOLS_MODULES_DIR BACKUP_TOOLS_SKIP_MOUNT_CHECK \
         FAKE_INCUS_FAIL FAKE_INCUS_LOG FAKE_INCUS_SOCKET_LOG \
         FAKE_INCUS_HANG_MARKER FAKE_INCUS_HANG_MATCH FAKE_INCUS_HANG_SECONDS \
@@ -718,6 +717,7 @@ init_case() {
         FAKE_CRYPTSETUP_HANG_MATCH FAKE_CRYPTSETUP_HANG_SECONDS \
         FAKE_MOUNT_FAIL FAKE_UMOUNT_FAIL \
         FAKE_MKSQUASHFS_HANG_MARKER FAKE_MKSQUASHFS_HANG_SECONDS 2>/dev/null || true
+    export BACKUP_TOOLS_SKIP_MOUNT_CHECK=1
     rm -f -- "$TEST_SUDO_AUTH"
     write_files_config gpg auto
 }
@@ -1735,7 +1735,7 @@ num = 42
 flag = true
 off = false
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
 
     "$CLI" modules >"$out" 2>&1
     rc=$?
@@ -2510,8 +2510,8 @@ EOF
     local explicit_conf="$T/explicit-backup.toml"
     write_simple_config "$explicit_conf" "$T/explicit-backup" "$include" "$exclude"
 
-    # Installed layout finds system config via BACKUP_SYSTEM_CONFIG fallback
-    env -u BACKUP_CONFIG BACKUP_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
+    # Installed layout finds system config via BACKUP_TOOLS_SYSTEM_CONFIG fallback
+    env -u BACKUP_TOOLS_CONFIG BACKUP_TOOLS_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
         "$pkg_bin/backup-tools" --dry-run create >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "installed layout dry-run with system config succeeds"
@@ -2520,38 +2520,38 @@ EOF
     assert_contains "$out" "would create full archive" "installed layout dry-run reports plan"
 
     # Source layout backup.toml takes precedence over system config
-    env -u BACKUP_CONFIG BACKUP_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
+    env -u BACKUP_TOOLS_CONFIG BACKUP_TOOLS_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
         "$src_layout/backup-tools" --dry-run create >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "source layout dry-run succeeds"
     assert_contains "$out" "Backup root: $T/src-backup" \
         "config next to scripts takes precedence over system config"
 
-    # BACKUP_CONFIG takes precedence over source layout
-    env BACKUP_CONFIG="$env_conf" BACKUP_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
+    # BACKUP_TOOLS_CONFIG takes precedence over source layout
+    env BACKUP_TOOLS_CONFIG="$env_conf" BACKUP_TOOLS_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
         "$src_layout/backup-tools" --dry-run create >"$out" 2>&1
     rc=$?
-    assert_status 0 "$rc" "BACKUP_CONFIG dry-run succeeds"
+    assert_status 0 "$rc" "BACKUP_TOOLS_CONFIG dry-run succeeds"
     assert_contains "$out" "Backup root: $T/env-backup" \
-        "BACKUP_CONFIG takes precedence over source config"
+        "BACKUP_TOOLS_CONFIG takes precedence over source config"
 
-    # --config takes precedence over BACKUP_CONFIG
-    env BACKUP_CONFIG="$env_conf" BACKUP_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
+    # --config takes precedence over BACKUP_TOOLS_CONFIG
+    env BACKUP_TOOLS_CONFIG="$env_conf" BACKUP_TOOLS_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
         "$src_layout/backup-tools" --config "$explicit_conf" --dry-run create >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "--config dry-run succeeds"
     assert_contains "$out" "Backup root: $T/explicit-backup" \
-        "--config takes precedence over BACKUP_CONFIG"
-    env BACKUP_CONFIG="$env_conf" BACKUP_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
+        "--config takes precedence over BACKUP_TOOLS_CONFIG"
+    env BACKUP_TOOLS_CONFIG="$env_conf" BACKUP_TOOLS_SYSTEM_CONFIG="$sys_conf" RUN_INPUT="" \
         "$src_layout/backup-tools" --config="$explicit_conf" --dry-run create >"$out" 2>&1
     rc=$?
     assert_status 0 "$rc" "--config= dry-run succeeds"
     assert_contains "$out" "Backup root: $T/explicit-backup" \
-        "--config= takes precedence over BACKUP_CONFIG"
+        "--config= takes precedence over BACKUP_TOOLS_CONFIG"
 
     # No config anywhere
     mv "$src_layout/backup.toml" "$T/saved-source-backup.toml"
-    env -u BACKUP_CONFIG BACKUP_SYSTEM_CONFIG="$T/does-not-exist.toml" RUN_INPUT="" \
+    env -u BACKUP_TOOLS_CONFIG BACKUP_TOOLS_SYSTEM_CONFIG="$T/does-not-exist.toml" RUN_INPUT="" \
         "$src_layout/backup-tools" --dry-run create >"$out" 2>&1
     rc=$?
     assert_status 2 "$rc" "missing config in all locations exits 2"
@@ -4202,7 +4202,7 @@ gpg_recipients = ["$GPG_UID", "$GPG_UID_2"]
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     RUN_INPUT="$PASSWORD"
     run_create "$out"
     rc=$?
@@ -4304,7 +4304,7 @@ gpg_home = "$T/mix-gnupg"
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     RUN_INPUT="$PASSWORD"
     run_create "$out"
     rc=$?
@@ -4381,7 +4381,7 @@ gpg_recipients = ["  $GPG_UID  ", "$GPG_UID"]
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     RUN_INPUT="$PASSWORD"
     run_cli "$out" --dry-run files create
     rc=$?
@@ -6714,8 +6714,8 @@ test_files_dry_run_create_without_sudo() {
     write_files_config none auto
     if unshare -Ur true 2>/dev/null; then
         rc=0
-        unshare -Ur env PATH="$nosudo_path" BACKUP_SKIP_MOUNT_CHECK=1 \
-            BACKUP_CONFIG="$TEST_CONFIG" "$CLI" --dry-run files create \
+        unshare -Ur env PATH="$nosudo_path" BACKUP_TOOLS_SKIP_MOUNT_CHECK=1 \
+            BACKUP_TOOLS_CONFIG="$TEST_CONFIG" "$CLI" --dry-run files create \
             >"$out" 2>&1 || rc=$?
         assert_status 0 "$rc" "files create dry-run as root succeeds without sudo"
         assert_contains "$out" "Dry run: no files will be created or changed" \
@@ -7522,7 +7522,7 @@ on_error = "$on_error"
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
 }
 
 test_incus_success_and_cli() {
@@ -7765,7 +7765,7 @@ verify = "never"
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     RUN_INPUT="$PASSWORD"
     run_create "$out"
     rc=$?
@@ -7861,7 +7861,7 @@ verify = "never"
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     printf 'data\n' > "$T/data/f.txt"
     printf '%s\n' "$T/data/f.txt" > "$TEST_INCLUDE"
     export FAKE_INCUS_FAIL="export:ct-two"
@@ -7895,7 +7895,7 @@ verify = "never"
 zstd_level = 1
 threads = 1
 EOF
-    export BACKUP_CONFIG="$TEST_CONFIG"
+    export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     printf 'data\n' > "$T/data/f.txt"
     printf '%s\n' "$T/data/f.txt" > "$TEST_INCLUDE"
     export FAKE_INCUS_FAIL="export:ct-two"
@@ -8655,7 +8655,7 @@ min_free_mb = 0
 modules = $modules
 on_error = "$on_error"
 EOF
-        export BACKUP_CONFIG="$TEST_CONFIG"
+        export BACKUP_TOOLS_CONFIG="$TEST_CONFIG"
     }
     probe_field() {
         local line="$1" key="$2"
@@ -8825,7 +8825,7 @@ test_preflight_core_errors() {
 printf '/\n'
 EOF
     chmod +x "$T/bin/findmnt"
-    export BACKUP_SKIP_MOUNT_CHECK=0
+    export BACKUP_TOOLS_SKIP_MOUNT_CHECK=0
     : > "$TEST_SUDO_LOG"
     RUN_INPUT="$PASSWORD"
     run_create "$out"
@@ -8848,7 +8848,7 @@ EOF
     rc=$?
     assert_status 0 "$rc" "preflight: mounted non-root target passes mount check"
     rm -f -- "$T/bin/findmnt"
-    export BACKUP_SKIP_MOUNT_CHECK=1
+    export BACKUP_TOOLS_SKIP_MOUNT_CHECK=1
 
     # Free space check happens before sudo and before modules.
     write_files_config none auto

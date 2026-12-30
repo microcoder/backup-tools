@@ -31,10 +31,7 @@ def check_mount_and_space(backup_dir: str, min_free_mb: int) -> None:
     if not os.access(existing, os.W_OK):
         raise PreflightError(f"No write permission for BACKUP_DIR parent: {existing}")
 
-    skip_mount = (
-        os.environ.get("BACKUP_SKIP_MOUNT_CHECK") == "1"
-        or os.environ.get("BACKUP_TOOLS_SKIP_MOUNT_CHECK") == "1"
-    )
+    skip_mount = os.environ.get("BACKUP_TOOLS_SKIP_MOUNT_CHECK") == "1"
     if not skip_mount:
         findmnt = shutil.which("findmnt")
         if findmnt is None:

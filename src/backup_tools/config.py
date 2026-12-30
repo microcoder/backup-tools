@@ -41,11 +41,11 @@ def config_file_candidates(root: Path, explicit: str | None = None) -> list[tupl
     candidates: list[tuple[str, Path]] = []
     if explicit:
         candidates.append(("--config", Path(explicit).expanduser()))
-    env_config = os.environ.get("BACKUP_CONFIG")
+    env_config = os.environ.get("BACKUP_TOOLS_CONFIG")
     if env_config:
-        candidates.append(("BACKUP_CONFIG", Path(env_config).expanduser()))
+        candidates.append(("BACKUP_TOOLS_CONFIG", Path(env_config).expanduser()))
     candidates.append(("source", root / "backup.toml"))
-    system_config = os.environ.get("BACKUP_SYSTEM_CONFIG") or "/etc/backup-tools/backup.toml"
+    system_config = os.environ.get("BACKUP_TOOLS_SYSTEM_CONFIG") or "/etc/backup-tools/backup.toml"
     candidates.append(("system", Path(system_config)))
     return candidates
 
@@ -53,13 +53,13 @@ def config_file_candidates(root: Path, explicit: str | None = None) -> list[tupl
 def discover_config(root: Path, explicit: str | None = None) -> Path | None:
     """Find the active configuration file.
 
-    ``--config`` and ``BACKUP_CONFIG`` are explicit and must exist.  The source
-    and system locations are probed in order.
+    ``--config`` and ``BACKUP_TOOLS_CONFIG`` are explicit and must exist.  The
+    source and system locations are probed in order.
     """
 
     candidates = config_file_candidates(root, explicit)
     for source, path in candidates:
-        if source in ("--config", "BACKUP_CONFIG"):
+        if source in ("--config", "BACKUP_TOOLS_CONFIG"):
             if not path.is_file():
                 raise ConfigError(f"Config file not found: {path}")
             return path
