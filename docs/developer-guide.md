@@ -80,7 +80,7 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
   missing option values, and invalid integer values are usage errors.
 - Plain Boolean options (`bool = False`) are flags without values. Value
   options accept `--key=value` (preferred in help and documentation) and
-  `--key value`.
+  `--key value`; `pathlib.Path` options reject an empty value with exit 2.
 - A keyword-only parameter annotated `bool | None` declares a valued Boolean
   option (`tri_state=True`). It accepts bare `--option` (meaning `true`),
   `--option=true|false`, and `--option true|false`. A following token starting
@@ -621,6 +621,22 @@ valued Boolean option and converts an explicit value to a per-run
 CLI overrides the config in both directions without changing the config file.
 Orchestrated `backup-tools create` does not pass this override. `--dry-run`
 validates the effective value and logs `One file system: true|false`.
+
+`FilesModule.create()` also declares `include_list: Path | None = None` and
+`exclude_list: Path | None = None`. Explicit CLI paths pass through
+`_resolve_cli_path()`, which expands `~` with `os.path.expanduser()` and makes
+the path absolute with `os.path.abspath()` relative to the CLI working
+directory, not `config_dir`. They become per-run
+`BACKUP_TOOLS_MODULE_CFG_INCLUDE_LIST` and
+`BACKUP_TOOLS_MODULE_CFG_EXCLUDE_LIST` overrides; `resolve_config_relative()`
+leaves absolute values unchanged, so the configured paths are not used and
+need not exist. Bash `validate_files()` checks effective lists before tar:
+missing/unreadable files and a zero-byte include list fail preflight with exit
+2, while an empty exclude file is allowed. A comment/whitespace-only or
+glob-empty include still fails later with
+`Include list is empty after filtering`. `print_dry_run()` logs
+`Include list: <path>` and `Exclude list: <path>` without creating `BACKUP_DIR`
+or staging. Orchestrated `backup-tools create` does not pass these options.
 Incremental runs enable
 `--warning=rename-directory` and `--warning=new-directory`; full runs disable
 them (`--warning=no-rename-directory`, `--warning=no-new-directory`) so
@@ -634,8 +650,8 @@ skipped-entry warnings are returned to the module logger. See
 Actions:
 
 - `check` (no privileged/lock flags);
-- `create` (`privileged=True`, `lock=True`, options `full` and
-  `one_file_system`);
+- `create` (`privileged=True`, `lock=True`, options `full`,
+  `one_file_system`, `include_list`, and `exclude_list`);
 - `repack` (`privileged=True`, `lock=True`, optional `DIRECTORY`, defaults to
   `BACKUP_DIR/YYYY.MM/files` for the current month);
 - `verify` (`privileged=True`, optional `DIRECTORY`, defaults to

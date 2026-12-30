@@ -220,6 +220,17 @@ tar-архивов, даже если список include охватывает 
 `backup-tools create` такую опцию не принимает. `--dry-run` проверяет и
 сообщает эффективное значение.
 
+Прямой вызов `backup-tools files create --include-list=PATH` и
+`--exclude-list=PATH` переопределяет списки include/exclude из конфигурации на
+один запуск. Относительные CLI-пути разрешаются от текущего рабочего каталога,
+а `~` раскрывается; списки можно переопределять по отдельности, причём пути из
+конфигурации для переопределённых списков не обязаны существовать. Эффективный
+include-список должен существовать, быть читаемым и непустым; пустой
+exclude-список допустим. Отсутствующие, нечитаемые или пустые include-файлы
+завершают работу с exit 2 до запуска tar. `--dry-run` проверяет и сообщает
+эффективные пути списков. `backup-tools create` эти опции не принимает.
+Подробности — в [docs/help.ru.md](docs/help.ru.md).
+
 Неизвестные секции и ключи отклоняются. `create`, `modules`, `check`, `help`
 и `version` — встроенные команды ядра, а не обычные модули, и
 зарезервированные имена модулей.
@@ -249,7 +260,9 @@ backup-tools --non-interactive create
 
 # Запуск одного модуля напрямую (коды возврата модуля сохраняются)
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--include-list=PATH] [--exclude-list=PATH]
 backup-tools incus create
 backup-tools --dry-run incus create
 

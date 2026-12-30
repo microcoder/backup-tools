@@ -113,6 +113,20 @@ def _flatten_config_value(value: Any) -> str:
     return _display(value)
 
 
+def _resolve_cli_path(value: object, option: str) -> str:
+
+    if not isinstance(value, Path):
+        raise ModuleUsageError(f"Option --{option} must be a path")
+    raw = os.fspath(value)
+    if not raw:
+        raise ModuleUsageError(f"Option --{option} requires a non-empty path")
+    try:
+        expanded = os.path.expanduser(raw)
+    except RuntimeError as exc:
+        raise ModuleUsageError(f"Cannot expand home directory in --{option}: {raw}") from exc
+    return os.path.abspath(expanded)
+
+
 class FilesModule(BackupModule):
     id = "files"
     version = "0.11.0"
@@ -280,6 +294,7 @@ class FilesModule(BackupModule):
     @action(privileged=True, lock=True)
     def create(
         self, args: Sequence[str], *, full: bool = False, one_file_system: bool | None = None,
+        include_list: Path | None = None, exclude_list: Path | None = None,
     ) -> ModuleResult:
 
         if args:
@@ -292,6 +307,10 @@ class FilesModule(BackupModule):
             if not isinstance(one_file_system, bool):
                 raise ModuleUsageError("Option --one-file-system must be true or false")
             overrides["one_file_system"] = _display(one_file_system)
+        if include_list is not None:
+            overrides["include_list"] = _resolve_cli_path(include_list, "include-list")
+        if exclude_list is not None:
+            overrides["exclude_list"] = _resolve_cli_path(exclude_list, "exclude-list")
         return self._run_bash("create", [], full=full, overrides=overrides)
 
     @action(privileged=True, lock=True)

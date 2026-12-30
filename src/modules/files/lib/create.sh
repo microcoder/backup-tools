@@ -103,6 +103,8 @@ cleanup_create() {
 validate_files() {
     [[ -f "$FILES_INCLUDE_LIST" && -r "$FILES_INCLUDE_LIST" ]] ||
         die_preflight "Include list not found or unreadable: $FILES_INCLUDE_LIST"
+    [[ -s "$FILES_INCLUDE_LIST" ]] ||
+        die_preflight "Include list is empty: $FILES_INCLUDE_LIST"
     [[ -f "$FILES_EXCLUDE_LIST" && -r "$FILES_EXCLUDE_LIST" ]] ||
         die_preflight "Exclude list not found or unreadable: $FILES_EXCLUDE_LIST"
 }
@@ -211,6 +213,8 @@ print_dry_run() {
     log_info "Dry run: no files will be created or changed"
     log_info "Backup root: $BACKUP_DIR"
     log_info "Month directory: ${BACKUP_DIR}/${MNOW}"
+    log_info "Include list: $FILES_INCLUDE_LIST"
+    log_info "Exclude list: $FILES_EXCLUDE_LIST"
     log_info "One file system: $FILES_ONE_FILE_SYSTEM"
     log_info "Files: would create ${archive_type} archive ${BACKUP_DIR_FILES}/backup_files_${DATETIME}_${archive_type}${ext}"
     write_response 1 0 "dry run: would create ${archive_type} archive"

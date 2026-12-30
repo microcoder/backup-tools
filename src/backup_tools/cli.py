@@ -296,6 +296,8 @@ def _parse_action_options(
                     except ValueError as exc:
                         raise ModuleUsageError(f"Invalid integer value for --{name}: {value!r}") from exc
                 elif opt.value_type is Path:
+                    if value == "":
+                        raise ModuleUsageError(f"Option --{name} requires a non-empty path")
                     converted = Path(value)
                 else:
                     converted = value

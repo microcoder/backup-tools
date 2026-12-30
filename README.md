@@ -212,6 +212,17 @@ means `true`, and both `--key=value` and `--key value` forms work);
 `backup-tools create` does not accept this option. `--dry-run` validates and
 reports the effective value.
 
+Direct `backup-tools files create --include-list=PATH` and
+`--exclude-list=PATH` override the configured include/exclude lists for one
+run. Relative CLI paths resolve from the current working directory and `~` is
+expanded; either list can be overridden independently, and configured paths
+for overridden lists need not exist. The effective include list must exist, be
+readable, and be non-empty; an empty exclude list is allowed. Missing,
+unreadable, or empty include files fail with exit 2 before tar starts.
+`--dry-run` validates and reports the effective list paths. `backup-tools
+create` does not accept these options. See
+[docs/help.md](docs/help.md#files-backup).
+
 Unknown sections or keys are rejected. `create`, `modules`, `check`, `help`,
 and `version` are core commands, not ordinary modules, and are reserved module
 names.
@@ -241,7 +252,9 @@ backup-tools --non-interactive create
 
 # Run one module directly (module exit codes are preserved)
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--include-list=PATH] [--exclude-list=PATH]
 backup-tools incus create
 backup-tools --dry-run incus create
 

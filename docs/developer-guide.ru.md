@@ -87,7 +87,7 @@ backup-tools [GLOBAL OPTIONS] MODULE ACTION [ARGS...] [OPTIONS...]
   аргументов.
 - Обычные булевы опции (`bool = False`) — флаги без значения. Опции со
   значением принимают `--key=value` (предпочтительно в справке и документации)
-  и `--key value`.
+  и `--key value`; опции `pathlib.Path` отклоняют пустое значение с exit 2.
 - Keyword-only параметр с аннотацией `bool | None` объявляет булеву опцию со
   значением (`tri_state=True`). Она принимает `--option` без значения
   (означает `true`), `--option=true|false` и `--option true|false`. Если
@@ -646,8 +646,25 @@ None` как булеву опцию со значением и преобраз
 `_payload_env()`, поэтому CLI перекрывает конфигурацию в обе стороны без
 изменения файла конфигурации. Оркестрированный `backup-tools create` это
 переопределение не передаёт. `--dry-run` проверяет эффективное значение и
-выводит `One file system: true|false`. Инкрементальные
-запуски включают `--warning=rename-directory` и `--warning=new-directory`;
+выводит `One file system: true|false`.
+
+`FilesModule.create()` также объявляет `include_list: Path | None = None` и
+`exclude_list: Path | None = None`. Явные пути CLI проходят через
+`_resolve_cli_path()`, который раскрывает `~` через `os.path.expanduser()` и
+делает путь абсолютным через `os.path.abspath()` относительно рабочего
+каталога CLI, а не `config_dir`. Они становятся переопределениями
+`BACKUP_TOOLS_MODULE_CFG_INCLUDE_LIST` и
+`BACKUP_TOOLS_MODULE_CFG_EXCLUDE_LIST` на один запуск;
+`resolve_config_relative()` оставляет абсолютные значения без изменений,
+поэтому пути из конфигурации не используются и могут не существовать. Bash
+`validate_files()` проверяет эффективные списки до tar: отсутствующие или
+нечитаемые файлы и include-файл нулевого размера завершают preflight с exit 2,
+а пустой exclude-файл допустим. Include из одних комментариев/пробелов или
+glob-шаблонов без совпадений по-прежнему падает позже с
+`Include list is empty after filtering`. `print_dry_run()` выводит
+`Include list: <path>` и `Exclude list: <path>` без создания `BACKUP_DIR` или
+staging. Оркестрированный `backup-tools create` эти опции не передаёт.
+Инкрементальные запуски включают `--warning=rename-directory` и `--warning=new-directory`;
 полные запуски отключают их (`--warning=no-rename-directory`,
 `--warning=no-new-directory`), чтобы вывод прогресса с `--verbose` не сообщал
 о каждом каталоге как о новом. Предупреждения о каталогах остаются
@@ -661,8 +678,8 @@ None` как булеву опцию со значением и преобраз
 Действия:
 
 - `check` (без privileged/lock);
-- `create` (`privileged=True`, `lock=True`, опции `full` и
-  `one_file_system`);
+- `create` (`privileged=True`, `lock=True`, опции `full`,
+  `one_file_system`, `include_list` и `exclude_list`);
 - `repack` (`privileged=True`, `lock=True`, необязательный `DIRECTORY`, по
   умолчанию `BACKUP_DIR/YYYY.MM/files` текущего месяца);
 - `verify` (`privileged=True`, необязательный `DIRECTORY`, по умолчанию

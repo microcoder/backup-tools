@@ -294,8 +294,11 @@ threads = 0
 `[modules.files]`:
 
 - `include_list` — include list path (default `include_list.txt`, resolved
-  relative to the configuration directory);
-- `exclude_list` — exclude list path (default `exclude_list.txt`);
+  relative to the configuration directory); direct `backup-tools files create`
+  supports `--include-list=PATH` to override it for one run;
+- `exclude_list` — exclude list path (default `exclude_list.txt`, resolved
+  relative to the configuration directory); direct `backup-tools files create`
+  supports `--exclude-list=PATH` to override it for one run;
 - `check_device` — boolean (default `false`); `false` adds
   `--no-check-device` to incremental tar creation, `true` restores GNU tar's
   `--check-device`;
@@ -360,7 +363,9 @@ Module commands:
 
 ```bash
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--include-list=PATH] [--exclude-list=PATH]
 backup-tools files repack [DIRECTORY]
 backup-tools --dry-run files repack [DIRECTORY]
 backup-tools files verify [DIRECTORY]
@@ -383,12 +388,14 @@ backup-tools --dry-run incus create
 `backup-tools MODULE ACTION --help` show help for that action only; module
 help lists all actions, and general help lists commands.
 
-`--dry-run` is a global option and must precede the module/command; `--full`
-and `--one-file-system` are action options of `create`. `--one-file-system` is
-available only on direct `backup-tools files create`; it overrides
-`modules.files.one_file_system` for that run, and `--dry-run` reports the
-effective value. A dry run does not create a lock, request sudo, or change
-backup files; actions report planned work. `create --dry-run` does not require
+`--dry-run` is a global option and must precede the module/command; `--full`,
+`--one-file-system`, `--include-list`, and `--exclude-list` are action options
+of `create`. `--one-file-system`, `--include-list`, and `--exclude-list` are
+available only on direct `backup-tools files create`; they override the
+corresponding `modules.files` settings for that run, and `--dry-run` validates
+them and reports the effective value and list paths. A dry run does not create
+a lock, staging directory, or `BACKUP_DIR`, request sudo, or change backup
+files; actions report planned work. `create --dry-run` does not require
 `sudo`; GPG-mode `repack` dry-runs do not require a private key, and image
 dry-runs do not require the key bundle or a private key.
 
@@ -488,6 +495,22 @@ entries. The CLI option overrides the config for that run only; bare
 both `--key=value` and `--key value` forms are accepted. `--dry-run` validates
 and reports the effective value as `One file system: true|false`. Orchestrated
 `backup-tools create` has no such option and always uses the config value.
+
+Direct `backup-tools files create --include-list=PATH` and
+`--exclude-list=PATH` (also `--key value`) override
+`modules.files.include_list` and `modules.files.exclude_list` for one run
+without changing the configuration. CLI paths resolve relative to the current
+working directory (not the configuration directory), and `~` is expanded.
+Either list can be overridden independently; the other keeps its configured
+path, and a configured path for an overridden list does not need to exist.
+Lists use the same format described above: the effective include list must
+exist, be readable, and be non-empty (a zero-byte file fails validation; a file
+empty after filtering keeps the existing failure), while an empty exclude list
+is allowed. Missing, unreadable, or invalid CLI list files fail with exit 2
+before tar starts. `--dry-run` validates effective lists without creating
+`BACKUP_DIR` or staging and logs `Include list: <path>` and
+`Exclude list: <path>`. Orchestrated `backup-tools create` does not accept
+these options.
 
 Limitation of incremental tar: it relies on paths, inodes, and timestamps, not
 file contents. For example, if a directory is deleted and recreated (or a path

@@ -296,8 +296,13 @@ threads = 0
 `[modules.files]`:
 
 - `include_list` — путь к списку include (по умолчанию `include_list.txt`,
-  относительно каталога конфигурации);
-- `exclude_list` — путь к списку exclude (по умолчанию `exclude_list.txt`);
+  относительно каталога конфигурации); прямой вызов
+  `backup-tools files create` поддерживает `--include-list=PATH` для
+  переопределения на один запуск;
+- `exclude_list` — путь к списку exclude (по умолчанию `exclude_list.txt`,
+  относительно каталога конфигурации); прямой вызов
+  `backup-tools files create` поддерживает `--exclude-list=PATH` для
+  переопределения на один запуск;
 - `check_device` — логическое значение (по умолчанию `false`); `false`
   передаёт `--no-check-device` при создании инкрементального архива tar,
   `true` возвращает поведение GNU tar `--check-device`;
@@ -364,7 +369,9 @@ backup-tools [ГЛОБАЛЬНЫЕ ОПЦИИ] КОМАНДА [АРГУМЕНТ�
 
 ```bash
 backup-tools files create [--full] [--one-file-system[=true|false]]
+                          [--include-list=PATH] [--exclude-list=PATH]
 backup-tools --dry-run files create [--full] [--one-file-system[=true|false]]
+                                    [--include-list=PATH] [--exclude-list=PATH]
 backup-tools files repack [DIRECTORY]
 backup-tools --dry-run files repack [DIRECTORY]
 backup-tools files verify [DIRECTORY]
@@ -387,11 +394,13 @@ backup-tools --dry-run incus create
 `backup-tools MODULE ACTION --help` показывают справку только по указанному
 действию; справка модуля перечисляет все действия, а общая справка — команды.
 
-`--dry-run` — глобальная опция, она указывается до модуля/команды; `--full` и
-`--one-file-system` — опции действия `create`. `--one-file-system` доступна
-только прямому вызову `backup-tools files create`; она переопределяет
-`modules.files.one_file_system` на один запуск, а `--dry-run` сообщает
-эффективное значение. Dry-run не создаёт блокировку, не запрашивает sudo и
+`--dry-run` — глобальная опция, она указывается до модуля/команды; `--full`,
+`--one-file-system`, `--include-list` и `--exclude-list` — опции действия
+`create`. `--one-file-system`, `--include-list` и `--exclude-list` доступны
+только прямому вызову `backup-tools files create`; они переопределяют
+соответствующие настройки `modules.files` на один запуск, а `--dry-run`
+проверяет их и сообщает эффективное значение и пути списков. Dry-run не
+создаёт блокировку, staging-каталог или `BACKUP_DIR`, не запрашивает sudo и
 не изменяет файлы резервных копий; действия сообщают план работы.
 `create --dry-run` не требует `sudo`; dry-run `repack` в режиме `gpg` не требует
 приватного ключа, а dry-run действий с образом не требует key bundle или
@@ -497,6 +506,22 @@ tar-архива, даже если список include охватывает д
 значение строкой `One file system: true|false`. У оркестрированного
 `backup-tools create` такой опции нет — он всегда использует значение из
 конфигурации.
+
+Прямой вызов `backup-tools files create --include-list=PATH` и
+`--exclude-list=PATH` (также в форме `--key value`) переопределяет
+`modules.files.include_list` и `modules.files.exclude_list` на один запуск без
+изменения конфигурации. Пути CLI разрешаются относительно текущего рабочего
+каталога (не каталога конфигурации), а `~` раскрывается. Списки можно
+переопределять по отдельности; второй сохраняет путь из конфигурации, причём
+путь из конфигурации для переопределённого списка не обязан существовать.
+Формат списков тот же, что описан выше: эффективный include-список должен
+существовать, быть читаемым и непустым (файл нулевого размера не проходит
+проверку; список, оказавшийся пустым после фильтрации, сохраняет прежнюю
+ошибку), а пустой exclude-список допустим. Отсутствующие, нечитаемые или
+некорректные CLI-файлы списков завершают работу с exit 2 до запуска tar.
+`--dry-run` проверяет эффективные списки без создания `BACKUP_DIR` или staging
+и выводит `Include list: <path>` и `Exclude list: <path>`. Оркестрированный
+`backup-tools create` эти опции не принимает.
 
 Ограничение инкрементального tar: он опирается на пути, inode и метки
 времени, а не на содержимое файлов. Например, если каталог удалить и создать

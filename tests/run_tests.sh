@@ -1224,6 +1224,14 @@ test_core_cli_help_config() {
         "files create help documents one_file_system override"
     assert_contains "$out" "does not cross into other" \
         "files create help warns about separate filesystems"
+    assert_contains "$out" "--include-list=PATH" \
+        "files create help documents --include-list"
+    assert_contains "$out" "--exclude-list=PATH" \
+        "files create help documents --exclude-list"
+    assert_contains "$out" "current directory" \
+        "files create help documents relative CLI list paths"
+    assert_contains "$out" "~ is expanded" \
+        "files create help documents ~ expansion"
     assert_contains "$out" "--dry-run" "files create help documents --dry-run"
     assert_contains "$out" "Excluding BACKUP_DIR from archive" \
         "files create help documents built-in BACKUP_DIR exclusion log"
@@ -2456,7 +2464,8 @@ test_config_discovery_and_paths() {
 
     local include="$T/rel-include.txt"
     local exclude="$T/rel-exclude.txt"
-    : > "$include"
+    printf 'config discovery\n' > "$T/config-discovery-input.txt"
+    printf '%s\n' "$T/config-discovery-input.txt" > "$include"
     : > "$exclude"
 
     write_simple_config() {
@@ -3230,6 +3239,253 @@ test_files_one_file_system() {
         "orchestrated create option rejection is reported"
 }
 
+test_files_cli_list_overrides() {
+    local out rc mnow files_dir D archive list inc cli_inc cli_exc config_exc
+    local empty_exc comments_inc missing_inc missing_exc unreadable_inc
+
+    # Both CLI list options override nonexistent configured paths; one uses the
+    # --key=value form and the other the --key value form.
+    init_case t_cli_lists_both
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    mkdir -p "$D/sub"
+    printf 'keep\n' > "$D/sub/keep.txt"
+    printf 'skip\n' > "$D/sub/skip.txt"
+    cli_inc="$T/cli-include.txt"
+    cli_exc="$T/cli-exclude.txt"
+    printf '%s\n' "$D/sub" > "$cli_inc"
+    printf '%s\n' 'skip.txt' > "$cli_exc"
+    write_files_config none never
+    sed -i "s|^include_list = .*|include_list = \"$T/missing-config-include.txt\"|; s|^exclude_list = .*|exclude_list = \"$T/missing-config-exclude.txt\"|" "$TEST_CONFIG"
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --include-list="$cli_inc" --exclude-list "$cli_exc"
+    rc=$?
+    assert_status 0 "$rc" "CLI include/exclude overrides succeed with missing config paths"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "CLI include/exclude overrides create archive"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$T/cli-list-both.list" 2>/dev/null; then
+        pass "archive with CLI list overrides lists"
+    else
+        fail "archive with CLI list overrides lists"
+    fi
+    assert_contains "$T/cli-list-both.list" "${D#/}/sub/keep.txt" \
+        "CLI include list selects included files"
+    assert_not_contains "$T/cli-list-both.list" "skip.txt" \
+        "CLI exclude list excludes files"
+    assert_not_contains "$T/cli-list-both.list" "config.txt" \
+        "overridden config include list is not used"
+
+    # Include-only override keeps the configured exclude list.
+    init_case t_cli_lists_include_only
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf 'config-skip\n' > "$D/config-skip.txt"
+    cli_inc="$T/cli-include.txt"
+    printf '%s\n' "$D" > "$cli_inc"
+    config_exc="$T/config-exclude.txt"
+    printf '%s\n' 'config-skip.txt' > "$config_exc"
+    write_files_config none never
+    sed -i "s|^include_list = .*|include_list = \"$T/missing-config-include.txt\"|; s|^exclude_list = .*|exclude_list = \"$config_exc\"|" "$TEST_CONFIG"
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --include-list "$cli_inc"
+    rc=$?
+    assert_status 0 "$rc" "CLI include-only override succeeds"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "include-only override creates archive"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$T/cli-list-include-only.list" 2>/dev/null; then
+        pass "archive with CLI include-only override lists"
+    else
+        fail "archive with CLI include-only override lists"
+    fi
+    assert_contains "$T/cli-list-include-only.list" "${D#/}/keep.txt" \
+        "include-only override includes CLI files"
+    assert_not_contains "$T/cli-list-include-only.list" "config-skip.txt" \
+        "include-only override keeps configured exclude list"
+
+    # Exclude-only override keeps the configured include list; an empty
+    # exclude file is allowed and the missing configured exclude path is unused.
+    init_case t_cli_lists_exclude_only
+    out="$T/out"
+    mnow="$(date +%Y.%m)"
+    files_dir="$TEST_BACKUP_DIR/$mnow/files"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D" > "$TEST_INCLUDE"
+    empty_exc="$T/empty-exclude.txt"
+    : > "$empty_exc"
+    write_files_config none never
+    sed -i "s|^exclude_list = .*|exclude_list = \"$T/missing-config-exclude.txt\"|" "$TEST_CONFIG"
+
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --exclude-list="$empty_exc"
+    rc=$?
+    assert_status 0 "$rc" "empty CLI exclude-only override succeeds"
+    archive="$(find "$files_dir" -maxdepth 1 -name 'backup_files_*_full.tar.zst' -print -quit)"
+    assert_file_exists "$archive" "exclude-only override creates archive"
+    if [[ -n "$archive" ]] && zstd -dc -- "$archive" | tar -tf - > "$T/cli-list-exclude-only.list" 2>/dev/null; then
+        pass "archive with CLI exclude-only override lists"
+    else
+        fail "archive with CLI exclude-only override lists"
+    fi
+    assert_contains "$T/cli-list-exclude-only.list" "${D#/}/keep.txt" \
+        "exclude-only override keeps configured include list"
+
+    # Relative CLI paths resolve from the current working directory and ~
+    # expands normally. Dry-run does not create BACKUP_DIR; repeated options
+    # use the last value.
+    init_case t_cli_lists_paths
+    out="$T/out"
+    D="$T/data"
+    mkdir -p "$D" "$T/work" "$T/home"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D/keep.txt" > "$T/work/rel-inc.txt"
+    : > "$T/work/rel-exc.txt"
+    printf '%s\n' "$D/keep.txt" > "$T/home/home-inc.txt"
+    : > "$T/home/home-exc.txt"
+    write_files_config none never
+    sed -i "s|^backup_dir = .*|backup_dir = \"$T/new-backup\"|; s|^include_list = .*|include_list = \"$T/missing-config-include.txt\"|; s|^exclude_list = .*|exclude_list = \"$T/missing-config-exclude.txt\"|" "$TEST_CONFIG"
+
+    (
+        cd "$T/work" || exit 90
+        RUN_INPUT=""
+        run_cli "$out" --dry-run files create \
+            --include-list=rel-inc.txt --exclude-list rel-exc.txt
+    )
+    rc=$?
+    assert_status 0 "$rc" "relative CLI list paths dry-run succeeds"
+    assert_contains "$out" "Include list: $T/work/rel-inc.txt" \
+        "relative CLI include path resolves from current directory"
+    assert_contains "$out" "Exclude list: $T/work/rel-exc.txt" \
+        "relative CLI exclude path resolves from current directory"
+    assert_true "CLI list dry-run does not create BACKUP_DIR" test ! -e "$T/new-backup"
+
+    (
+        cd "$T/work" || exit 90
+        HOME="$T/home" RUN_INPUT=""
+        run_cli "$out" --dry-run files create \
+            --include-list='~/home-inc.txt' --exclude-list='~/home-exc.txt'
+    )
+    rc=$?
+    assert_status 0 "$rc" "CLI list paths with ~ dry-run succeeds"
+    assert_contains "$out" "Include list: $T/home/home-inc.txt" \
+        "CLI include path expands ~"
+    assert_contains "$out" "Exclude list: $T/home/home-exc.txt" \
+        "CLI exclude path expands ~"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create \
+        --include-list="$T/work/first-inc.txt" --include-list "$T/work/rel-inc.txt" \
+        --exclude-list="$T/work/rel-exc.txt"
+    rc=$?
+    assert_status 0 "$rc" "repeated CLI list option dry-run succeeds"
+    assert_contains "$out" "Include list: $T/work/rel-inc.txt" \
+        "last repeated CLI include list wins"
+    assert_not_contains "$out" "first-inc.txt" \
+        "earlier CLI include list is not used"
+
+    # Validation errors exit 2 before tar and do not create backups.
+    init_case t_cli_lists_errors
+    out="$T/out"
+    D="$T/data"
+    mkdir -p "$D"
+    printf 'keep\n' > "$D/keep.txt"
+    printf '%s\n' "$D/keep.txt" > "$TEST_INCLUDE"
+    : > "$TEST_EXCLUDE"
+    write_files_config none never
+    missing_inc="$T/missing-include.txt"
+    missing_exc="$T/missing-exclude.txt"
+    unreadable_inc="$T/unreadable-include.txt"
+    printf '%s\n' "$D/keep.txt" > "$unreadable_inc"
+    chmod 000 "$unreadable_inc"
+    empty_exc="$T/empty-include.txt"
+    : > "$empty_exc"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --include-list="$missing_inc"
+    rc=$?
+    assert_status 2 "$rc" "missing CLI include list exits 2"
+    assert_contains "$out" "Include list not found or unreadable: $missing_inc" \
+        "missing CLI include list error names path"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --exclude-list "$missing_exc"
+    rc=$?
+    assert_status 2 "$rc" "missing CLI exclude list exits 2"
+    assert_contains "$out" "Exclude list not found or unreadable: $missing_exc" \
+        "missing CLI exclude list error names path"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --include-list="$unreadable_inc"
+    rc=$?
+    assert_status 2 "$rc" "unreadable CLI include list exits 2"
+    assert_contains "$out" "Include list not found or unreadable: $unreadable_inc" \
+        "unreadable CLI include list error names path"
+    chmod 600 "$unreadable_inc"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --include-list="$empty_exc"
+    rc=$?
+    assert_status 2 "$rc" "empty CLI include file exits 2"
+    assert_contains "$out" "Include list is empty: $empty_exc" \
+        "empty CLI include file error names path"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --include-list=
+    rc=$?
+    assert_status 2 "$rc" "empty CLI include path exits 2"
+    assert_contains "$out" "Option --include-list requires a non-empty path" \
+        "empty CLI include path error is reported"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --exclude-list=
+    rc=$?
+    assert_status 2 "$rc" "empty CLI exclude path exits 2"
+    assert_contains "$out" "Option --exclude-list requires a non-empty path" \
+        "empty CLI exclude path error is reported"
+
+    RUN_INPUT=""
+    run_cli "$out" --dry-run files create --include-list
+    rc=$?
+    assert_status 2 "$rc" "CLI include list without value exits 2"
+    assert_contains "$out" "Option --include-list requires a value" \
+        "CLI include list missing value error is reported"
+
+    # A comment-only include list is empty after filtering and keeps the
+    # existing failure behavior.
+    comments_inc="$T/comments-include.txt"
+    printf '# only comments\n\n' > "$comments_inc"
+    RUN_INPUT="$PASSWORD"
+    run_files_create "$out" --include-list "$comments_inc"
+    rc=$?
+    assert_status 1 "$rc" "comment-only CLI include list fails after filtering"
+    assert_contains "$out" "Include list is empty after filtering: $comments_inc" \
+        "comment-only CLI include list keeps existing filtered-empty error"
+
+    # The options are available only on direct files create.
+    RUN_INPUT=""
+    run_create "$out" --include-list="$missing_inc"
+    rc=$?
+    assert_status 2 "$rc" "orchestrated create rejects --include-list"
+    assert_contains "$out" "Unknown argument for create: --include-list=$missing_inc" \
+        "orchestrated create --include-list rejection is reported"
+
+    RUN_INPUT=""
+    run_create "$out" --exclude-list "$missing_exc"
+    rc=$?
+    assert_status 2 "$rc" "orchestrated create rejects --exclude-list"
+    assert_contains "$out" "Unknown argument for create: --exclude-list" \
+        "orchestrated create --exclude-list rejection is reported"
+}
+
 test_files_incremental_device_check() {
     local out rc mnow files_dir D snar full inc restore fake_dev base
 
@@ -3803,6 +4059,8 @@ EOF
     # Dependency lists report accurate packages and omit unused commands.
     init_case t_dep_create
     out="$T/out"
+    printf 'dependency check\n' > "$T/data/dep.txt"
+    printf '%s\n' "$T/data/dep.txt" > "$TEST_INCLUDE"
     write_files_config none never
     for tool in id cat chown; do
         dep_path="$T/dep-missing-create-$tool"
@@ -8705,6 +8963,8 @@ PY
             '--no-check-device' \
             'one_file_system = false' \
             '--one-file-system' \
+            '--include-list=PATH' \
+            '--exclude-list=PATH' \
             'BACKUP_DIR/YYYY.MM/files' \
             'flock' \
             'inode'; do
@@ -8756,7 +9016,9 @@ PY
             'mksquashfs -noappend' 'O_DIRECTORY' 'flock' 'realpath -m' \
             'Excluding BACKUP_DIR from archive' '--exclude-from' \
             'tri_state' '--one-file-system' 'one_file_system' \
-            'One file system: true|false'; do
+            'One file system: true|false' '_resolve_cli_path' \
+            'os.path.expanduser' 'BACKUP_TOOLS_MODULE_CFG_INCLUDE_LIST' \
+            'Include list: <path>' 'Exclude list: <path>'; do
             assert_contains "$doc" "$pattern" "$label documents $pattern"
         done
         for stale in 'backup_tools_files.py' 'backup_tools_incus.py' \
@@ -8776,6 +9038,7 @@ test_files_create_gpg
 test_files_create_none
 test_files_exclude_backup_dir
 test_files_one_file_system
+test_files_cli_list_overrides
 test_files_include_glob_with_tar_privileges
 test_files_incremental_device_check
 test_files_gpg_keys_and_verify_policies
